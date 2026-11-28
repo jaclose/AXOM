@@ -124,6 +124,8 @@ images and available source documents in Question Bank. A missing original
 must be obtained from its owner before the reviewer can truthfully attest to
 source quality. The local explanation check establishes presence only; the
 reviewer must inspect the rationale and source before checking the attestation.
+For curator teaching, [decision 004](../decisions/004-owner-decisions-for-the-question-bank-release.md) replaces this per-question attestation
+with one release-scope owner approval.
 Approval stays disabled until the download, explanation check and explicit
 attestation succeed. A failed or partial download cannot enable approval.
 

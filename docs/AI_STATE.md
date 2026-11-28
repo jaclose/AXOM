@@ -19,8 +19,7 @@ missing source evidence or establish the accuracy of unreviewed questions.
 This isolated branch, `fix/library-install-diagnostics-20261122`, starts from
 `8d52fc69072ee63bf5c0277fb05a09e8e2261d1b`, tree
 `a1dacaf9a2fd714be84b383a001e811f36c6f798`, equivalent to the tested #1014
-release. Production `version.json` returned `04ab42a` at 04:05:56 UTC. The
-earlier Vercel rate-limit failures are historical, not the current release state.
+release. Production `version.json` returned `04ab42a` at 04:05:56 UTC.
 
 The live build includes #1008 source-revision reconciliation and compressed
 active-state fallback, #1011's separate approval notices and ready counts, and
@@ -34,7 +33,7 @@ Production readback at 03:02–03:04 UTC showed **25 of 26 current collections
 approved and shared**, containing **403 ready questions** in seven question
 collections. Every collection has null group/cohort restrictions. The deployed
 read policy permits authenticated accounts to read shared, approved, unwithdrawn
-current revisions; anonymous access is not granted.
+current revisions; anonymous access is not granted yet ([decision 004](decisions/004-owner-decisions-for-the-question-bank-release.md)).
 
 - All **18 tracker-only courses** were approved through the genuine HOST workflow.
   Their 938 activities retain 102 source-stated and 836 unstated week assignments.
