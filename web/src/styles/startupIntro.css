@@ -118,6 +118,21 @@
   background: linear-gradient(90deg, transparent, #f2eee6, transparent);
   animation: axom-update-sweep 1.4s ease-in-out infinite;
 }
+.axom-update-cinematic__status span { max-width: 36ch; }
+.axom-update-cinematic__out {
+  margin-top: 10px;
+  min-height: 44px;
+  padding: 0 22px;
+  border: 1px solid rgb(242 238 230 / 45%);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 35%);
+  color: #f2eee6;
+  font: 600 13px/1 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+.axom-update-cinematic__out:hover { background: rgb(242 238 230 / 12%); }
+.axom-update-cinematic__out:focus-visible { outline: 2px solid #f2eee6; outline-offset: 3px; }
 @keyframes axom-update-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes axom-update-sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) {

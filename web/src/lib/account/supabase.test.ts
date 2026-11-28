@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 const sdk = vi.hoisted(() => ({ createClient: vi.fn(() => ({})) }));
 vi.mock("@supabase/supabase-js", () => ({ createClient: sdk.createClient }));
-import { accountOperationClient, resetSupabaseForTests } from "./supabase";
+import { accountOperationClient, resetSupabaseForTests, SHARED_REQUEST_TIMEOUT_MS, withSharedRequestTimeout } from "./supabase";
 
 afterEach(() => { resetSupabaseForTests(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe("account-bound storage operations", () => {
@@ -73,5 +73,36 @@ describe("account-bound storage operations", () => {
     const cappedSignal = (request.mock.calls.at(-1) as unknown as [string, RequestInit])[1].signal!;
     vi.advanceTimersByTime(300_000);
     expect(cappedSignal.aborted).toBe(true);
+  });
+});
+
+describe("shared client request ceiling (D13)", () => {
+  const base = "https://project.supabase.co";
+
+  it("stops a sign-in, refresh or database request that never answers", async () => {
+    const seen: Array<RequestInit | undefined> = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => { seen.push(init); return new Response("{}"); });
+    const capped = withSharedRequestTimeout(fetchImpl as typeof fetch);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+
+    await capped(`${base}/auth/v1/token?grant_type=refresh_token`, { method: "POST" });
+    await capped(new URL(`${base}/rest/v1/social_profiles`), { method: "PATCH" });
+
+    expect(seen.every((init) => init?.signal instanceof AbortSignal)).toBe(true);
+    expect(seen[0]?.method).toBe("POST");
+    expect(timeout).toHaveBeenCalledWith(SHARED_REQUEST_TIMEOUT_MS);
+  });
+
+  it("leaves storage transfers and caller signals with their own limits", async () => {
+    const seen: Array<RequestInit | undefined> = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => { seen.push(init); return new Response("{}"); });
+    const capped = withSharedRequestTimeout(fetchImpl as typeof fetch);
+    const own = new AbortController().signal;
+
+    await capped(`${base}/storage/v1/object/academic-content/file.pdf`, { method: "GET" });
+    await capped(`${base}/rest/v1/rpc/slow`, { method: "POST", signal: own });
+
+    expect(seen[0]?.signal).toBeUndefined();
+    expect(seen[1]?.signal).toBe(own);
   });
 });

@@ -1,7 +1,9 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Check, Pencil, UserRound } from "lucide-react";
 import { joinCommunity, updateCommunityProfile, type CommunityProfile } from "../../lib/community/community";
+import { settleWithinCeiling } from "../../lib/saveCeiling";
+import { pushToast } from "../../lib/toast";
 import { useUi } from "../../lib/uiStore";
 import { GButton, GhostButton } from "../ui/primitives";
 import { Modal } from "../ui/Modal";
@@ -69,26 +71,39 @@ export function CommunityIdentityDialog({ accountId, profile, displayName, onClo
   const [name, setName] = useState(profile?.display_name ?? displayName ?? "");
   const [bio, setBio] = useState(profile?.bio ?? "");
   const [saving, setSaving] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
 
+  // D13: the dialog never holds the learner while the server is quiet. Cancel
+  // and close always work; the request carries on, and its outcome is still
+  // reported after the dialog has closed. Save stays locked only while its own
+  // request is out, so a second click cannot create a second profile.
   async function save() {
     if (saving) return;
-    setSaving(true); setError("");
+    setSaving(true); setSlow(false); setError("");
+    const request = profile
+      ? updateCommunityProfile(accountId, { handle, displayName: name, bio })
+      : joinCommunity(accountId, handle, name, bio).then(() => { void retryCommunityProgress(accountId); });
     try {
-      if (profile) await updateCommunityProfile(accountId, { handle, displayName: name, bio });
-      else {
-        await joinCommunity(accountId, handle, name, bio);
-        void retryCommunityProgress(accountId);
+      if (await settleWithinCeiling(request) === "late") {
+        if (mountedRef.current) setSlow(true);
+        await request;
       }
       onSaved(profile ? "Your community profile is updated." : "Your community profile is ready.");
-      onClose();
+      if (mountedRef.current) onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Your profile could not be saved. Your details are still here.");
-    } finally { setSaving(false); }
+      const message = cause instanceof Error ? cause.message : "Your profile could not be saved. Your details are still here.";
+      if (mountedRef.current) setError(message);
+      else pushToast({ title: "Your community profile was not saved", body: message, tone: "warn", dedupe: "community-identity-save" });
+    } finally {
+      if (mountedRef.current) { setSaving(false); setSlow(false); }
+    }
   }
 
   return <Modal title={profile ? "Edit community profile" : "Create your community profile"}
-    onClose={() => { if (!saving) onClose(); }} className="community-dialog" bodyClassName="community-dialog-body">
+    onClose={onClose} className="community-dialog" bodyClassName="community-dialog-body">
     <form onSubmit={event => { event.preventDefault(); void save(); }}>
       <div className="community-identity-preview"><CommunityAvatar name={name || "You"} large />
         <div><strong>{name.trim() || "Your name"}</strong><small>@{handle || "your_handle"}</small></div>
@@ -110,8 +125,9 @@ export function CommunityIdentityDialog({ accountId, profile, displayName, onClo
       <span className="community-character-count">{bio.length}/240</span>
       <p className="sub">Your sharing choices are managed in account settings. Editing this profile does not change them.</p>
       {error && <p role="alert" className="community-error">{error}</p>}
+      {slow && <p role="status" className="sub">The server has not answered yet. You can close this; AXOM will tell you when your profile is saved.</p>}
       <div className="community-form-actions">
-        <GhostButton type="button" disabled={saving} onClick={onClose}>Cancel</GhostButton>
+        <GhostButton type="button" onClick={onClose}>Cancel</GhostButton>
         <GButton type="submit" variant="primary" disabled={saving || !name.trim()}>
           {profile ? <Check size={16} aria-hidden="true" /> : <Pencil size={16} aria-hidden="true" />}
           {saving ? "Saving…" : profile ? "Save profile" : "Create profile"}

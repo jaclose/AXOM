@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeDailyRequirement } from "../../lib/dailySuccess";
 import type { QuestionRecord } from "../../lib/questions";
@@ -22,6 +22,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -195,6 +196,51 @@ describe("CloseoutModal daily loop", () => {
     expect(screen.getByDisplayValue("Keep this reflection visible")).toBeTruthy();
     expect(useStore.getState().journal).toHaveLength(0);
     expect(window.location.hash).toBe("#dashboard");
+  });
+
+  it("F2: gives the closeout back within five seconds when the save never settles", async () => {
+    vi.spyOn(localVault, "flushLocalVaultWrites").mockReturnValue(new Promise<void>(() => {}));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const onClose = vi.fn();
+    render(<CloseoutModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "Kept while storage is stuck" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close the day" }));
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+
+    expect(screen.queryByRole("button", { name: "Saving…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Not saved yet · Retry" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Close the day" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Expand into full notebook" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByDisplayValue("Kept while storage is stuck")).toBeTruthy();
+    expect(useStore.getState().closeouts[0]).toMatchObject({ oneWin: "Kept while storage is stuck" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe("#dashboard");
+  });
+
+  it("F4: a slow closeout save gives the form back, then says Saved once it lands", async () => {
+    let land!: () => void;
+    vi.spyOn(localVault, "flushLocalVaultWrites").mockReturnValue(new Promise<void>((resolve) => { land = resolve; }));
+    // This case is about timing; the write receipts have their own tests above.
+    vi.spyOn(localVault, "assertVaultWrite").mockImplementation(() => undefined);
+    vi.spyOn(localVault, "assertVaultWritesSince").mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const onClose = vi.fn();
+    render(<CloseoutModal onClose={onClose} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close the day" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByRole("button", { name: "Not saved yet · Retry" })).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); land(); });
+
+    const saved = await screen.findByText(/This closeout is stored on this device now/);
+    expect(saved.closest('[role="status"]')?.textContent).toMatch(/^Saved\./);
+    expect(screen.queryByRole("button", { name: "Not saved yet · Retry" })).toBeNull();
+    expect(useStore.getState().closeouts).toHaveLength(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("keeps an opted-in closeout and journal form open when their atomic snapshot is not durable", async () => {

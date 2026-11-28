@@ -1,4 +1,5 @@
 import { APP_RELEASE_VERSION, STORAGE_KEYS } from "./brand";
+import { UI_SAVE_CEILING_MS } from "./saveCeiling";
 
 export const UPDATE_CHECK_INTERVAL = 15 * 60_000;
 export const UPDATE_DOWNLOAD_TIMEOUT = 10 * 60_000;
@@ -19,6 +20,9 @@ export interface UpdateState {
   deferred: boolean;
   /** Installation/activation succeeded; retry only the checkpoint and restart. */
   restartPending: boolean;
+  /** The save before updating, or a web restart, has run past the UI ceiling
+   * (D13). The film offers "Keep studying" instead of holding the app. */
+  stalled?: boolean;
 }
 export interface NativeUpdate {
   version: string;
@@ -60,6 +64,12 @@ export function createUpdateController(deps: UpdateDependencies) {
   let operation: Promise<void> | null = null;
   let lastAttempt: number | undefined;
   let downloaded = false;
+  // apply() runs below firstLiveRun were stepped out of ("Keep studying"):
+  // whatever they were waiting for may still finish, but they never go on to
+  // install, activate or restart.
+  let applyRun = 0;
+  let firstLiveRun = 1;
+  const abandoned = (run: number) => run < firstLiveRun;
   const listeners = new Set<() => void>();
   const update = (patch: Partial<UpdateState>) => {
     state = { ...state, ...patch };
@@ -67,13 +77,17 @@ export function createUpdateController(deps: UpdateDependencies) {
   };
   const run = (job: () => Promise<void>) => {
     if (operation) return operation;
-    operation = job().catch((error: unknown) => {
+    const current: Promise<void> = job().catch((error: unknown) => {
       update({
         phase: "error",
         error: error instanceof Error ? error.message : "The update could not finish. Please try again.",
         canContinueWithoutRecoverySnapshot: !deps.desktop && hasVerifiedSaveWithoutSnapshot(error),
       });
-    }).finally(() => { operation = null; });
+    }).finally(() => {
+      // A job the learner stepped out of must not release a newer operation.
+      if (operation === current) operation = null;
+    });
+    operation = current;
     return operation;
   };
   const identity = () => state.buildId ?? state.version ?? "";
@@ -141,6 +155,7 @@ export function createUpdateController(deps: UpdateDependencies) {
     },
     apply(options: UpdateApplyOptions = {}) {
       return run(async () => {
+        const thisRun = ++applyRun;
         if (options.skipRecoverySnapshot && (deps.desktop || !state.canContinueWithoutRecoverySnapshot)) {
           throw new Error("The update cannot continue without a verified recovery snapshot.");
         }
@@ -153,13 +168,19 @@ export function createUpdateController(deps: UpdateDependencies) {
         if (deps.desktop && !state.restartPending && (!candidate || !downloaded)) throw new Error("Download the update before installing it.");
         if (!deps.desktop && !state.version) throw new Error("Check for a web update before refreshing.");
         update({
-          phase: "preparing", error: undefined,
+          phase: "preparing", error: undefined, stalled: false,
           canContinueWithoutRecoverySnapshot: false, canRefreshWithoutVerifiedSave: false,
         });
         if (!confirmedUnverifiedRefresh) {
+          // D13: the film covers the app only while the save is quick. After
+          // the ceiling it offers "Keep studying"; the save carries on.
+          const stallTimer = setTimeout(() => {
+            if (!abandoned(thisRun) && state.phase === "preparing") update({ stalled: true });
+          }, UI_SAVE_CEILING_MS);
           try {
             await deps.checkpoint(options);
           } catch (error) {
+            if (abandoned(thisRun)) return;
             // Only web checkpoint failures unlock the manual, loss-risk-confirmed
             // escape hatch. Failed downloads, worker activation, and restarts do not.
             // A verified-save quota failure already has a safer separate path.
@@ -167,7 +188,11 @@ export function createUpdateController(deps: UpdateDependencies) {
               update({ canRefreshWithoutVerifiedSave: true });
             }
             throw error;
+          } finally {
+            clearTimeout(stallTimer);
           }
+          if (abandoned(thisRun)) return;
+          if (state.stalled) update({ stalled: false });
         }
         if (!state.restartPending) {
           if (deps.desktop) {
@@ -182,7 +207,22 @@ export function createUpdateController(deps: UpdateDependencies) {
         }
         update({ phase: "restarting" });
         await deps.restart();
+        // A web reload can be cancelled (a "Leave site?" prompt), leaving
+        // this page running under the film. Offer the way out.
+        if (!deps.desktop) {
+          setTimeout(() => {
+            if (!abandoned(thisRun) && state.phase === "restarting") update({ stalled: true });
+          }, UI_SAVE_CEILING_MS);
+        }
       });
+    },
+    /** "Keep studying" from a stalled film. Nothing installed is undone and
+     * nothing new is installed; choosing the update again repeats the save. */
+    stepOut() {
+      if (!state.stalled || (state.phase !== "preparing" && state.phase !== "restarting")) return;
+      firstLiveRun = applyRun + 1;
+      operation = null;
+      update({ phase: deps.desktop ? "ready" : "available", stalled: false, error: undefined });
     },
     retryConnection() {
       if (state.phase === "error") lastAttempt = undefined;

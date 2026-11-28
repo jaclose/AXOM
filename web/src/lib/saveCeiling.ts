@@ -42,3 +42,20 @@ export function withSaveCeiling<T>(work: Promise<T>, ms: number = UI_SAVE_CEILIN
     );
   });
 }
+
+/**
+ * Wait for `work` for at most `ms`: "settled" when it finished in time,
+ * "late" when it is still running. A failure that arrives in time is thrown
+ * unchanged, so a VaultWriteTimeout raised by the work itself is never
+ * mistaken for "still running". Late work keeps going, and its eventual
+ * rejection is already observed here; callers watch it only when they care.
+ */
+export async function settleWithinCeiling(work: Promise<unknown>, ms: number = UI_SAVE_CEILING_MS): Promise<"settled" | "late"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), ms); });
+  try {
+    return await Promise.race([work.then(() => "settled" as const), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
