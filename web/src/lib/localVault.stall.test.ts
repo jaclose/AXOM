@@ -192,3 +192,39 @@ describe("a slow but healthy save (F4)", () => {
     expect(readLastVaultWrite()?.target).toBe("indexeddb");
   });
 });
+
+describe("a read after a save fell back (F2)", () => {
+  it("returns the fallback at once while IndexedDB cools down", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const silent = silentIndexedDb();
+    vi.stubGlobal("indexedDB", silent.factory);
+    void localVaultStorage.setItem(KEY, snapshot(1));
+    await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS);
+    await flushLocalVaultWrites();
+    const opensAfterStall = silent.open.mock.calls.length;
+
+    await expect(localVaultStorage.getItem(KEY)).resolves.toBe(snapshot(1));
+    expect(silent.open.mock.calls.length).toBe(opensAfterStall);
+  });
+
+  it("stops copying the fallback back into a silent IndexedDB after the stall ceiling", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const silent = silentIndexedDb();
+    vi.stubGlobal("indexedDB", silent.factory);
+    void localVaultStorage.setItem(KEY, snapshot(1));
+    await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS);
+    await flushLocalVaultWrites();
+    await vi.advanceTimersByTimeAsync(VAULT_STALL_COOLDOWN_MS);
+    const opensBeforeRead = silent.open.mock.calls.length;
+
+    let read: string | null | undefined;
+    void Promise.resolve(localVaultStorage.getItem(KEY)).then((value) => { read = value; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(silent.open.mock.calls.length).toBeGreaterThan(opensBeforeRead);
+    await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS - 1);
+    expect(read).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(read).toBe(snapshot(1)));
+    expect(localStorage.getItem(KEY)).toBe(snapshot(1));
+  });
+});

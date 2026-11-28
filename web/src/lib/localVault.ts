@@ -61,6 +61,11 @@ function untilAbandoned<T>(work: Promise<T>, signal: AbortSignal | undefined, on
 }
 
 /** One stall budget shared by every IndexedDB step of a single save. */
+/** After a stalled IndexedDB write, later work skips IndexedDB for a while. */
+function noteIndexedDbStall(signal: AbortSignal, error: unknown): void {
+  if (signal.aborted && isVaultWriteTimeout(error)) indexedDbStalledUntil = Date.now() + VAULT_STALL_COOLDOWN_MS;
+}
+
 function stallBudget(): { signal: AbortSignal; release: () => void } {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new VaultWriteTimeout(VAULT_WRITE_STALL_MS)), VAULT_WRITE_STALL_MS);
@@ -981,19 +986,27 @@ const vaultStorage: StateStorage = {
     const packed = await readPackedFallback(fallbackStore, name);
     if (packed) {
       assertPackedLegacyCurrent(fallbackStore, packed);
-      try {
-        await writeVault(name, packed.value, packed.userId, packedExpectation(packed));
-        assertPackedLegacyCurrent(fallbackStore, packed);
-        retirePackedFallback(fallbackStore, name, packed.raw);
-        clearFallbackCopy(fallbackStore, name, packed.userId);
-      } catch (error) {
-        // Keep both competing records. Choosing either would conceal work from
-        // a newer/older tab that cannot understand the other's storage format.
-        if (isVaultConflictError(error)) {
-          conflictedWorkspaceKeys.add(name);
-          throw error;
+      // Copying the fallback back into IndexedDB is bounded like any save: a
+      // browser that stopped answering must not hold every later read.
+      if (Date.now() >= indexedDbStalledUntil) {
+        const stall = stallBudget();
+        try {
+          await untilAbandoned(writeVault(name, packed.value, packed.userId, packedExpectation(packed), stall.signal), stall.signal);
+          assertPackedLegacyCurrent(fallbackStore, packed);
+          retirePackedFallback(fallbackStore, name, packed.raw);
+          clearFallbackCopy(fallbackStore, name, packed.userId);
+        } catch (error) {
+          // Keep both competing records. Choosing either would conceal work from
+          // a newer/older tab that cannot understand the other's storage format.
+          if (isVaultConflictError(error)) {
+            conflictedWorkspaceKeys.add(name);
+            throw error;
+          }
+          // A verified packed copy remains durable while IDB is unavailable/full.
+          noteIndexedDbStall(stall.signal, error);
+        } finally {
+          stall.release();
         }
-        // A verified packed copy remains durable while IDB is unavailable/full.
       }
       rememberVaultSnapshot(name, packed.value);
       return packed.value;
@@ -1001,26 +1014,32 @@ const vaultStorage: StateStorage = {
     const newer = newerFallbackCopy(fallbackStore, name);
     if (newer !== null) {
       const userId = persistedUserId(newer.value);
-      try {
-        // The marker records the IndexedDB snapshot on which this fallback was
-        // based. Comparing that base and the fallback itself in one transaction
-        // prevents a late promotion from replacing a newer tab's commit.
-        await writeVault(name, newer.value, userId, fallbackExpectation(newer, false));
-        clearFallbackCopy(fallbackStore, name, userId);
-      } catch (promotionError) {
-        if (isVaultConflictError(promotionError) && newer.baseFingerprint !== undefined) {
-          try {
-            const current = await readVaultSnapshot(name);
-            if (current !== null) {
-              clearFallbackCopyIfUnchanged(fallbackStore, name, newer, persistedUserId(current));
-              rememberVaultSnapshot(name, current);
-              return current;
+      if (Date.now() >= indexedDbStalledUntil) {
+        const stall = stallBudget();
+        try {
+          // The marker records the IndexedDB snapshot on which this fallback was
+          // based. Comparing that base and the fallback itself in one transaction
+          // prevents a late promotion from replacing a newer tab's commit.
+          await untilAbandoned(writeVault(name, newer.value, userId, fallbackExpectation(newer, false), stall.signal), stall.signal);
+          clearFallbackCopy(fallbackStore, name, userId);
+        } catch (promotionError) {
+          if (isVaultConflictError(promotionError) && newer.baseFingerprint !== undefined) {
+            try {
+              const current = await untilAbandoned(readVaultSnapshot(name), stall.signal);
+              if (current !== null) {
+                clearFallbackCopyIfUnchanged(fallbackStore, name, newer, persistedUserId(current));
+                rememberVaultSnapshot(name, current);
+                return current;
+              }
+            } catch {
+              // Keep the fallback below when the winning vault cannot be reread.
             }
-          } catch {
-            // Keep the fallback below when the winning vault cannot be reread.
           }
+          // Still not writable: the copy stays in localStorage for the next start.
+          noteIndexedDbStall(stall.signal, promotionError);
+        } finally {
+          stall.release();
         }
-        // Still not writable: the copy stays in localStorage for the next start.
       }
       rememberVaultSnapshot(name, newer.value);
       return newer.value;
@@ -1048,11 +1067,15 @@ const vaultStorage: StateStorage = {
     const fallback = fallbackStore?.getItem(name) ??
       fallbackStore?.getItem(scopedStateKey(name, fallbackStore?.getItem(activeUserKey(name)) ?? "")) ??
       null;
-    if (fallback) {
+    if (fallback && Date.now() >= indexedDbStalledUntil) {
+      const stall = stallBudget();
       try {
-        await writeVault(name, fallback, persistedUserId(fallback));
-      } catch {
+        await untilAbandoned(writeVault(name, fallback, persistedUserId(fallback), undefined, stall.signal), stall.signal);
+      } catch (error) {
         // localStorage still has the data; no need to interrupt app load.
+        noteIndexedDbStall(stall.signal, error);
+      } finally {
+        stall.release();
       }
     }
     rememberVaultSnapshot(name, fallback);
@@ -1107,7 +1130,7 @@ const vaultStorage: StateStorage = {
       markVaultWrite("indexeddb");
     } catch (indexedDbError) {
       // A stalled IndexedDB is skipped for a while; later saves go straight to the fallback.
-      if (stall.signal.aborted && isVaultWriteTimeout(indexedDbError)) indexedDbStalledUntil = Date.now() + VAULT_STALL_COOLDOWN_MS;
+      noteIndexedDbStall(stall.signal, indexedDbError);
       if (isVaultConflictError(indexedDbError) || isPackedFallbackError(indexedDbError)) {
         if (isVaultConflictError(indexedDbError) && observesWorkspace(name)) conflictedWorkspaceKeys.add(name);
         vaultWriteFailures.set(writeSequence, indexedDbError);

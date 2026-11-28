@@ -4,7 +4,8 @@ import { STORAGE_KEYS } from "../src/lib/brand";
 
 // INC-04, fault F2: the 27 Nov "Saving…" freeze. Exit block waited for a
 // workspace write that never settled, so every control stayed disabled and
-// read "Saving…". Saving must never block studying (owner decision D13).
+// read "Saving…". Saving must never block studying (owner decision D13); the
+// daily closeout and the Journal had the same wait and are covered below.
 // Set AXOM_PROOF_DIR to also write screenshots for the private proof folder.
 
 const PROOF_DIR = process.env.AXOM_PROOF_DIR;
@@ -81,6 +82,80 @@ test("F11: a squeezed storage quota never freezes finishing a block", async ({ p
   }
   expect(errors.filter((message) => !/QuotaExceeded|quota/i.test(message))).toEqual([]);
 });
+
+// The same freeze on the other screens that awaited a save (save-wait audit).
+// On the dashboard the closeout dialog lives inside the evening card, which
+// leaves as soon as the closeout reaches the open workspace, so the dialog
+// never waits on the device. What must hold: nothing freezes, the closeout is
+// kept, and the stalled write lands in the browser-storage fallback within
+// the vault's 20 s budget.
+for (const variant of [VARIANTS[0], VARIANTS[3]]) {
+  test(`F2 closeout ${variant.name}: a save that never answers never holds the learner, and the closeout is kept`, async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await prepare(page, variant);
+    // The closeout is due at once. Quiet hours keep its toast from firing
+    // (and marking it shown), so the dashboard card offers it instead.
+    await seedOnboarded(page, { dailyLoopReminders: {
+      checkInEnabled: false, closeoutEnabled: true, closeoutTime: "00:00",
+      quietHoursEnabled: true, quietHoursStart: "00:00", quietHoursEnd: "23:59",
+    } });
+    await page.evaluate(() => { window.location.hash = "dashboard"; });
+    await page.getByRole("button", { name: "Quick closeout" }).click();
+    const closeout = page.getByRole("dialog", { name: "Daily closeout" });
+    await closeout.getByLabel("One win").fill("Kept while storage is silent");
+    await neverAnswerIndexedDb(page);
+    const clickedAt = Date.now();
+
+    await closeout.getByRole("button", { name: "Close the day" }).click();
+    await expect(closeout).toHaveCount(0, { timeout: 1_000 });
+    await expect(page.getByRole("button", { name: "Saving…" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Edit dashboard" })).toBeEnabled();
+    const kept = await page.evaluate(async () => {
+      type Dev = { useStore: { getState: () => { closeouts?: Array<{ oneWin?: string }> } } };
+      const dev = await (window as unknown as { __AXOM_DEV__: Promise<Dev> }).__AXOM_DEV__;
+      return dev.useStore.getState().closeouts?.[0]?.oneWin;
+    });
+    expect(kept).toBe("Kept while storage is silent");
+    if (PROOF_DIR) await page.screenshot({ path: `${PROOF_DIR}/after-closeout-${variant.name}-kept.png` });
+
+    // The stalled IndexedDB write is abandoned and the browser-storage
+    // fallback takes the closeout ("retried in the background").
+    await expect.poll(() => page.evaluate((key) => {
+      const marker = JSON.parse(localStorage.getItem(key) ?? "null") as { at?: string; target?: string } | null;
+      return marker && Date.parse(marker.at ?? "") ? `${marker.target}@${Date.parse(marker.at ?? "")}` : "none";
+    }, STORAGE_KEYS.lastVaultWriteAt), { timeout: 26_000, intervals: [1_000] }).toMatch(new RegExp(`^local-fallback@(\\d+)$`));
+    const landedAt = await page.evaluate((key) => Date.parse((JSON.parse(localStorage.getItem(key) ?? "{}") as { at?: string }).at ?? ""), STORAGE_KEYS.lastVaultWriteAt);
+    expect(landedAt).toBeGreaterThan(clickedAt);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const variant of [VARIANTS[1], VARIANTS[2]]) {
+  test(`F2 journal ${variant.name}: a page save that never answers gives the page back within five seconds`, async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await prepare(page, variant);
+    await page.emulateMedia({ colorScheme: variant.theme, reducedMotion: "reduce" });
+    await seedOnboarded(page);
+    await page.evaluate(() => { window.location.hash = "journal"; });
+    await page.getByRole("dialog", { name: "Make this notebook yours" }).getByRole("button", { name: "Skip for now" }).click();
+    await page.getByRole("button", { name: "Open today’s page", exact: true }).click();
+    await page.getByRole("button", { name: "Write full page" }).click();
+    await neverAnswerIndexedDb(page);
+
+    await page.getByLabel("Free writing").fill("Kept while storage is silent");
+    await page.getByRole("button", { name: "Previous journal page" }).click();
+    const startedWaiting = Date.now();
+    await expect(page.locator(".journal-page-position")).toContainText("Not saved yet", { timeout: 6_500 });
+    expect(Date.now() - startedWaiting).toBeLessThan(6_500);
+    await expect(page.getByText("Saving to this workspace…")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Today’s page" })).toBeVisible();
+    await expect(page.getByLabel("Free writing")).toHaveValue("Kept while storage is silent");
+    await expect(page.getByRole("button", { name: "Previous journal page" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    if (PROOF_DIR) await page.screenshot({ path: `${PROOF_DIR}/after-journal-${variant.name}-not-saved-yet.png` });
+    expect(errors).toEqual([]);
+  });
+}
 
 async function prepare(page: Page, variant: (typeof VARIANTS)[number]): Promise<void> {
   await page.setViewportSize({ width: variant.width, height: variant.height });
