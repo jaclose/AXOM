@@ -18,7 +18,9 @@ Download, installation and restart always require user actions. Users are asked
 to finish unsaved form edits before applying an update.
 
 Before applying, AXOM awaits persisted writes, saves the current workspace
-and reads it back. It also attempts an additional automatic recovery snapshot.
+and reads it back. The update film covers the app only while that save is quick:
+after 5 seconds it offers **Keep studying**, which pauses the update without
+installing anything (`lib/appUpdates.ts` `stepOut`). It also attempts an additional automatic recovery snapshot.
 Desktop must verify its local and SQLite snapshots before installing. If only
 the additional web recovery copy fails, AXOM keeps the old build open and
 offers a separately confirmed refresh using the saved workspace. It verifies

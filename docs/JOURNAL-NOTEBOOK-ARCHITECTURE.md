@@ -124,12 +124,15 @@ by the existing backup compatibility policy.
 The writing page keeps an in-memory draft for responsive typing and writes it to
 the existing Zustand/IndexedDB workspace after a short idle interval. It also
 gates every app-owned page turn, requested-day change, Library exit, and editor
-close on the same vault flush and exact-write assertion. If that durability
-check fails, the transition is canceled, the current in-memory draft remains
-open, and the page offers export and Save retry actions. Leaving the Journal for
-another screen or for Run setup again is the exception: it waits at most 8 seconds
-(`LEAVE_SAVE_WAIT_MS`) and goes ahead once the latest page is in the open
-workspace, even when this device did not confirm the write. The app-wide save
+close on the same vault flush and exact-write assertion. Every save and every
+transition waits at most 5 seconds (`JOURNAL_SAVE_WAIT_MS`, the shared interface
+ceiling of decision 004). A save still running after that shows "Not saved yet ·
+Retry" and changes to "Saved" when the write lands. If the durability check fails
+or does not answer in time, the transition is canceled, the current in-memory
+draft remains open with its unload warning, and the page offers export and Save
+retry actions. Leaving the Journal for another screen or for Run setup again is
+the exception: it waits the same 5 seconds and goes ahead once the latest page is
+in the open workspace, even when this device did not confirm the write. The app-wide save
 notice then reports the failure and offers a backup that includes the page. A
 browser refusing all storage used to hold the learner on the Journal, so no
 other screen would open. A page that never reached the workspace (another
