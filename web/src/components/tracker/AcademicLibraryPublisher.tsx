@@ -12,7 +12,7 @@ import {
   PUBLICATION_INPUT_LIMITS, planPublication, publicationCatalogId, publicationJobs, readPublicationInventory,
   type PlannedCourse, type PublicationInventory,
 } from "../../lib/academicLibrary/publication";
-import { folderLibraryReader, zipLibraryReader, type LibraryReader } from "../../lib/privateLibrary/install";
+import { decodeLibraryText, folderLibraryReader, zipLibraryReader, type LibraryReader } from "../../lib/privateLibrary/install";
 import type { ReviewedFiling } from "../../lib/privateLibrary/types";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { TechnicalDetails } from "../shell/TechnicalDetails";
@@ -89,22 +89,28 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
 
   async function selectWorksheet(file: File) {
     if (!current || busy || current.filing) return;
-    setError("");
+    const scope = academicAccountScope(current.accountId);
+    const abort = new AbortController();
+    controller.current = abort;
+    setBusy("reading"); setError("");
     try {
-      const proposals = readFilingProposals(JSON.parse(await file.text()));
+      const proposals = readFilingProposals(JSON.parse(decodeLibraryText(new Uint8Array(await file.arrayBuffer()))));
+      scope.assertCurrent();
+      if (abort.signal.aborted) throw new Error("Reading stopped. Nothing was uploaded.");
       setWorksheet({ name: file.name, proposals });
     } catch (cause) {
-      setWorksheet(undefined);
-      setError(cause instanceof Error ? cause.message : "The review worksheet could not be read.");
-    }
+      setError(abort.signal.aborted ? "Reading stopped. Nothing was uploaded."
+        : cause instanceof Error ? cause.message : "The review worksheet could not be read.");
+    } finally { scope.dispose(); setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
   }
 
   /** Apply decisions only with their matching worksheet; remove them with no file. */
   async function decide(file?: File) {
     if (!current || busy) return;
+    const scope = academicAccountScope(current.accountId);
     const abort = new AbortController();
     controller.current = abort;
-    setBusy("reading"); setError(""); setResults({});
+    setBusy("reading"); setError("");
     setProgress(file ? "Applying filing decisions…" : "Removing filing decisions…");
     try {
       let read = current.base;
@@ -112,11 +118,15 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
       if (file) {
         if (!worksheet) throw new Error("Add the matching unfiled source review worksheet first.");
         let parsed: unknown;
-        try { parsed = JSON.parse(await file.text()); }
+        const text = decodeLibraryText(new Uint8Array(await file.arrayBuffer()));
+        try { parsed = JSON.parse(text); }
         catch (cause) { throw new Error("This file is not a filing decisions export. Export the decisions again from the review page.", { cause }); }
         ({ read, summary: filing } = await applyFilingDecisions(current.base, readFilingDecisions(parsed), worksheet.proposals));
       }
       const inventory = await readPublicationInventory(read, setProgress, abort.signal);
+      scope.assertCurrent();
+      if (abort.signal.aborted) throw new Error("Reading stopped. Nothing was uploaded.");
+      setResults({});
       setLibrary({ ...current, read, inventory, filing, corrected: undefined, beforeCorrection: undefined });
       setConfirmedTerms({});
       setSelected(new Set(planPublication(inventory).courses.filter(usefulByDefault).map(course => course.catalogId)));
@@ -125,23 +135,27 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
       setProgress("");
       setError(abort.signal.aborted ? "Reading stopped. Nothing was uploaded."
         : cause instanceof Error ? cause.message : "The filing decisions could not be applied.");
-    } finally { setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
+    } finally { scope.dispose(); setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
   }
 
   /** Compose this exact owner decision over any already-applied Unfiled filing. */
   async function correctMi(file?: File) {
     if (!current || busy) return;
+    const scope = academicAccountScope(current.accountId);
     const abort = new AbortController();
     controller.current = abort;
-    setBusy("reading"); setError(""); setResults({});
+    setBusy("reading"); setError("");
     setProgress(file ? "Checking the MI to NMI decision…" : "Removing the MI to NMI decision…");
     try {
       const beforeCorrection = current.beforeCorrection ?? current.read;
       const corrected = file
-        ? await applyMiNmiDecision(current.base, beforeCorrection, readMiNmiDecision(JSON.parse(await file.text())))
+        ? await applyMiNmiDecision(current.base, beforeCorrection, readMiNmiDecision(JSON.parse(decodeLibraryText(new Uint8Array(await file.arrayBuffer())))))
         : undefined;
       const read = corrected?.read ?? beforeCorrection;
       const inventory = await readPublicationInventory(read, setProgress, abort.signal);
+      scope.assertCurrent();
+      if (abort.signal.aborted) throw new Error("Reading stopped. Nothing was uploaded.");
+      setResults({});
       setLibrary({ ...current, read, inventory, corrected: corrected?.summary,
         beforeCorrection: corrected ? beforeCorrection : undefined });
       setConfirmedTerms({});
@@ -151,7 +165,7 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
       setProgress("");
       setError(abort.signal.aborted ? "Reading stopped. Nothing was uploaded."
         : cause instanceof Error ? cause.message : "The MI to NMI decision could not be applied.");
-    } finally { setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
+    } finally { scope.dispose(); setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
   }
 
   function confirmTerm(moduleKey: string, term: Term, previous?: string) {

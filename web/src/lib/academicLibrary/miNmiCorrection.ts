@@ -2,7 +2,7 @@
 import { sha256 } from "../question-content/assets";
 import { questionScope } from "../question-content/package";
 import { parseCourseTemplate } from "../course-engine/templateParse";
-import { readCatalog, readPreparedBank, safeLibraryPath, type LibraryReader } from "../privateLibrary/install";
+import { decodeLibraryText, readCatalog, readPreparedBank, safeLibraryPath, type LibraryReader } from "../privateLibrary/install";
 import type { PrivateLibraryCatalog, ReviewedFiling } from "../privateLibrary/types";
 
 export const MI_NMI_DECISION_FORMAT = "axom-private-mi-nmi-decision";
@@ -33,7 +33,6 @@ export interface MiNmiSummary {
 }
 
 const hex64 = /^[0-9a-f]{64}$/;
-const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const hex = async (bytes: Uint8Array) => (await sha256(bytes)).slice(7);
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -81,8 +80,8 @@ export async function applyMiNmiDecision(
   const originalCatalogBytes = await original("catalog.json");
   if (await hex(originalCatalogBytes) !== decision.catalogSha256)
     throw new Error("The MI to NMI decision was made for a different version of this library.");
-  const originalCatalog = readCatalog(JSON.parse(decode(originalCatalogBytes)));
-  const currentCatalog = readCatalog(JSON.parse(decode(await current("catalog.json"))));
+  const originalCatalog = readCatalog(JSON.parse(decodeLibraryText(originalCatalogBytes)));
+  const currentCatalog = readCatalog(JSON.parse(decodeLibraryText(await current("catalog.json"))));
   if (originalCatalog.id !== currentCatalog.id || originalCatalog.version !== currentCatalog.version
     || originalCatalog.sources.length !== currentCatalog.sources.length)
     throw new Error("The library changed while applying the MI to NMI decision.");
@@ -122,7 +121,7 @@ export async function applyMiNmiDecision(
     const bankBytes = await current(bankPath);
     if (await hex(bankBytes) !== entry.bankSha256)
       throw new Error("An MI question package changed after the owner's review.");
-    const rawBank = JSON.parse(decode(bankBytes));
+    const rawBank = JSON.parse(decodeLibraryText(bankBytes));
     if (rawBank.reviewedFiling !== undefined) throw new Error("An MI bank already has a reviewed filing. Review it separately.");
     const bank = readPreparedBank(rawBank);
     if (bank.pkg.manifest.course.name !== "MI" || bank.pkg.manifest.course.term !== 5
@@ -150,7 +149,7 @@ export async function applyMiNmiDecision(
     const originalBytes = await original(path);
     if (await hex(originalBytes) !== template.checksum)
       throw new Error("A course plan changed after the owner's review.");
-    const originalSection = parseCourseTemplate(decode(originalBytes));
+    const originalSection = parseCourseTemplate(decodeLibraryText(originalBytes));
     if (originalSection.module !== "MI") continue;
     const entry = planDecisions.get(path);
     const currentTemplate = currentCatalog.templates.find(row => row.file === path);
@@ -160,7 +159,7 @@ export async function applyMiNmiDecision(
         && source.checksum === template.checksum))
       throw new Error("An MI course plan differs from the exact owner-reviewed inventory.");
     planPaths.add(path);
-    const originalText = decode(originalBytes);
+    const originalText = decodeLibraryText(originalBytes);
     if (!originalText.startsWith("T5 - MI - "))
       throw new Error("An MI course plan has a heading that cannot be corrected without rewriting its activities.");
     const reviewedText = `T5 - NMI - ${originalText.slice("T5 - MI - ".length)}`;

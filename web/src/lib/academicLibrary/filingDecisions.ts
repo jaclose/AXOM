@@ -1,7 +1,7 @@
 /** Apply the owner's unfiled source review without changing source evidence. */
 import { SGU_CURRICULUM } from "../curricula";
 import { sha256 } from "../question-content/assets";
-import { hasUniformUnfiledSourceScope, readCatalog, readPreparedBank, safeLibraryPath, type LibraryReader } from "../privateLibrary/install";
+import { hasUniformUnfiledSourceScope, decodeLibraryText, readCatalog, readPreparedBank, safeLibraryPath, type LibraryReader } from "../privateLibrary/install";
 import type { PreparedBank, ReviewedFiling } from "../privateLibrary/types";
 import { reviewedTermNumber } from "./coursePlan";
 
@@ -46,7 +46,6 @@ export interface FilingSummary {
 const HEX64 = /^[0-9a-f]{64}$/;
 const ACTIONS: readonly FilingAction[] = ["accept", "correct", "keep-unfiled"];
 const MAX_DECISIONS = 20_000;
-const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const hex = async (bytes: Uint8Array) => (await sha256(bytes)).slice(7);
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -134,7 +133,7 @@ export async function applyFilingDecisions(
     throw new Error("The worksheet or decisions were made for a different version of this library.");
   if (decisions.sourceCount !== proposals.sources.length)
     throw new Error("The decisions and review worksheet cover different numbers of sources.");
-  const catalog = readCatalog(JSON.parse(decode(catalogBytes)));
+  const catalog = readCatalog(JSON.parse(decodeLibraryText(catalogBytes)));
   const byId = new Map<string, typeof catalog.sources[number]>();
   const repeatedIds = new Set<string>();
   const checksumCounts = new Map<string, number>();
@@ -173,7 +172,7 @@ export async function applyFilingDecisions(
     const bankBytes = await read(bankPath);
     if (await hex(bankBytes) !== decision.bankSha256)
       throw new Error("A question package changed after it was reviewed. Review its filing again before publishing.");
-    const rawBank = JSON.parse(decode(bankBytes)) as PreparedBank;
+    const rawBank = JSON.parse(decodeLibraryText(bankBytes)) as PreparedBank;
     if (rawBank.reviewedFiling !== undefined || !Array.isArray(rawBank.pkg?.questions))
       throw new Error("A selected source is already filed or its question package is invalid.");
     const bank = readPreparedBank(structuredClone(rawBank));
