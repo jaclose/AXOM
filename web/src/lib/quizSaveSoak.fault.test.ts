@@ -485,6 +485,7 @@ describe("a 1,000-answer seeded soak with random storage faults (F12)", () => {
     expect(differences(inMemory, attemptRows(persisted.questions))).toEqual(NO_DIFFERENCES);
     expect(persisted.quizSessions.map((session) => session.id).sort())
       .toEqual(useStore.getState().quizSessions.map((session) => session.id).sort());
+    expect(persisted.quizSessions).toHaveLength(RUNS);
     expect(new Set(persisted.quizSessions.map((session) => session.id)).size).toBe(RUNS);
     expect(writeFailures).toEqual([]);
 

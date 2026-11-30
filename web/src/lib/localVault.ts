@@ -60,12 +60,12 @@ function untilAbandoned<T>(work: Promise<T>, signal: AbortSignal | undefined, on
   });
 }
 
-/** One stall budget shared by every IndexedDB step of a single save. */
 /** After a stalled IndexedDB write, later work skips IndexedDB for a while. */
 function noteIndexedDbStall(signal: AbortSignal, error: unknown): void {
   if (signal.aborted && isVaultWriteTimeout(error)) indexedDbStalledUntil = Date.now() + VAULT_STALL_COOLDOWN_MS;
 }
 
+/** One stall budget shared by every IndexedDB step of a single save. */
 function stallBudget(): { signal: AbortSignal; release: () => void } {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new VaultWriteTimeout(VAULT_WRITE_STALL_MS)), VAULT_WRITE_STALL_MS);
