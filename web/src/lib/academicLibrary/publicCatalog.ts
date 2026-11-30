@@ -17,6 +17,8 @@ export interface PublicCourse {
 export interface PublicCoursePreview extends Omit<PublicCourse, "has_plan"> {
   source_revision?: string;
   template_text: string;
+  /** Binds the visitor copy that was released; absent for a plan-only course or an older backend. */
+  visitor_manifest_hash?: string;
 }
 export type PublicOfferState = "offered" | "not-offered" | "unavailable";
 
@@ -72,8 +74,10 @@ export async function getPublicCourse(collection: string): Promise<PublicCourseP
   const shared = readShared(row);
   if (shared.id !== collection) throw new Error("The course identity did not match this link.");
   if (typeof row.template_text !== "string" || new TextEncoder().encode(row.template_text).length > MAX_PLAN_BYTES
-    || !optionalLabel(row.source_revision)) throw new Error("The catalog response is invalid.");
+    || !optionalLabel(row.source_revision)
+    || (row.visitor_manifest_hash != null && !(typeof row.visitor_manifest_hash === "string" && /^[a-f0-9]{64}$/.test(row.visitor_manifest_hash)))) throw new Error("The catalog response is invalid.");
   return { ...shared, template_text: row.template_text,
+    ...(typeof row.visitor_manifest_hash === "string" ? { visitor_manifest_hash: row.visitor_manifest_hash } : {}),
     ...(typeof row.source_revision === "string" && row.source_revision ? { source_revision: row.source_revision } : {}) };
 }
 
@@ -110,8 +114,38 @@ export async function offerCoursePublicly(course: Pick<AcademicCourse, "id" | "c
     { collection: course.id, offered, expected_revision: course.current_revision_id });
   if (!error) return;
   if (error.code === "40001") throw new Error("This course changed. Refresh it, check its current revision, then decide again.");
+  if (error.code === "0A000") throw new Error("This course has questions. Prepare and release its visitor copy instead.");
   if (error.code === "42501") throw new Error(offered
     ? "Only the reviewer who owns an approved, shared course can offer it to visitors."
     : "Only the course owner or a reviewer can end this offer.");
   throw new Error("The decision could not be saved. Refresh the course to check what visitors see, then retry.");
+}
+
+/** What an owner-reviewer asserts when releasing a course's visitor copy. Counts come from a
+ * readback of the exact stored revision; the server recomputes the copy's hash itself. */
+export interface VisitorRelease {
+  collection: string;
+  revision: string;
+  contentHash: string;
+  observedReady: number;
+  observedExplained: number;
+  rationaleReviewed: boolean;
+  manifestHash: string;
+  visitorQuestions: number;
+}
+
+/** Approve (if still pending), bind the visitor copy and offer it to visitors, in one transaction. */
+export async function releaseCourseToVisitors(release: VisitorRelease, accountId: string): Promise<void> {
+  const { error } = await (await academicClient(accountId)).rpc("academic_release_to_visitors", {
+    collection: release.collection, expected_revision: release.revision, content_hash: release.contentHash,
+    observed_ready_questions: release.observedReady, observed_explained_questions: release.observedExplained,
+    rationale_reviewed: release.rationaleReviewed, visitor_manifest_hash: release.manifestHash,
+    observed_visitor_questions: release.visitorQuestions,
+  });
+  if (!error) return;
+  if (error.code === "40001") throw new Error("The course or its visitor copy changed. Refresh it and check the copy again.");
+  if (error.code === "42501") throw new Error("Only the reviewer who owns this shared course can release it to visitors.");
+  if (error.code === "22023") throw new Error("This course cannot be released yet: every ready question needs an explanation, and there must be something to offer.");
+  if (notEnabled(error)) throw new Error("Visitor releases are not enabled on this backend yet.");
+  throw new Error("The release could not be saved. Refresh the course to check what visitors see, then retry.");
 }

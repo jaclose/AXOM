@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const library = vi.hoisted(() => ({ install: vi.fn(), launch: vi.fn(), installed: undefined as { questionIds: string[]; setIds: string[] } | undefined }));
+vi.mock("../../lib/academicLibrary/visitorLibrary", () => ({ installVisitorCourse: library.install, readVisitorReference: () => library.installed }));
+vi.mock("../../lib/course-engine/quizLaunch", () => ({ launchCourseQuiz: library.launch }));
+import { VisitorPractice } from "./VisitorPractice";
+
+const course = { id: "c", title: "T", module: "GOER", term: "Term 5", current_revision_id: "r", ready_questions: 3, template_text: "", visitor_manifest_hash: "a".repeat(64) };
+beforeEach(() => { library.installed = undefined; library.install.mockReset(); library.launch.mockReset(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe("visitor practice", () => {
+  it("downloads once, keeps the page usable past five seconds, and then starts practice", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    let finish!: () => void;
+    library.install.mockImplementation((_course: unknown, progress: (message: string) => void) => { progress("Downloading · 1 of 3"); return new Promise<void>((resolve) => { finish = resolve; }); });
+    const view = render(<VisitorPractice course={course} />);
+    fireEvent.click(screen.getByRole("button", { name: /Practice 3 questions/ }));
+    expect(screen.getByRole("status").textContent).toContain("Downloading · 1 of 3");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByRole("status").textContent).toMatch(/you can keep browsing/);
+    library.installed = { questionIds: ["q1", "q2", "q3"], setIds: ["s"] };
+    await act(async () => { finish(); });
+    view.rerender(<VisitorPractice course={{ ...course }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Practice 3 questions/ }));
+    expect(library.launch).toHaveBeenCalledWith({ module: "GOER", term: "Term 5", questionIds: ["q1", "q2", "q3"], setIds: ["s"] });
+  });
+
+  it("says what went wrong and lets the visitor retry", async () => {
+    library.install.mockRejectedValueOnce(new Error("A course file failed its integrity check.")).mockResolvedValueOnce(undefined);
+    render(<VisitorPractice course={course} />);
+    fireEvent.click(screen.getByRole("button", { name: /Practice 3 questions/ }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/integrity check/);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await act(async () => {});
+    expect(library.install).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows why practice cannot open", async () => {
+    library.installed = { questionIds: ["q1"], setIds: [] };
+    library.launch.mockImplementation(() => { throw new Error("Finish or leave your open block first."); });
+    render(<VisitorPractice course={course} />);
+    fireEvent.click(screen.getByRole("button", { name: /Practice 1 question$/ }));
+    expect(screen.getByRole("alert").textContent).toMatch(/open block/);
+  });
+});

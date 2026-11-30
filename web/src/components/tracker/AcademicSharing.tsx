@@ -6,6 +6,7 @@ import { inspectStoredRevisionExplanations, type ExplanationReviewReceipt } from
 import { offerCoursePublicly, publicOfferState, type PublicOfferState } from "../../lib/academicLibrary/publicCatalog";
 import { GButton } from "../ui/primitives";
 import { AcademicReviewFiles } from "./AcademicReviewFiles";
+import { VisitorRelease } from "./VisitorRelease";
 
 /** Sharing changes access to the canonical collection, never a learner backup. */
 export function AcademicSharing({ course, onSaved }: { course: AcademicCourse; onSaved: () => void }) {
@@ -83,7 +84,9 @@ export function AcademicSharing({ course, onSaved }: { course: AcademicCourse; o
     {error && <div role="alert"><p>{error}</p><GButton onClick={() => setRetry(value => value + 1)}>Retry settings</GButton></div>}
     </>}
     {reviewer && <AcademicReview course={course} accountId={accountId} onSaved={onSaved} />}
-    {open && reviewer && course.owned && <PublicOffer course={course} accountId={accountId} onSaved={onSaved} />}
+    {open && reviewer && course.owned && (course.ready_questions > 0
+      ? <VisitorRelease course={course} accountId={accountId} onSaved={onSaved} />
+      : <PublicOffer course={course} accountId={accountId} onSaved={onSaved} />)}
   </details>;
 }
 

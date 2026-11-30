@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { resetSupabaseForTests } from "../account/supabase";
-import { getPublicCourse, listPublicCourses, offerCoursePublicly, publicCatalogCourse, publicOfferState } from "./publicCatalog";
+import { getPublicCourse, listPublicCourses, offerCoursePublicly, publicCatalogCourse, publicOfferState, releaseCourseToVisitors } from "./publicCatalog";
 
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), accountClient: vi.fn() }));
 vi.mock("./client", () => ({ academicClient: (...args: unknown[]) => mocks.accountClient(...args) }));
@@ -101,5 +101,43 @@ describe("reviewer's public offer", () => {
     await expect(offerCoursePublicly(course, false, "owner")).rejects.toThrow("Only the course owner or a reviewer");
     answer(null, { code: "XX000" });
     await expect(offerCoursePublicly(course, false, "owner")).rejects.toThrow("could not be saved");
+  });
+});
+
+describe("releasing a course's visitor copy", () => {
+  const release = { collection: ID, revision: REVISION, contentHash: "b".repeat(64), observedReady: 7, observedExplained: 7, rationaleReviewed: true,
+    manifestHash: "c".repeat(64), visitorQuestions: 5 };
+
+  it("sends exactly what was checked, as the signed-in reviewer", async () => {
+    const rpc = vi.fn(async () => ({ data: null, error: null }));
+    mocks.accountClient.mockResolvedValue({ rpc });
+    await releaseCourseToVisitors(release, "owner");
+    expect(mocks.accountClient).toHaveBeenCalledWith("owner");
+    expect(rpc).toHaveBeenCalledWith("academic_release_to_visitors", { collection: ID, expected_revision: REVISION, content_hash: "b".repeat(64),
+      observed_ready_questions: 7, observed_explained_questions: 7, rationale_reviewed: true, visitor_manifest_hash: "c".repeat(64), observed_visitor_questions: 5 });
+  });
+
+  it("explains every refusal in plain words", async () => {
+    const refusal = async (code: string, reason: RegExp) => {
+      mocks.accountClient.mockResolvedValue({ rpc: async () => ({ data: null, error: { code } }) });
+      await expect(releaseCourseToVisitors(release, "owner"), code).rejects.toThrow(reason);
+    };
+    await refusal("40001", /changed. Refresh it/);
+    await refusal("42501", /Only the reviewer who owns/);
+    await refusal("22023", /needs an explanation/);
+    await refusal("PGRST202", /not enabled on this backend/);
+    await refusal("57014", /could not be saved/);
+    mocks.accountClient.mockResolvedValue({ rpc: async () => ({ data: null, error: { code: "0A000" } }) });
+    await expect(offerCoursePublicly({ id: ID, current_revision_id: REVISION }, true, "owner")).rejects.toThrow(/release its visitor copy/);
+  });
+
+  it("refuses a preview whose bound hash is malformed", async () => {
+    resetSupabaseForTests(fake);
+    answer({ ...row, has_plan: undefined, source_revision: null, template_text: "", visitor_manifest_hash: "c".repeat(64) });
+    expect((await getPublicCourse(ID))?.visitor_manifest_hash).toBe("c".repeat(64));
+    for (const bad of ["short", 7, "C".repeat(64)]) {
+      answer({ ...row, has_plan: undefined, source_revision: null, template_text: "", visitor_manifest_hash: bad });
+      await expect(getPublicCourse(ID), String(bad)).rejects.toThrow("invalid");
+    }
   });
 });

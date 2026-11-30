@@ -7,6 +7,7 @@ import { PublicCoursePlan } from "./PublicCoursePlan";
 
 const mocks = vi.hoisted(() => ({ course: vi.fn() }));
 vi.mock("../../lib/academicLibrary/publicCatalog", () => ({ getPublicCourse: (...args: unknown[]) => mocks.course(...args) }));
+vi.mock("./VisitorPractice", () => ({ VisitorPractice: ({ course }: { course: { current_revision_id: string; ready_questions: number } }) => <div data-testid="practice">{course.current_revision_id} {course.ready_questions}</div> }));
 vi.mock("../ui/primitives", () => ({
   GButton: ({ children, variant: _variant, size: _size, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => <button type="button" {...props}>{children}</button>,
 }));
@@ -43,6 +44,26 @@ describe("visitor course preview", () => {
     expect(useUi.getState().settingsRequest).toBe("account");
     fireEvent.click(within(plan).getByRole("button", { name: /All courses/ }));
     expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("offers practice only for a released copy with questions", async () => {
+    const template = "T1 - FTM 1 - Lectures:\nWeek 1:\nLecture 01 Foundations [Lecture]\n";
+    const open = async (patch: Record<string, unknown>) => {
+      cleanup();
+      mocks.course.mockResolvedValue(preview(template, patch));
+      render(<PublicCoursePlan course={course} onBack={() => {}} />);
+      await screen.findByRole("heading", { name: "Weekly plan" });
+    };
+    await open({ visitor_manifest_hash: "a".repeat(64) });
+    expect(screen.getByTestId("practice").textContent).toBe(`${course.current_revision_id} 12`);
+    expect(screen.getByRole("heading", { name: "Practice now" })).toBeTruthy();
+    expect(screen.getByText(/keep your progress on every device/)).toBeTruthy();
+    // An older backend binds no copy, and a plan-only release has no question.
+    for (const patch of [{}, { visitor_manifest_hash: "a".repeat(64), ready_questions: 0 }]) {
+      await open(patch);
+      expect(screen.queryByTestId("practice")).toBeNull();
+      expect(screen.getByRole("heading", { name: "Make it your course" })).toBeTruthy();
+    }
   });
 
   it("marks only AXOM-ordered activities as tentative and leaves unplaced ones without a week", async () => {

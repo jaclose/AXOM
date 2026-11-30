@@ -307,13 +307,16 @@ export interface VisitorAuditInput {
   excludedSources?: readonly string[];
   /** Strings that must not appear in any visitor JSON, such as the owner's id, email or display name. */
   forbidden?: readonly string[];
+  /** The owner's readback of a stored revision has image rows but not their bytes: their hash is the
+   * account row's and Storage verified it at upload, so only their rows are compared. */
+  imageBytes?: "checked" | "rows-only";
 }
 
 /**
  * Checks a visitor copy against the account files it was made from, independently of how it was made.
  * Returns what is wrong, as codes and file paths; never question text. Empty means it may be released.
  */
-export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSources = [], forbidden = [] }: VisitorAuditInput): Promise<string[]> {
+export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSources = [], forbidden = [], imageBytes = "checked" }: VisitorAuditInput): Promise<string[]> {
   const problems: string[] = [];
   const report = (problem: string) => { problems.push(problem); };
   const account = readAccountPackage(accountFiles);
@@ -326,7 +329,8 @@ export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSou
   // Shape, integrity and figures.
   for (const file of visitorFiles) {
     if (!file.path.startsWith(VISITOR_PREFIX)) { report(`outside-prefix ${file.path}`); continue; }
-    if (await digest(file.bytes) !== file.sha256 || file.bytes.length !== file.byte_size) report(`bytes ${file.path}`);
+    const rowsOnly = imageBytes === "rows-only" && file.mime_type.startsWith("image/");
+    if (!rowsOnly && (await digest(file.bytes) !== file.sha256 || file.bytes.length !== file.byte_size)) report(`bytes ${file.path}`);
     const mirror = account.byPath.get(file.path.slice(VISITOR_PREFIX.length));
     if (!mirror || mirror.mime_type !== file.mime_type) { report(`no-account-file ${file.path}`); continue; }
     if (file.mime_type.startsWith("image/")) {
