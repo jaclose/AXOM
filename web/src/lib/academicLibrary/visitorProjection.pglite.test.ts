@@ -131,6 +131,19 @@ describe("the visitor copy's shape", () => {
   const refuses = (files: FileRow[], reason: RegExp, options: SeedOptions = {}) =>
     expect(seed({ files, ...options })).rejects.toThrow(reason);
 
+  it("releases a root-level bank with its mirrored root assets folder", async () => {
+    const files = [...accountFiles(), ...visitorFiles()]
+      .map((file) => ({ ...file, path: file.path.replace("banks/", "") }));
+    const course = await seed({ files });
+    await release(course);
+    expect(await isPublic(course)).toBe(true);
+    expect((await publicFiles(course)).map((file) => file.path)).toEqual([
+      "visitor/assets/figure.png", "visitor/b1.json", "visitor/catalog.json",
+    ]);
+    expect(await visibleOf(course)).toContain(FIGURE.sha256);
+    expect(await visibleOf(course)).not.toContain(ORIGINAL.sha256);
+  });
+
   it("derives the audience from the path, and refuses anything that is not JSON or a figure", async () => {
     const course = await seed();
     const stored = (await db.query<{ path: string; audience: string }>(

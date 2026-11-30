@@ -60,11 +60,26 @@ describe("who may see a question (D10)", () => {
     }
   });
 
+  it.each([
+    ["UWorld_Block_1.pdf", "uworld"], ["Lecture_Pathoma_4.pdf", "pathoma"],
+    ["First_Aid_2024.pdf", "first-aid"], ["SGU_Clinical_Skills_1.pdf", "sgu-clinical-skills"],
+  ])("recognizes private origins separated by underscores in %s", (filename, origin) => {
+    expect(verdict({ source: { filename } })).toEqual({ scope: "signed-in", reason: `origin:${origin}` });
+  });
+
+  it("keeps a private figure without optional sourceFile metadata away from visitors", () => {
+    expect(verdict({ assets: [{ id: "i", filename: "UWorld.png", mimeType: "image/png", role: "stem", questionId: "q1" }] }))
+      .toEqual({ scope: "signed-in", reason: "origin:uworld" });
+    expect(verdict({ assets: [{ id: "i", filename: "assets/AMBOSS_figure.png", mimeType: "image/png", role: "stem", questionId: "q1" }] }))
+      .toEqual({ scope: "signed-in", reason: "origin:amboss" });
+  });
+
   it("keeps a question whose explanation or teaching cites a private book, but not ordinary prose", () => {
     const explains = (text: string) => verdict({ explanation: [{ type: "text", text }] });
     expect(explains("As First Aid lists, the rate-limiting step is ...")).toEqual({ scope: "signed-in", reason: "mention:first-aid" });
     expect(explains("See FA 2024, page 130.")).toEqual({ scope: "signed-in", reason: "mention:first-aid" });
     expect(explains("UWorld explains this well.")).toEqual({ scope: "signed-in", reason: "mention:uworld" });
+    expect(explains("See _UWorld_ for this explanation.")).toEqual({ scope: "signed-in", reason: "mention:uworld" });
     const teaching = (why: string) => verdict({ teaching: { version: 1, answerLabel: "A", whyCorrect: why, mechanism: "", highYieldRule: "", distractors: [],
       sourceReferences: [], factCheck: { status: "UNVERIFIED", humanReviewerApproved: false, answerChanged: false, limitations: [] } } });
     expect(teaching("Pathoma chapter 6 states ...")).toEqual({ scope: "signed-in", reason: "mention:pathoma" });

@@ -41,7 +41,7 @@ export const ORIGIN_RULES: readonly OriginRule[] = [
 ];
 
 /** Change this when the projection itself changes, so an older copy is audited as older. */
-export const VISITOR_PROJECTION_VERSION = 1;
+export const VISITOR_PROJECTION_VERSION = 2;
 
 /** Identifies the exact rules a visitor copy was made under. */
 export async function originPolicyFingerprint(): Promise<string> {
@@ -55,12 +55,16 @@ export async function originPolicyFingerprint(): Promise<string> {
 
 /** The origin a text names, if a rule knows it. */
 export function originOf(text: string): OriginRule | undefined {
-  return ORIGIN_RULES.find((rule) => rule.aliases.some((alias) => alias.test(text)));
+  // File and origin labels commonly use underscores between words. Regex word
+  // boundaries otherwise treat the entire label as one word and miss its origin.
+  const words = text.replace(/_/g, " ");
+  return ORIGIN_RULES.find((rule) => rule.aliases.some((alias) => alias.test(words)));
 }
 
 /** The private origin an explanation or teaching text cites by name, if any. */
 export function mentionOf(text: string): OriginRule | undefined {
-  return ORIGIN_RULES.find((rule) => rule.scope !== "visitors" && (rule.mentions ?? []).some((mention) => mention.test(text)));
+  const words = text.replace(/_/g, " ");
+  return ORIGIN_RULES.find((rule) => rule.scope !== "visitors" && (rule.mentions ?? []).some((mention) => mention.test(words)));
 }
 
 /** Names the origin evidence of one question that decides what visitors may see. */
@@ -75,7 +79,7 @@ export function originEvidence({ question, bank, source }: OriginEvidence): stri
   const teaching = question.teaching;
   return [
     question.source.filename, question.source.setTitle,
-    ...question.assets.map((asset) => asset.sourceFile),
+    ...question.assets.flatMap((asset) => [asset.filename, asset.sourceFile]),
     ...(teaching?.sourceReferences ?? []).map((reference) => reference.sourceId),
     teaching?.factCheck.answerKeyEvidence?.sourceId,
     ...(teaching?.factCheck.supportingExcerpts ?? []).map((excerpt) => excerpt.sourceId),
