@@ -74,6 +74,40 @@ describe("who may see a question (D10)", () => {
       .toEqual({ scope: "signed-in", reason: "origin:amboss" });
   });
 
+  it("recognizes a private origin however its name is glued together", () => {
+    const names: Record<string, string[]> = {
+      "first-aid": ["FirstAid2024.pdf", "FirstAidStep1.pdf", "firstaid2024.pdf", "First.Aid.2024.pdf", "First%20Aid.pdf", "1st aid notes", "FA2024step1", "First\u200bAid 2024"],
+      pathoma: ["Pathoma2023", "PathomaCh4", "myPathoma"],
+      "grays-anatomy": ["GrayAnatomy", "Grays_Anatomy2", "graysanatomy", "Grays for Students.pdf"],
+      lippincott: ["LippincottBiochem"], "guyton-hall": ["GuytonHall13"], amboss: ["AMBOSS2", "ambossqbank", "AMBOSSQbank"],
+      uworld: ["UWorldBlock2.pdf", "uworld2024", "uworldblock2", "MyUWorld.pdf", "U.World", "UWorld.57.36.pdf", "UWBlock3", "UW block", "\uFF35World"],
+      anking: ["AnKingMed", "AnKingV12", "ankihub2"],
+      "commercial-review": ["NBME30.pdf", "SketchyMicro.pdf", "sketchypharm", "Kaplan2020", "BoardsAndBeyond2", "BnB renal", "B&B cardio", "USMLE-Rx", "USMLERx",
+        "TrueLearn", "Rx Bricks", "BRS Physiology", "Goljan2", "NetterPlates", "COMBANK"],
+      "sgu-clinical-skills": ["OSCE1", "OSCEs2024", "Fall_OSCEs_set", "OSCEPrep", "ClinicalSkills2", "Clinical Skill session"],
+    };
+    for (const [origin, list] of Object.entries(names)) for (const name of list) expect(originOf(name)?.id, name).toBe(origin);
+    // Ordinary names stay ordinary when they are split apart.
+    for (const name of ["KaplanMeierCurves.pdf", "Kaplan-Meier curves.pdf", "GrayMatter2", "BankingOnGlycogen", "SyrianKings", "UrbanKing", "UnderworldMyth", "Week2Lecture10",
+      "T5GOERBlock1", "FTM1 Lecture 12", "FirstYear2024", "FAOxidation", "RxCalculations", "BBloodTypes", "iMCQ Session 4", "BlueSlidesSet2", "OsciloscopeLab"]) {
+      expect(originOf(name), name).toBeUndefined();
+    }
+  });
+
+  it("reads every field that can say where a question came from", () => {
+    const signedIn = (reason: string) => ({ scope: "signed-in", reason });
+    expect(verdict({ bankId: "uworld-block-2" })).toEqual(signedIn("origin:uworld"));
+    expect(verdict({ course: "AMBOSS" })).toEqual(signedIn("origin:amboss"));
+    expect(verdict({ discipline: "Clinical Skills" })).toEqual(signedIn("origin:sgu-clinical-skills"));
+    expect(verdict({ provenance: { method: "manual-transcription", notes: "Typed from a UWorld screenshot" } })).toEqual(signedIn("origin:uworld"));
+    expect(verdict({ provenance: { method: "pdf-import", tool: "anking-export 2" } })).toEqual(signedIn("origin:anking"));
+    expect(verdict({}, { source: { module: "Clinical Skills" } })).toEqual(signedIn("origin:sgu-clinical-skills"));
+    const bank = { source: { filename: "x.pdf", sourceWeekDeclared: false }, bank: { id: "b", title: "T" } };
+    expect(verdict({}, { bank: { ...bank, course: { name: "Pathoma" } } })).toEqual(signedIn("origin:pathoma"));
+    expect(verdict({}, { bank: { ...bank, bank: { ...bank.bank, discipline: "OSCE" } } })).toEqual(signedIn("origin:sgu-clinical-skills"));
+    expect(verdict({}, { bank: { ...bank, course: { name: "GOER" } } })).toEqual({ scope: "visitors" });
+  });
+
   it("keeps a question whose explanation or teaching cites a private book, but not ordinary prose", () => {
     const explains = (text: string) => verdict({ explanation: [{ type: "text", text }] });
     expect(explains("As First Aid lists, the rate-limiting step is ...")).toEqual({ scope: "signed-in", reason: "mention:first-aid" });
