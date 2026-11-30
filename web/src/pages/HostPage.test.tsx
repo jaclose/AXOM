@@ -30,9 +30,15 @@ vi.mock("../lib/operator/hostClient", () => ({
   setOperatorRole: vi.fn(),
 }));
 vi.mock("../components/questions/QuestionSetLibraryReviewQueue", () => ({ QuestionSetLibraryReviewQueue: () => null }));
+vi.mock("../components/tracker/AcademicReviewQueue", async importOriginal => {
+  const { AcademicReviewQueue } = await importOriginal<typeof import("../components/tracker/AcademicReviewQueue")>();
+  // Keep the Host mounting boundary observable while exercising the queue's
+  // independent reviewer permission and exact-revision approval checks.
+  return { AcademicReviewQueue: () => <section aria-label="Academic course approval"><AcademicReviewQueue /></section> };
+});
 vi.mock("../components/dashboard/JournalFeedbackReview", () => ({ JournalFeedbackReview: () => null }));
 
-const dashboard = (role: "owner" | "moderator"): OperatorDashboard => ({
+const dashboard = (role: "owner" | "admin" | "moderator"): OperatorDashboard => ({
   role,
   overview: {
     role, registered_accounts: role === "owner" ? 3 : null, shared_profiles: 0,
@@ -74,7 +80,7 @@ describe("Host page authorization and moderation", () => {
     render(<HostPage />);
     await waitFor(() => expect(academicReview.canReview).toHaveBeenCalledWith("verified-account"));
     expect(academicReview.list).not.toHaveBeenCalled();
-    expect(screen.queryByRole("region", { name: "Submitted QBank review" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Submitted course review" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Approve this revision" })).toBeNull();
   });
 
@@ -97,14 +103,14 @@ describe("Host page authorization and moderation", () => {
       ready_questions: 12, review_questions: 3,
     });
     render(<HostPage />);
-    const queue = await screen.findByRole("region", { name: "Submitted QBank review" });
+    const queue = await screen.findByRole("region", { name: "Submitted course review" });
     await user.click(await within(queue).findByRole("button", { name: "Open preview" }));
     expect(academicReview.preview).toHaveBeenCalledWith(submission, "verified-account");
     expect(await within(queue).findByRole("button", { name: "Download review copy" })).toBeTruthy();
     expect((within(queue).getByRole("button", { name: "Check stored explanations" }) as HTMLButtonElement).disabled).toBe(true);
     expect((within(queue).getByRole("button", { name: "Approve this revision" }) as HTMLButtonElement).disabled).toBe(true);
     expect(academicReview.decide).not.toHaveBeenCalled();
-    expect(screen.getByText("2 items in review and moderation queues.")).toBeTruthy();
+    expect(screen.getByText("2 items in Community submission and moderation queues.")).toBeTruthy();
   });
 
   it("finds an older account through server search and restores the recent view when cleared", async () => {
@@ -164,9 +170,19 @@ describe("Host page authorization and moderation", () => {
     const banner = document.querySelector(".host-banner");
     expect(banner).not.toBeNull();
     expect(within(banner as HTMLElement).queryByText("Project CEO")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Academic course approval" })).toBeNull();
     await act(async () => { respond(dashboard("owner")); });
     await waitFor(() => expect(within(banner as HTMLElement).getByText("Project CEO")).toBeTruthy());
-    expect(screen.getByText("1 item in review and moderation queues.")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Academic course approval" })).toBeTruthy();
+    expect(screen.getByText("1 item in Community submission and moderation queues.")).toBeTruthy();
+  });
+
+  it.each(["admin", "moderator"] as const)("does not mount the CEO course review surface for %s", async role => {
+    vi.mocked(loadOperatorDashboard).mockResolvedValue(dashboard(role));
+    render(<HostPage />);
+    await screen.findByRole("heading", { name: "Attention queue" });
+    expect(screen.queryByRole("region", { name: "Academic course approval" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Community QBank submissions" })).toBeTruthy();
   });
 
   it("keeps every overview count visible while separating the attention queue", async () => {
@@ -177,10 +193,10 @@ describe("Host page authorization and moderation", () => {
     });
     render(<HostPage />);
     expect(await screen.findByRole("heading", { name: "Attention queue", level: 2 })).toBeTruthy();
-    expect(screen.getByText("3 items in review and moderation queues.")).toBeTruthy();
+    expect(screen.getByText("3 items in Community submission and moderation queues.")).toBeTruthy();
     const overview = document.querySelector(".host-overview");
     expect(overview).not.toBeNull();
-    for (const label of ["Review submissions", "Moderation reports", "Registered accounts", "Community profiles", "AI requests, 7 days", "Approved shared collections"]) {
+    for (const label of ["Community submissions", "Moderation reports", "Registered accounts", "Community profiles", "AI requests, 7 days", "Approved Community collections"]) {
       expect(within(overview as HTMLElement).getByText(label)).toBeTruthy();
     }
     expect(within(overview as HTMLElement).getAllByText("Restricted")).toHaveLength(2);
