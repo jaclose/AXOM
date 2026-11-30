@@ -30,6 +30,7 @@ describe("portable backup module availability", () => {
       blobToBase64: vi.fn(),
       extractQuestionAttachmentPayloads: vi.fn(() => []),
       getQuestionAttachmentBlob: vi.fn(),
+      resolvePrivateReviewAttachmentSizes: vi.fn(async references => references),
       stageQuestionAttachmentPayloads: vi.fn(async () => ({ restored: 0, skipped: 0, rollback: vi.fn() })),
     }));
 
