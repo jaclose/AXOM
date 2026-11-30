@@ -24,8 +24,11 @@ at 1440px and 390px with explanations, source identity, decoded images and
 media reopened after reload; no browser console warnings/errors. A published
 BPM502 course template loaded 50 activities across three weeks and survived
 navigation/reload. These are QA-account results, not changes to JD's study history.
-Questions with no source-stated week remain unassigned; their practice must not
-be represented as completion of a template activity or assigned an invented week.
+The new Tracker Question practice view reads existing attempts and exact
+same-account download receipts when a source has no linked course or stated week.
+It displays observed answers and opens those exact questions; it never credits a
+separately adopted template. The local frontend passed this real-backend journey
+at 390px in dark mode. This new Tracker view is committed code, not yet deployed.
 
 ## Integration and verification
 
@@ -39,6 +42,9 @@ Verified: 82 focused installer/source-update tests; all 426 tests in the broader
 selected suite after correcting two stale Host test mocks/labels; typecheck,
 lint, build, bundle isolation, 43 repository tests; four desktop/mobile browser
 regressions for shared catalog and the incorrect-answer → Up Next loop.
+The new Tracker component, weekly evidence and receipt checks pass 28/28; final
+typecheck, lint and build pass. The real published BPM502 template also passed
+mobile adoption/reload. Live test receipts stay in the private Nov30 folder.
 The opt-in live acceptance test uses an existing QA account and real backend
 responses. Credentials, source bodies and screenshots remain outside Git.
 
@@ -48,8 +54,10 @@ responses. Credentials, source bodies and screenshots remain outside Git.
 - Unfinished `web/src/lib/questionImportSave.ts` changes are preserved unstaged.
 - Missing-SSD dependency/build symlinks were preserved in the private Nov30
   acceptance folder before using existing internal dependencies and build output.
-- The anonymous-catalog migration remains unapplied. Public browsing is not
-  established by authenticated acceptance.
+- The anonymous-catalog migration remains unapplied; its unsigned probe returns
+  PGRST202 on the current backend. Authenticated acceptance does not prove guest
+  browsing. A local Dashboard communications request is also rejected by hosted
+  CORS; the academic test signs in from About and tests only the requested flow.
 - The SSD's four-question Biostatistics candidate remains unpublished. No private
   corpus recount or new publication-readiness claim was made in this run.
 - Prior recovery/rights/media receipts remain authoritative for their exact

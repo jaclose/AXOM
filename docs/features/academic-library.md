@@ -718,3 +718,25 @@ still receive four points and rank one. The first learner sends 30 requests of e
 opt-out, independent progress, keyboard, reduced motion, 390px/1440px/short windows,
 both themes and 200% CSS zoom. Pending actions were inspected in actual screenshots.
 The injected acknowledgement failure is deliberate; scoring remains the real backend.
+
+## Ordinary learner acceptance against published content
+
+`web/e2e/live-shared-academic.spec.ts` is opt-in. It signs into the UI with an
+existing dedicated QA account, verifies that account has no academic reviewer
+privilege and does not own the selected collection, then downloads the real
+published revision. It answers every question, checks explanations/source identity,
+finishes the session and verifies recorded answers after reload. Optional checks
+cover decoded media after reload and adoption of a separately published template.
+It does not approve content, seed questions, mock requests or use an admin key.
+
+Run with `AXOM_LIVE_SHARED_LIBRARY=1`, an explicit `AXOM_E2E_BASE_URL`,
+`AXOM_LIVE_READER_FILE` (private JSON with `url`, `anon`, `email`, `password`, `id`),
+`AXOM_LIVE_COURSE_ID`, `AXOM_LIVE_COURSE_MODULE`, and
+`AXOM_LIVE_EXPECTED_QUESTIONS`. Use `AXOM_LIVE_WIDTH=390` for mobile and
+`AXOM_LIVE_EXPECT_MEDIA=1` for an image-bearing collection. Template checks use
+`AXOM_LIVE_TEMPLATE_ID` and `AXOM_LIVE_EXPECTED_ACTIVITIES`.
+Run `npx playwright test e2e/live-shared-academic.spec.ts --output=<private-directory>`
+from `web`, with `AXOM_E2E_CHANNEL=chrome` when using installed Chrome.
+Keep credentials, screenshots and resulting receipts outside this public repo.
+Passing proves that exact revision, account and frontend; it does not establish
+anonymous access, cloud attempt sync, or acceptance of untested collections.

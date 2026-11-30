@@ -48,6 +48,7 @@ import { verifyCollectionForCourse } from "../lib/course-engine/verifiedPractice
 import { legacyCourseFilingProposals, moveTrackerCourseFiling, type CourseFilingProposal } from "../lib/course-engine/courseFiling";
 import { buildQuestionBankBooks, COLLECTION_STATUS_LABEL } from "../lib/bookshelf/questionBankBooks";
 import { WeekOverview } from "../components/tracker/WeekOverview";
+import { UnscheduledQuestionProgress } from "../components/tracker/UnscheduledQuestionProgress";
 import { AcademicBookmarkImporter, TrackerBookmarkLinks, TrackerItemBookmarkLinks } from "./CourseTrackerPage.bookmarks";
 import { BulkCurriculumTemplateInstall } from "./CourseTrackerPage.bulkTemplates";
 import { OfficialSguClinicalCatalogReview } from "./CourseTrackerPage.officialCatalog";
@@ -339,6 +340,7 @@ export function CourseTrackerPage() {
             </div>
           </GlassCard>
 
+          <UnscheduledQuestionProgress />
           <WeekOverview />
           <AcademicBookmarkImporter />
           {courseFiling.length > 0 && <CourseFilingCard proposals={courseFiling} busy={courseFilingBusy} onFile={(proposal) => { void fileLegacyModule(proposal); }} />}
