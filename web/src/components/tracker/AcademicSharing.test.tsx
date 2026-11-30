@@ -86,7 +86,7 @@ describe("academic review controls", () => {
   });
 });
 
-describe("offering a course to visitors without an account", () => {
+describe("offering a plan-only course to visitors without an account", () => {
   const open = (container: HTMLElement) => {
     const details = container.querySelector("details")!;
     details.open = true;
@@ -99,7 +99,7 @@ describe("offering a course to visitors without an account", () => {
   it("lets the reviewer who owns an approved, shared course offer its exact revision, then end the offer", async () => {
     mocks.offerState.mockResolvedValue("not-offered");
     const onSaved = vi.fn();
-    const approved = course({ owned: true, review_status: "approved" });
+    const approved = course({ owned: true, review_status: "approved", ready_questions: 0 });
     const { container } = render(<AcademicSharing course={approved} onSaved={onSaved} />);
     await waitFor(() => expect(mocks.reviewer).toHaveBeenCalled());
     // Nothing is asked of the server until the reviewer opens the settings.
@@ -121,7 +121,7 @@ describe("offering a course to visitors without an account", () => {
 
   it("explains why an unapproved or unshared course cannot be offered and reports a refusal without claiming success", async () => {
     mocks.offerState.mockResolvedValue("not-offered");
-    const first = render(<AcademicSharing course={course({ owned: true, review_status: "pending" })} onSaved={vi.fn()} />);
+    const first = render(<AcademicSharing course={course({ owned: true, review_status: "pending", ready_questions: 0 })} onSaved={vi.fn()} />);
     await waitFor(() => expect(mocks.reviewer).toHaveBeenCalled());
     open(first.container);
     expect(await screen.findByText("Only an approved course shared with every signed-in account can be offered.")).toBeTruthy();
@@ -130,13 +130,23 @@ describe("offering a course to visitors without an account", () => {
 
     mocks.offer.mockRejectedValueOnce(new Error("This course changed. Refresh it, check its current revision, then decide again."));
     const onSaved = vi.fn();
-    const second = render(<AcademicSharing course={course({ owned: true, review_status: "approved" })} onSaved={onSaved} />);
+    const second = render(<AcademicSharing course={course({ owned: true, review_status: "approved", ready_questions: 0 })} onSaved={onSaved} />);
     await waitFor(() => expect(mocks.reviewer).toHaveBeenCalledTimes(2));
     open(second.container);
     fireEvent.click(await screen.findByRole("button", { name: "Offer this version to visitors" }));
     expect((await screen.findByRole("alert")).textContent).toContain("This course changed");
     expect(screen.getByText("Not offered to visitors.")).toBeTruthy();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("sends a course with questions through its visitor copy instead of the one-call offer", async () => {
+    mocks.offerState.mockResolvedValue("not-offered");
+    const { container } = render(<AcademicSharing course={course({ owned: true, review_status: "approved" })} onSaved={vi.fn()} />);
+    await waitFor(() => expect(mocks.reviewer).toHaveBeenCalled());
+    open(container);
+    expect(await screen.findByRole("button", { name: "Prepare a visitor copy" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Offer this version to visitors" })).toBeNull();
+    expect(offer()!.textContent).toContain("no source text, originals or held questions");
   });
 
   it("offers no control to a reviewer who does not own the course, or when the backend has no visitor catalog", async () => {
@@ -149,7 +159,7 @@ describe("offering a course to visitors without an account", () => {
     first.unmount();
 
     mocks.offerState.mockResolvedValue("unavailable");
-    const second = render(<AcademicSharing course={course({ owned: true, review_status: "approved" })} onSaved={vi.fn()} />);
+    const second = render(<AcademicSharing course={course({ owned: true, review_status: "approved", ready_questions: 0 })} onSaved={vi.fn()} />);
     await waitFor(() => expect(mocks.reviewer).toHaveBeenCalledTimes(2));
     open(second.container);
     await waitFor(() => expect(mocks.offerState).toHaveBeenCalledOnce());

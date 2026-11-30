@@ -6,6 +6,7 @@ import { publicPlanPreview, weekIsStated } from "../../lib/academicLibrary/publi
 import { useUi } from "../../lib/uiStore";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { GButton } from "../ui/primitives";
+import { VisitorPractice } from "./VisitorPractice";
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
@@ -33,6 +34,8 @@ export function PublicCoursePlan({ course, onBack }: { course: AcademicCourse; o
   const shown = preview ?? course;
   const questions = shown.ready_questions;
   const signIn = () => useUi.getState().requestSettings("account");
+  // A released course has a visitor copy to practice; a plan-only course or an older backend does not.
+  const practice = preview && preview.visitor_manifest_hash && preview.ready_questions > 0 ? preview : undefined;
   return <section className="course-plan" aria-label={`${shown.module} course plan`}>
     <GButton size="sm" onClick={onBack}><ArrowLeft size={ICON_SIZE.body} /> All courses</GButton>
     <div className="course-plan-heading">
@@ -63,9 +66,9 @@ export function PublicCoursePlan({ course, onBack }: { course: AcademicCourse; o
         </article>}
       </div>
       <aside className="course-plan-actions" aria-label="Course actions">
-        <h2>Make it your course</h2>
-        <p>Sign in or create a free account to load this course into your tracker{questions > 0 ? ` and practice its ${plural(questions, "reviewed question", "reviewed questions")}` : ""}. This preview saves nothing on this device.</p>
-        <GButton variant="primary" onClick={signIn}>Sign in or create an account</GButton>
+        {practice ? <><h2>Practice now</h2><VisitorPractice course={practice} /></> : <h2>Make it your course</h2>}
+        <p>{practice ? "Sign in or create a free account to keep your progress on every device and load this course into your tracker." : `Sign in or create a free account to load this course into your tracker${questions > 0 ? ` and practice its ${plural(questions, "reviewed question", "reviewed questions")}` : ""}. This preview saves nothing on this device.`}</p>
+        <GButton variant={practice ? undefined : "primary"} onClick={signIn}>Sign in or create an account</GButton>
         <details><summary>Source and version details</summary>
           <p>Reviewed by an AXOM academic reviewer and offered to visitors.</p>
           {preview?.source_revision && <p>Source revision: {preview.source_revision}</p>}

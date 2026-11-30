@@ -76,8 +76,8 @@ export async function academicPreview(revision: string, accountId?: string): Pro
 
 /** Adapt the backend to the existing reviewed package installer. Hash checks
  * precede every adoption, including media and original source documents. */
-export async function academicLibraryReader(client: SupabaseClient, revision: string): Promise<LibraryReader & { files: AcademicFile[] }> {
-  const manifest: AcademicFile[] = [];
+export async function academicLibraryReader(client: SupabaseClient, revision: string, options: { includeVisitor?: boolean } = {}): Promise<LibraryReader & { files: AcademicFile[] }> {
+  let manifest: AcademicFile[] = [];
   // Supabase's row cap also applies to file metadata; never mistake a truncated
   // index for a complete course when a revision contains more than 1,000 files.
   for (let start = 0; start <= 1500; start += 500) {
@@ -86,6 +86,8 @@ export async function academicLibraryReader(client: SupabaseClient, revision: st
     manifest.push(...data as AcademicFile[]);
     if (data.length < 500) break;
   }
+  // The visitor copy (decision 004) shares the revision but is never part of an account package.
+  if (!options.includeVisitor) manifest = manifest.filter(file => !file.path.startsWith("visitor/"));
   if (!manifest.length || manifest.length > 1500) throw new Error("Invalid course file manifest.");
   const files = new Map(manifest.map(file => [safeLibraryPath(file.path), file]));
   if (files.size !== manifest.length || !files.has("catalog.json")) throw new Error("Invalid course file manifest.");
