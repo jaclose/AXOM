@@ -54,6 +54,8 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
   // D13: after the UI ceiling the form comes back while the write carries on.
   const [savePending, setSavePending] = useState(false);
   const [lateSaved, setLateSaved] = useState(false);
+  const [draftChanged, setDraftChanged] = useState(false);
+  const draftRevisionRef = useRef(0);
   const lastOpenNotebookRef = useRef(false);
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
@@ -61,14 +63,28 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
   const glance = useMemo(() => selectDayAtAGlance(s, today, today), [s, today]);
   const existingJournal = s.journal.find((entry) => entryDayKey(entry) === today) as NotebookJournalEntry | undefined;
 
+  function changeDraft(update: () => void) {
+    draftRevisionRef.current += 1;
+    setLateSaved(false);
+    if (generationRef.current > 0) {
+      setDraftChanged(true);
+      setSavePending(false);
+    }
+    update();
+  }
+
   async function save(openNotebook = false) {
     if (saving) return;
     const generation = ++generationRef.current;
+    const revision = draftRevisionRef.current;
+    const current = () => mountedRef.current && generationRef.current === generation
+      && draftRevisionRef.current === revision;
     lastOpenNotebookRef.current = openNotebook;
     setSaving(true);
     setSaveError("");
     setSavePending(false);
     setLateSaved(false);
+    setDraftChanged(false);
     const record: Omit<DailyCloseout, "id" | "createdAt" | "updatedAt"> = {
       dayKey: today,
       completedSummary: completed.trim() || "Nothing logged",
@@ -115,39 +131,46 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
       if (await settleWithinCeiling(durable) === "late") {
         // The closeout is already in the open workspace. Give the form back
         // with the honest state instead of holding it on "Saving…".
-        setSavePending(true);
-        const current = () => mountedRef.current && generationRef.current === generation;
+        if (current()) setSavePending(true);
         durable.then(
           () => { if (current()) { setSavePending(false); setLateSaved(true); } },
           (cause: unknown) => { if (current()) { setSavePending(false); setSaveError(notSavedMessage(cause)); } },
         );
         return;
       }
+      if (!current()) return;
       onClose();
       if (openNotebook) gotoJournalDay(today);
     } catch (cause) {
-      setSaveError(notSavedMessage(cause));
+      if (current()) setSaveError(notSavedMessage(cause));
     } finally {
-      setSaving(false);
+      if (mountedRef.current && generationRef.current === generation) setSaving(false);
     }
   }
 
   return (
     <Modal
       title="Daily closeout"
+      className="closeout-modal"
       onClose={() => { if (!saving) onClose(); }}
       footer={<>
-        <GButton disabled={saving} onClick={() => void save(true)}>Expand into full notebook</GButton>
-        <GButton disabled={saving} variant="primary" onClick={() => void save(false)}>{saving ? "Saving…" : "Close the day"}</GButton>
+        {saveError && <p className="form-warning danger closeout-save-state" role="alert">{saveError}</p>}
+        {savePending && <div className="form-warning closeout-save-state" role="status">
+          <b>Not saved yet.</b> Your closeout is kept here while AXOM keeps trying to store it on this device.{" "}
+          <GButton size="sm" onClick={() => void save(lastOpenNotebookRef.current)}>Not saved yet · Retry</GButton>
+        </div>}
+        {draftChanged && <div className="form-warning closeout-save-state" role="status">
+          <b>Not saved yet.</b> Your latest changes are still in this form. Save again to store them on this device.{" "}
+          <GButton size="sm" disabled={saving} onClick={() => void save(lastOpenNotebookRef.current)}>Not saved yet · Retry</GButton>
+        </div>}
+        {lateSaved && <p className="form-warning closeout-save-state" role="status"><b>Saved.</b> This closeout is stored on this device now.</p>}
+        <div className="closeout-save-actions">
+          <GButton disabled={saving} onClick={() => void save(true)}>Expand into full notebook</GButton>
+          <GButton disabled={saving} variant="primary" onClick={() => void save(false)}>{saving ? "Saving…" : "Close the day"}</GButton>
+        </div>
       </>}
     >
       <div className="sub">A short, honest closeout is enough. AXOM assembled the context below from today’s local records.</div>
-      {saveError && <p role="alert">{saveError}</p>}
-      {savePending && <div className="form-warning closeout-save-state" role="status">
-        <b>Not saved yet.</b> Your closeout is kept here while AXOM keeps trying to store it on this device.{" "}
-        <GButton size="sm" onClick={() => void save(lastOpenNotebookRef.current)}>Not saved yet · Retry</GButton>
-      </div>}
-      {lateSaved && <p className="form-warning closeout-save-state" role="status"><b>Saved.</b> This closeout is stored on this device now.</p>}
       <section className="closeout-glance" aria-label="Day at a glance">
         <b>Day at a Glance</b>
         <span>{glance.intention?.text ? `Intention: ${glance.intention.text}` : "No intention was set"}</span>
@@ -155,12 +178,12 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
         <span>{glance.focusedMinutes.value} focused min · {glance.questions.trustedAttempts} questions · {glance.cards.reviewed} cards</span>
         <span>{glance.tasks.completed.length} tasks completed · {glance.unfinishedItems.length} open loops</span>
       </section>
-      <TextAreaField label="What went well?" rows={2} value={completed} onChange={(e) => setCompleted(e.target.value)} />
-      <Field label="One win" value={oneWin} onChange={(e) => setOneWin(e.target.value)} placeholder="the moment worth keeping" />
-      <Field label="What got in the way?" value={blocker} onChange={(e) => setBlocker(e.target.value)} placeholder="one sentence is enough" />
-      <Field label="One unfinished loop" value={remaining} onChange={(e) => setRemaining(e.target.value)} placeholder="e.g. finish the final lecture" />
-      <Field label="What matters tomorrow?" value={firstTask} onChange={(e) => setFirstTask(e.target.value)} placeholder="Up next can put this on top" />
-      <Field label="Energy now (0–100)" type="number" min="0" max="100" value={energyNow} onChange={(e) => setEnergyNow(e.target.value)} />
+      <TextAreaField label="What went well?" rows={2} value={completed} onChange={(e) => changeDraft(() => setCompleted(e.target.value))} />
+      <Field label="One win" value={oneWin} onChange={(e) => changeDraft(() => setOneWin(e.target.value))} placeholder="the moment worth keeping" />
+      <Field label="What got in the way?" value={blocker} onChange={(e) => changeDraft(() => setBlocker(e.target.value))} placeholder="one sentence is enough" />
+      <Field label="One unfinished loop" value={remaining} onChange={(e) => changeDraft(() => setRemaining(e.target.value))} placeholder="e.g. finish the final lecture" />
+      <Field label="What matters tomorrow?" value={firstTask} onChange={(e) => changeDraft(() => setFirstTask(e.target.value))} placeholder="Up next can put this on top" />
+      <Field label="Energy now (0–100)" type="number" min="0" max="100" value={energyNow} onChange={(e) => changeDraft(() => setEnergyNow(e.target.value))} />
 
       <details className="closeout-advanced">
         <summary>Planning details</summary>
@@ -168,7 +191,7 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
         <span className="field-label">Energy vs this morning</span>
         <div className="row">
           {(["lower", "same", "higher"] as const).map((v) => (
-            <button key={v} className={`filter-pill ${energy === v ? "on" : ""}`} onClick={() => setEnergy(v)}>
+            <button key={v} className={`filter-pill ${energy === v ? "on" : ""}`} onClick={() => changeDraft(() => setEnergy(v))}>
               {v[0].toUpperCase() + v.slice(1)}
             </button>
           ))}
@@ -179,7 +202,7 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
         <span className="field-label">Tomorrow's mode</span>
         <div className="row" style={{ flexWrap: "wrap" }}>
           {MODES.map((m) => (
-            <button key={m} className={`filter-pill ${mode === m ? "on" : ""}`} onClick={() => setMode(m)}>
+            <button key={m} className={`filter-pill ${mode === m ? "on" : ""}`} onClick={() => changeDraft(() => setMode(m))}>
               {m === "auto" ? "Auto-decide" : MODE_LABEL[m]}
             </button>
           ))}
@@ -188,7 +211,7 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
       </details>
 
       <label className="sub closeout-journal-option row gap8">
-        <input type="checkbox" checked={addToJournal} onChange={(event) => setAddToJournal(event.target.checked)} />
+        <input type="checkbox" checked={addToJournal} onChange={(event) => changeDraft(() => setAddToJournal(event.target.checked))} />
         <span>
           {existingJournal
             ? "Add this closeout to today’s journal. Your existing writing stays unchanged; AXOM only fills empty closeout fields and adds new wins or unfinished loops."

@@ -73,6 +73,25 @@ describe("VaultSaveWatcher backup recovery", () => {
     expect(button().getAttribute("aria-disabled")).toBeNull();
   });
 
+  it.each([false, true])("keeps an unrestorable recovery-copy warning and its missing-file notice: %s", async missingFiles => {
+    vi.mocked(exportStateWithAttachments).mockResolvedValueOnce({
+      ...complete, workspaceAdmissionFailed: true,
+      missingBlobKeys: missingFiles ? ["missing-image"] : [],
+    });
+    mount();
+    const id = warning()?.id;
+    fireEvent.click(button());
+
+    await waitFor(() => expect(warning()?.body).toContain("could not verify that this workspace can be restored"));
+    expect(warning()?.id).toBe(id);
+    expect(warning()?.body).toContain("Recovery copy download requested");
+    expect(warning()?.body).toContain("Keep this tab open");
+    expect(warning()?.body).toContain("device storage is still unconfirmed");
+    expect(warning()?.body?.includes("Some files or account content are also missing")).toBe(missingFiles);
+    expect(warning()?.body).not.toContain("Backup download requested");
+    expect(button().getAttribute("aria-disabled")).toBeNull();
+  });
+
   it.each([false, true])("invalidates stale actions and results after an account transition: %s", async returnToA => {
     setQuestionAttachmentAccount("a");
     let finish!: (result: typeof complete) => void;

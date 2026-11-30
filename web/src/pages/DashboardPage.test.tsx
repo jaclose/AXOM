@@ -8,6 +8,7 @@ import {
   makeSeed,
 } from "../lib/seed";
 import { useStore } from "../lib/store";
+import { useUi } from "../lib/uiStore";
 import { DashboardPage } from "./DashboardPage";
 
 const localValues = new Map<string, string>();
@@ -43,6 +44,15 @@ afterEach(() => {
 });
 
 describe("DashboardPage declutter", () => {
+  it("routes backup export to the complete-media recovery controls", () => {
+    useUi.setState({ settingsRequest: null });
+    useStore.getState().updateProfile({ hiddenDashboardWidgets: [] });
+    render(<DashboardPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Export backup" }));
+    expect(useUi.getState().settingsRequest).toBe("backup");
+    useUi.setState({ settingsRequest: null });
+  });
+
   function showWeeklyWidget() {
     useStore.getState().updateProfile({
       hiddenDashboardWidgets: DEFAULT_DASHBOARD_WIDGETS.filter((id) => id !== "weekly"),

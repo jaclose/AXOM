@@ -1,4 +1,5 @@
 import { ASSET_ROLES, type AssetRole } from "./question-content/blocks";
+import { privateReviewImageBytesMatch, unspecifiedPrivateReviewImageChecksum } from "./privateLibrary/mediaIdentity";
 // ===========================================================================
 // Question-note image attachments (Q2b-2). Metadata is an additive, tiny
 // array on QuestionRecord (schema v32 untouched); image BYTES live in the
@@ -567,14 +568,65 @@ export interface StagedQuestionAttachmentRestore {
 
 export const ATTACHMENT_EXPORT_KEY = "questionAttachmentPayloads";
 
+/** Old review packages may omit size, but their content-addressed bytes must
+ * prove it. Resolve only adapter-marked references, without changing documents. */
+export async function resolvePrivateReviewAttachmentSizes(
+  questions: ReadonlyArray<{ id: string; attachments?: readonly QuestionImageAttachment[] }>,
+  options: AttachmentReadOptions = {},
+): Promise<Array<{ id: string; attachments?: readonly QuestionImageAttachment[] }>> {
+  const scope = options.scope ?? getQuestionAttachmentScope();
+  const resolved = [];
+  for (const question of questions) {
+    const attachments = [];
+    for (const attachment of question.attachments ?? []) {
+      let image = attachment;
+      if (attachment.byteSize === 0 && unspecifiedPrivateReviewImageChecksum(attachment)) {
+        try {
+          const record = await getQuestionAttachmentBlob(attachment.blobKey, { ...options, scope });
+          if (record && Number.isSafeInteger(record.byteSize) && record.byteSize > 0
+            && record.byteSize <= MAX_QUESTION_ATTACHMENT_BYTES && record.blob.size === record.byteSize
+            && record.mimeType === attachment.mimeType && (!record.blob.type || record.blob.type === attachment.mimeType)) {
+            const bytes = new Uint8Array(await record.blob.arrayBuffer());
+            if (bytes.byteLength === record.byteSize && await privateReviewImageBytesMatch(attachment, bytes)) {
+              image = { ...attachment, byteSize: record.byteSize };
+            }
+          }
+        } catch { /* Unverified references remain missing, never covered. */ }
+      }
+      attachments.push(image);
+    }
+    resolved.push({ ...question, attachments });
+  }
+  assertScope(scope, options.accountId);
+  return resolved;
+}
+
 export async function collectQuestionAttachmentPayloads(
   questions: ReadonlyArray<{ id: string; attachments?: readonly QuestionImageAttachment[] }>,
   options: AttachmentReadOptions = {},
 ): Promise<{ payloads: QuestionAttachmentExportPayload[]; missingBlobKeys: string[] }> {
   const scope = options.scope ?? getQuestionAttachmentScope();
   options = { ...options, scope };
+  questions = await resolvePrivateReviewAttachmentSizes(questions, options);
   const payloads: QuestionAttachmentExportPayload[] = [];
   const missing: string[] = [];
+  const claims = new Map<string, QuestionImageAttachment>();
+  const conflictingKeys = new Set<string>();
+  for (const question of questions) {
+    for (const attachment of question.attachments ?? []) {
+      const normalized = normalizeQuestionAttachments([attachment])?.[0];
+      const prior = claims.get(attachment.blobKey);
+      // A readable blob is insufficient if the restore reader would reject
+      // its declaration or change the identity used to find its bytes.
+      if (!normalized || normalized.id !== attachment.id || normalized.blobKey !== attachment.blobKey
+        || !Number.isSafeInteger(attachment.byteSize)
+        || typeof question.id !== "string" || !question.id.trim()
+        || (prior && (prior.byteSize !== attachment.byteSize || prior.mimeType !== attachment.mimeType))) {
+        conflictingKeys.add(attachment.blobKey);
+      }
+      claims.set(attachment.blobKey, attachment);
+    }
+  }
   for (const question of questions) {
     for (const attachment of question.attachments ?? []) {
       // One unreadable blob (missing record OR a failing arrayBuffer/base64)
@@ -582,8 +634,20 @@ export async function collectQuestionAttachmentPayloads(
       // strip every image down to metadata-only.
       let base64: string | undefined;
       try {
+        if (conflictingKeys.has(attachment.blobKey)) throw new Error("Conflicting image metadata");
         const record = await getQuestionAttachmentBlob(attachment.blobKey, options);
-        if (record) base64 = await blobToBase64(record.blob);
+        if (record) {
+          if (record.byteSize !== attachment.byteSize || record.blob.size !== attachment.byteSize
+            || record.mimeType !== attachment.mimeType
+            || (record.blob.type && record.blob.type !== attachment.mimeType)) {
+            throw new Error("Image bytes do not match backup metadata");
+          }
+          base64 = await blobToBase64(record.blob);
+          const bytes = base64ToBytes(base64);
+          if (bytes?.byteLength !== attachment.byteSize || !await privateReviewImageBytesMatch(attachment, bytes)) {
+            throw new Error("Image bytes do not match backup metadata");
+          }
+        }
       } catch {
         base64 = undefined;
       }
@@ -667,9 +731,10 @@ export async function stageQuestionAttachmentPayloads(
     const target = surviving.get(payload.blobKey);
     if (!target) { skipped += 1; continue; }
     const bytes = base64ToBytes(payload.base64);
+    const unspecifiedSize = target.byteSize === 0 && unspecifiedPrivateReviewImageChecksum(target);
     if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_QUESTION_ATTACHMENT_BYTES
-      || bytes.byteLength !== payload.byteSize || bytes.byteLength !== target.byteSize
-      || payload.mimeType !== target.mimeType) {
+      || bytes.byteLength !== payload.byteSize || (!unspecifiedSize && bytes.byteLength !== target.byteSize)
+      || payload.mimeType !== target.mimeType || !await privateReviewImageBytesMatch(target, bytes)) {
       throw new Error("A backup image failed validation. No existing image was overwritten.");
     }
 

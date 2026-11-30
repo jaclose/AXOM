@@ -1162,6 +1162,142 @@ describe("ExamRunner durable finalization", () => {
     expect(mocked.commitQuizRun).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { change: "answer", button: "A. Alpha", expected: { answerKey: "A" } },
+    { change: "flag", button: "Flag question", expected: { flagged: true } },
+    { change: "certainty", button: "Sure", expected: { certainty: "sure" } },
+  ])("does not confirm an older save after the learner changes the $change", async ({ button, expected }) => {
+    setStore();
+    let land!: () => void;
+    mocked.vaultFlush.mockReturnValueOnce(new Promise<void>((resolve) => { land = resolve; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await user.click(screen.getByRole("button", { name: button }));
+    await act(async () => { land(); });
+
+    expect(screen.queryByText(/This block is stored on this device now/)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("This block changed after its last save request");
+    expect(mocked.commitQuizRun).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Not saved yet · Retry" }));
+    expect(mocked.commitQuizRun.mock.calls[1][0].session.answers[0]).toMatchObject(expected);
+    expect(screen.getByText("Block results")).toBeTruthy();
+  });
+
+  it("keeps an unchanged late receipt across rerenders and clears it on the next answer change", async () => {
+    setStore();
+    let land!: () => void;
+    mocked.vaultFlush.mockReturnValueOnce(new Promise<void>((resolve) => { land = resolve; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const view = render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    view.rerender(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await act(async () => { land(); });
+    expect(screen.getByText(/This block is stored on this device now/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "A. Alpha" }));
+    expect(screen.queryByText(/This block is stored on this device now/)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("This block changed after its last save request");
+  });
+
+  it("starts a retake without inheriting the completed run's save warning", async () => {
+    setStore();
+    const user = userEvent.setup();
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "A. Alpha" }));
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    const firstRun = mocked.commitQuizRun.mock.calls[0][0].session.id;
+    await user.click(screen.getByRole("button", { name: "Retake 1 missed" }));
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: /^Sure$/ }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not saved yet · Retry" })).toBeNull();
+    expect(screen.queryByText(/This block is stored on this device now/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    expect(mocked.commitQuizRun.mock.calls[1][0].session.id).not.toBe(firstRun);
+    expect(screen.getByText("Block results")).toBeTruthy();
+  });
+
+  it.each(["resolve", "reject"] as const)("ignores a prior run's late %s while the retake is saving", async outcome => {
+    setStore();
+    let settleOld!: () => void;
+    let settleRetake!: () => void;
+    mocked.vaultFlush
+      .mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+        settleOld = () => outcome === "resolve" ? resolve() : reject(new Error("Prior run failure"));
+      }))
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(new Promise<void>(resolve => { settleRetake = resolve; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "A. Alpha" }));
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await user.click(screen.getByRole("button", { name: "Not saved yet · Retry" }));
+    await user.click(screen.getByRole("button", { name: "Retake 1 missed" }));
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { settleOld(); });
+
+    expect(screen.getByText(/AXOM keeps trying in the background/)).toBeTruthy();
+    expect(screen.queryByText(/This block is stored on this device now|Prior run failure/)).toBeNull();
+    await act(async () => { settleRetake(); });
+    expect(screen.getByText(/This block is stored on this device now/)).toBeTruthy();
+  });
+
+  it("reports a failed save after its timeout and preserves answers for retry", async () => {
+    setStore();
+    let refuse!: (error: Error) => void;
+    mocked.vaultFlush.mockReturnValueOnce(new Promise<void>((_, reject) => { refuse = reject; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText(/AXOM keeps trying in the background/)).toBeTruthy();
+
+    await act(async () => { refuse(new Error("Both storage paths refused the write")); });
+    expect(screen.queryByText(/AXOM keeps trying in the background/)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("Both storage paths refused the write");
+    expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "B. Beta" }).getAttribute("aria-pressed")).toBe("true");
+
+    await user.click(screen.getByRole("button", { name: "Not saved yet · Retry" }));
+    expect(mocked.commitQuizRun).toHaveBeenCalledTimes(2);
+    expect(mocked.commitQuizRun.mock.calls[1][0].session.id).toBe(mocked.commitQuizRun.mock.calls[0][0].session.id);
+    expect(screen.getByText("Block results")).toBeTruthy();
+    expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBeNull();
+  });
+
+  it("ignores an older timed-out save failure after a successful retry", async () => {
+    setStore();
+    let refuse!: (error: Error) => void;
+    mocked.vaultFlush.mockReturnValueOnce(new Promise<void>((_, reject) => { refuse = reject; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await user.click(screen.getByRole("button", { name: "Not saved yet · Retry" }));
+    await act(async () => { refuse(new Error("Obsolete failure")); });
+    expect(screen.getByText("Block results")).toBeTruthy();
+    expect(screen.queryByText(/Obsolete failure/)).toBeNull();
+  });
+
   it("keeps studying, or downloads a copy from memory, when an exit save is refused", async () => {
     setStore();
     mocked.vaultFlush.mockRejectedValueOnce(new Error("QuotaExceededError: synthetic refusal"));
@@ -1178,6 +1314,8 @@ describe("ExamRunner durable finalization", () => {
     await user.click(within(prompt).getByRole("button", { name: "Download a copy" }));
     expect(backup.exportSavedWorkCopy).toHaveBeenCalledWith(mocked.store);
     expect(within(prompt).getByRole("status").textContent).toMatch(/copy of your work was downloaded/i);
+    expect(within(prompt).getByRole("status").textContent).toContain("Images and source files are not included");
+    expect(within(prompt).getByRole("status").textContent).not.toMatch(/merge it/i);
     await user.click(within(prompt).getByRole("button", { name: "Keep studying" }));
 
     expect(screen.queryByRole("dialog", { name: /not saved yet/i })).toBeNull();

@@ -4919,6 +4919,26 @@
   letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
 }
+.closeout-modal.modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 86dvh;
+  overflow: hidden;
+}
+.closeout-modal > .spread { flex-shrink: 0; }
+.closeout-modal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.closeout-modal .modal-actions {
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: stretch;
+  margin-top: 14px;
+}
+.closeout-save-state { margin: 0; overflow-wrap: anywhere; }
+.closeout-save-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .closeout-glance {
   display: grid;
   gap: 5px;
@@ -4958,6 +4978,9 @@
 .closeout-journal-option input { margin-top: 2px; }
 
 @media (max-width: 620px) {
+  .closeout-save-actions { display: grid; grid-template-columns: 1fr; }
+  .closeout-save-actions > .gbtn,
+  .closeout-save-state .gbtn { width: 100%; min-height: 44px; justify-content: center; }
   .daily-closeout-actions,
   .daily-checkin-actions { display: grid; grid-template-columns: 1fr; width: 100%; }
   .daily-closeout-actions > *,

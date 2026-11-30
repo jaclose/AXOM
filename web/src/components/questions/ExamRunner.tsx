@@ -393,19 +393,10 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       : startBlock({ ids, mode: initialMode, now: Date.now() });
   });
   const blockRef = useRef(block);
+  const answerRevisionRef = useRef(0);
   const finalizingRef = useRef(false);
   const recoveryAvailableRef = useRef(Boolean(restored));
   const restoredTutorReplayRef = useRef(false);
-  /** Run one engine action and return the block it made, so a handler can save from it at once. */
-  const act = useCallback((action: ExamAction): ExamBlock => {
-    if (finalizingRef.current) return blockRef.current;
-    const next = examReducer(blockRef.current, action);
-    if (next !== blockRef.current) {
-      blockRef.current = next;
-      setBlock(next);
-    }
-    return next;
-  }, []);
   function openBlock(next: ExamBlock) {
     blockRef.current = next;
     setBlock(next);
@@ -463,12 +454,50 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   /** Leaving with unsaved work asks once: keep studying, download a copy, or exit anyway. */
   const [leavePrompt, setLeavePrompt] = useState<{ durable?: Promise<void>; recoverable: boolean; copyNote?: string } | null>(null);
   const finalGenerationRef = useRef(0);
+  const finalAttemptRunRef = useRef<string | null>(null);
+  const currentRunRef = useRef(runId);
+  currentRunRef.current = runId;
   const lastFinalActionRef = useRef<"finish" | "exit">("finish");
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  useEffect(() => {
+    // Retakes reuse this component, but never its previous run's save receipt.
+    // Keep generations increasing so abandoned callbacks cannot match a retry.
+    finalGenerationRef.current += 1;
+    finalAttemptRunRef.current = null;
+    finalizingRef.current = false;
+    lastFinalActionRef.current = "finish";
+    setFinalizing(false);
+    setFinalizeError(undefined);
+    setFinalizePending(false);
+    setLateSaved(false);
+    setLeavePrompt(null);
+  }, [runId]);
+
+  const invalidateFinalSave = useCallback(() => {
+    answerRevisionRef.current += 1;
+    if (finalAttemptRunRef.current !== runId) return;
+    setLateSaved(false);
+    setFinalizePending(false);
+    setFinalizeError("This block changed after its last save request. Finish or exit again to store your latest answers.");
+  }, [runId]);
+
+  /** Answer changes invalidate a receipt immediately, before an older save can
+   * settle. Navigation and display preferences do not change saved answers. */
+  const act = useCallback((action: ExamAction): ExamBlock => {
+    if (finalizingRef.current) return blockRef.current;
+    const next = examReducer(blockRef.current, action);
+    if (next !== blockRef.current) {
+      if (action.type === "pick" || action.type === "mark" || action.type === "reveal") invalidateFinalSave();
+      blockRef.current = next;
+      setBlock(next);
+    }
+    return next;
+  }, [invalidateFinalSave]);
 
   // --- Q2a player toolkit: reading scale (persisted device pref), calculator,
   // and scroll-to-top on advance. Strike-outs live in the block, per question.
@@ -504,6 +533,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     if (finalizingRef.current) return;
     const id = pool[index]?.id;
     if (!id) return;
+    invalidateFinalSave();
     setCertainties((all) => {
       const { [id]: current, ...rest } = all;
       return current === level ? rest : { ...rest, [id]: level };
@@ -862,6 +892,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       errorType: patch.errorType !== undefined ? patch.errorType : errorType,
       confidence: patch.confidence !== undefined ? patch.confidence : confidence,
     };
+    if (review.errorType !== errorType || review.confidence !== confidence) invalidateFinalSave();
     setErrorType(review.errorType);
     setConfidence(review.confidence);
     const record = question ? answerIn(blockRef.current, question.id, Date.now()) : undefined;
@@ -901,6 +932,13 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     if (index > 0) showQuestion(index - 1);
   }
 
+  function finalSaveFailure(error: unknown): string {
+    const detail = error instanceof Error ? error.message : "The local workspace write could not be confirmed.";
+    return recoveryAvailableRef.current
+      ? `Your answers are still open and recoverable. AXOM could not confirm the final save. ${detail}`
+      : `Your answers remain open in this window, but AXOM could not create or update browser recovery. Keep this window open and retry. ${detail}`;
+  }
+
   /**
    * Save a finish or an exit, then move on. Saving never blocks studying (D13):
    * the controls wait for the save for at most UI_SAVE_CEILING_MS. A save that
@@ -917,7 +955,11 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     setLateSaved(false);
     setLeavePrompt(null);
     lastFinalActionRef.current = action;
+    finalAttemptRunRef.current = runId;
     const generation = ++finalGenerationRef.current;
+    const answerRevision = answerRevisionRef.current;
+    const current = () => mountedRef.current && currentRunRef.current === runId
+      && finalGenerationRef.current === generation && answerRevisionRef.current === answerRevision;
     const checkpoint = getVaultWriteCheckpoint();
     let durable: Promise<void> | undefined;
     try {
@@ -931,6 +973,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       });
       await withSaveCeiling(durable);
     } catch (error) {
+      if (!current()) return;
       const stillSaving = isVaultWriteTimeout(error);
       setFinalizePending(stillSaving);
       if (stillSaving) {
@@ -939,10 +982,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
           ? "Your answers are still open here and in this device's recovery copy. AXOM keeps trying in the background."
           : "Your answers are open in this window only. Keep it open; AXOM keeps trying in the background.");
       } else {
-        const detail = error instanceof Error ? error.message : "The local workspace write could not be confirmed.";
-        setFinalizeError(recoveryAvailableRef.current
-          ? `Your answers are still open and recoverable. AXOM could not confirm the final save. ${detail}`
-          : `Your answers remain open in this window, but AXOM could not create or update browser recovery. Keep this window open and retry. ${detail}`);
+        setFinalizeError(finalSaveFailure(error));
       }
       if (action === "finish") {
         pushToast({
@@ -957,15 +997,20 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       setFinalizing(false);
       if (stillSaving && durable) {
         void durable.then(() => {
-          if (!mountedRef.current || finalGenerationRef.current !== generation) return;
+          if (!current()) return;
           setFinalizeError(undefined);
           setFinalizePending(false);
           setLateSaved(true);
-        }, () => { /* the unconfirmed state stays on screen */ });
+        }, (lateError: unknown) => {
+          if (!current()) return;
+          setFinalizePending(false);
+          setFinalizeError(finalSaveFailure(lateError));
+        });
       }
       if (action === "exit") setLeavePrompt({ durable, recoverable: recoveryAvailableRef.current });
       return;
     }
+    if (!current()) return;
     finalizingRef.current = false;
     setFinalizing(false);
     onDurable();
@@ -985,7 +1030,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   function downloadWorkCopy() {
     try {
       exportSavedWorkCopy(s);
-      setLeavePrompt((current) => current && { ...current, copyNote: "A copy of your work was downloaded. Merge it from Settings if this device loses it." });
+      setLeavePrompt((current) => current && { ...current, copyNote: "A copy of your work was downloaded. Images and source files are not included. Keep this window open until saving succeeds; this copy may need recovery help." });
     } catch {
       setLeavePrompt((current) => current && { ...current, copyNote: "The copy could not be downloaded. Keep this window open and keep studying." });
     }

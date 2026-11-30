@@ -490,7 +490,7 @@ function retirePackedFallback(storage: Storage | null, name: string, previousRaw
  * The final set is one self-contained value, so a failed write keeps the old one. */
 async function writePackedFallback(
   storage: Storage | null, name: string, value: string, userId: string,
-  baseFingerprint: string | null | undefined, previous: PackedFallbackCopy | null,
+  baseFingerprint: string | null | undefined, previous: PackedFallbackCopy | null, signal: AbortSignal,
 ): Promise<void> {
   if (!storage || !observesWorkspace(name)) throw new PackedFallbackError("A compressed workspace fallback is unavailable.");
   const previousRaw = previous?.raw ?? null;
@@ -511,7 +511,7 @@ async function writePackedFallback(
   // A competing IDB commit during compression is authoritative conflict evidence.
   // Unavailable IDB is why a fallback exists; its recorded base still gates promotion.
   const allowed = [base, previous?.valueFingerprint, snapshotFingerprint(value)];
-  await assertPackedVaultBase(name, allowed);
+  await assertPackedVaultBase(name, allowed, signal);
   if (storage.getItem(packedFallbackKey(name)) !== previousRaw
     || !sameLegacyBinding(legacyFallbackBinding(storage, name, userId), legacy)) throw new VaultConflictError();
   storage.setItem(packedFallbackKey(name), encoded);
@@ -519,24 +519,30 @@ async function writePackedFallback(
   if (readback !== encoded) throw new PackedFallbackError("The compressed workspace could not be read back after saving.");
   const decoded = await readPackedFallback(storage, name);
   if (!decoded || decoded.value !== value) throw new PackedFallbackError();
-  await assertPackedVaultBase(name, allowed);
+  await assertPackedVaultBase(name, allowed, signal);
   if (storage.getItem(packedFallbackKey(name)) !== encoded
     || !sameLegacyBinding(legacyFallbackBinding(storage, name, userId), legacy)) throw new VaultConflictError();
 }
 
-async function assertPackedVaultBase(name: string, allowed: readonly (string | null | undefined)[]): Promise<void> {
-  if (vaultUpgradeBlocked) return; // A second open would queue behind that blocked upgrade.
+async function assertPackedVaultBase(name: string, allowed: readonly (string | null | undefined)[], signal: AbortSignal): Promise<void> {
+  // These optional conflict reads share the save's IndexedDB budget. A fresh
+  // open after abandonment would hang the fallback behind the same backend.
+  if (vaultUpgradeBlocked || signal.aborted || Date.now() < indexedDbStalledUntil) return;
   let fingerprint: string | null | undefined;
   try {
     // Chunk manifests already bind the complete logical value. Avoid loading a
     // multi-megabyte source library twice merely to compare its recorded base.
-    let raw = await withStore<string | undefined>("readonly", store => store.get(name), openExistingVault);
+    let raw = await withStore<string | undefined>("readonly", store => store.get(name), openExistingVault, signal);
     if (!raw) {
-      const active = await withStore<string | undefined>("readonly", store => store.get(activeUserKey(name)), openExistingVault);
-      if (active) raw = await withStore<string | undefined>("readonly", store => store.get(scopedStateKey(name, active)), openExistingVault);
+      const active = await withStore<string | undefined>("readonly", store => store.get(activeUserKey(name)), openExistingVault, signal);
+      if (active) raw = await withStore<string | undefined>("readonly", store => store.get(scopedStateKey(name, active)), openExistingVault, signal);
     }
     fingerprint = workspaceFingerprint(raw);
-  } catch { /* An unreadable vault is why this separate fallback exists. */ }
+  } catch (error) {
+    // The packed copy still has to prove its known base, legacy bindings, and
+    // byte readback; an unavailable vault is checked again before promotion.
+    noteIndexedDbStall(signal, error);
+  }
   if (fingerprint !== undefined && !allowed.includes(fingerprint)) throw new VaultConflictError();
 }
 
@@ -678,28 +684,51 @@ async function withStore<T>(
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore) => IDBRequest<T>,
   open: () => Promise<IDBDatabase> = openVault,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const db = await open();
+  if (signal?.aborted) throw signal.reason;
+  const db = await untilAbandoned(open(), signal, (late) => late.close());
+  if (signal?.aborted) {
+    db.close();
+    throw signal.reason;
+  }
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, mode);
-    const req = run(tx.objectStore(STORE_NAME));
+    let tx: IDBTransaction;
+    try { tx = db.transaction(STORE_NAME, mode); }
+    catch (error) { db.close(); reject(error); return; }
     let result: T;
     let settled = false;
+    const release = () => {
+      signal?.removeEventListener("abort", onAbandon);
+      db.close();
+    };
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      release();
+      reject(error);
+    };
+    const onAbandon = () => {
+      fail(signal?.reason);
+      try { tx.abort(); } catch { /* The transaction may already have finished. */ }
+    };
+    signal?.addEventListener("abort", onAbandon, { once: true });
+    let req: IDBRequest<T>;
+    try { req = run(tx.objectStore(STORE_NAME)); }
+    catch (error) {
+      fail(error);
+      try { tx.abort(); } catch { /* No pending transaction remains. */ }
+      return;
+    }
     req.onsuccess = () => { result = req.result; };
-    req.onerror = () => {
-      if (!settled) reject(req.error ?? new Error("Local vault request failed"));
-      settled = true;
-    };
+    req.onerror = () => fail(req.error ?? new Error("Local vault request failed"));
     tx.oncomplete = () => {
-      db.close();
-      if (!settled) resolve(result);
+      if (settled) return;
       settled = true;
+      release();
+      resolve(result);
     };
-    tx.onerror = () => {
-      db.close();
-      if (!settled) reject(tx.error ?? new Error("Local vault transaction failed"));
-      settled = true;
-    };
+    tx.onerror = () => fail(tx.error ?? new Error("Local vault transaction failed"));
     tx.onabort = tx.onerror;
   });
 }
@@ -1110,9 +1139,9 @@ const vaultStorage: StateStorage = {
           // The write attempt below decides whether a local fallback is needed.
         }
       }
-      if (fallbackBaseFingerprint === undefined) {
-        fallbackBaseFingerprint = expected?.fingerprints[0];
-      }
+      // An unhydrated writer's null expectation permits only creation of a
+      // genuinely empty vault; it does not prove that this fallback has an
+      // empty base. Keep an unreadable base unknown until it is observed.
       // A fallback save can replace only the vault snapshot on which its chain
       // began, or an idempotent promotion of the same fallback. A competing
       // commit is rejected inside the IndexedDB transaction.
@@ -1139,7 +1168,7 @@ const vaultStorage: StateStorage = {
       }
       if (currentPacked) {
         try {
-          await writePackedFallback(fallbackStore, name, value, userId, fallbackBaseFingerprint, currentPacked);
+          await writePackedFallback(fallbackStore, name, value, userId, fallbackBaseFingerprint, currentPacked, stall.signal);
           rememberVaultSnapshot(name, value);
           markVaultWrite("local-fallback");
         } catch (error) {
@@ -1164,9 +1193,7 @@ const vaultStorage: StateStorage = {
         // Retain the original vault base across a chain of fallback-only saves.
         const baseFingerprint = previousFallback !== null
           ? previousFallback.baseFingerprint
-          : fallbackBaseFingerprint === undefined
-            ? expected?.fingerprints[0]
-            : fallbackBaseFingerprint;
+          : fallbackBaseFingerprint;
         fallbackStore?.setItem(
           fallbackMarkerKey(name),
           encodeFallbackMarker(snapshotFingerprint(value), baseFingerprint),
@@ -1197,7 +1224,7 @@ const vaultStorage: StateStorage = {
         } catch { /* the last successful copy remains available for recovery */ }
         if (!isVaultConflictError(failure) && observesWorkspace(name)) {
           try {
-            await writePackedFallback(fallbackStore, name, value, userId, fallbackBaseFingerprint, null);
+            await writePackedFallback(fallbackStore, name, value, userId, fallbackBaseFingerprint, null, stall.signal);
             rememberVaultSnapshot(name, value);
             markVaultWrite("local-fallback");
             return;

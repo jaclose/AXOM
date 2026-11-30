@@ -3807,7 +3807,7 @@ function le(e, t) {
 var ue = {
 	name: "axom-web",
 	private: !0,
-	version: "0.0.3-prebeta",
+	version: "0.0.4-prebeta",
 	type: "module",
 	description: "AXOM — a premium, local-first medical-school command center, as a deployable web app.",
 	scripts: {

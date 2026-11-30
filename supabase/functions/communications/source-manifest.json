@@ -3,7 +3,7 @@
   "sources": {
     "scripts/build-communications.mjs": "0c124b5f6820a38fc27c663cc6800833674db48f77750430cc95fca696c19f0f",
     "scripts/render-communications-auth.mjs": "ce221f06ceface86001291f3c7a55049a526012805cf86a847c837a7ee7aef1f",
-    "web/package-lock.json": "236e8d0f2315582c67ab3491e57c28e24c18cc6c0b7341a5fb55375d28d48ad8",
+    "web/package-lock.json": "3d302066eb0651bae96af48cebad53e6a411bbfaf67c73157a92df730615c48a",
     "web/src/lib/brand.ts": "aa09ee64dd2b2d3bc3b33b3469d61e51394dffa74c0efdd56ab8ef4724466535",
     "web/src/lib/communications/context.ts": "59e3cd668101f80017c797452c8c86b8c08189a6e60b40485a82e45605ec9073",
     "web/src/lib/communications/email.tsx": "c2fd758c7430dc0b8c49bc61fcb9bb26905ac80810aa8a9daf182d47009394e8",
@@ -20,9 +20,9 @@
     "web/src/lib/learning-intelligence/attempts.ts": "7aad725357592550afcabe88b60bb66a2a4ce2abe9e7695e09b4415c1b680d98",
     "web/src/lib/learning-intelligence/patterns.ts": "96ad68a9638b45ca7a48094b7ee8b5af5c9027c57b1ec8aeae6442ec9c852b25",
     "web/src/lib/learning-intelligence/questionFeatures.ts": "a75b3a03ccdf1edb53b268a222bb629c41b057f82a9010257b62047bd8d4ec88",
-    "web/src/lib/localVault.ts": "6ccdc1f6866245b9ee76b2aa6e96ba60da1a0d8c4312324c2ed6e1372a2f4098",
+    "web/src/lib/localVault.ts": "967454ba3a73ef2d2de68ae5b84cc3d4043f63402957841b4e6db2d63b31e945",
     "web/src/lib/questionAnnotations.ts": "d697acb109debc8747b57c0efda3136a3982c16dd99be4391b0ae444b25275a4",
-    "web/src/lib/questionAttachments.ts": "879bff4532b311427fb7175114dab1cf9927320c32ed1c9575dded1cf89fe799",
+    "web/src/lib/questionAttachments.ts": "5872831d337c45dbff023949038ce3c46d7b0a83e69363a471f6a04dd32ad8d6",
     "web/src/lib/questions.ts": "dc002f056ad1852df89ba7e6e7e2a2d284cdb1dd73e645a4f35a90011fd17a83",
     "web/src/lib/reports.ts": "6b7521623409395c794c18bfedca8e2391dd08b1d16a156f2ed09048da8aa498",
     "web/src/lib/scoring.ts": "9799b3c92cecb5b7dc586c7e7aa1daf61a5185ec8c3a3e42028817c5cc30b55a",
@@ -32,7 +32,7 @@
   },
   "bundle": {
     "path": "supabase/functions/communications/service.js",
-    "sha256": "6d999326624830ffc30cc13023d330ded8e0c7baff41c5383f32b226041ca1ae"
+    "sha256": "ab890ea11d9d00cfa8607342e956cd19452728cbf725b3a56f57a91f8ed8b567"
   },
   "authTemplates": {
     "supabase/templates/communications/confirmation.html": "e79c100868c837f0619bfa6cf995df5cdd4cd89b59f5434d607df3185f387ab2",

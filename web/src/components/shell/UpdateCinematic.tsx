@@ -26,7 +26,11 @@ export function UpdateCinematic() {
   const reduced = useReducedMotion();
   const step = STEPS[state.phase];
   if (!step) return null;
-  const stalled = state.stalled ? STALLED[state.phase] : undefined;
+  const stalled = state.stalled
+    ? state.phase === "preparing" && state.restartPending
+      ? "Saving your workspace is taking longer than usual. The update is installed and waiting to restart. You can keep studying."
+      : STALLED[state.phase]
+    : undefined;
   const film = CINEMATICS[readCinematicPreferences().installing];
   const base = import.meta.env.BASE_URL;
   return (

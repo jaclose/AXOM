@@ -1,7 +1,7 @@
 {
   "name": "axom-web",
   "private": true,
-  "version": "0.0.3-prebeta",
+  "version": "0.0.4-prebeta",
   "type": "module",
   "description": "AXOM — a premium, local-first medical-school command center, as a deployable web app.",
   "scripts": {

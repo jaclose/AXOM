@@ -243,6 +243,57 @@ describe("CloseoutModal daily loop", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("does not confirm an older draft when fields change before completion (after ceiling: %s)", async (afterCeiling) => {
+    let land!: () => void;
+    vi.spyOn(localVault, "flushLocalVaultWrites")
+      .mockReturnValueOnce(new Promise<void>((resolve) => { land = resolve; }))
+      .mockResolvedValue(undefined);
+    vi.spyOn(localVault, "assertVaultWrite").mockImplementation(() => undefined);
+    vi.spyOn(localVault, "assertVaultWritesSince").mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const onClose = vi.fn();
+    render(<CloseoutModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "First draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Expand into full notebook" }));
+    if (afterCeiling) await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "Newer unsaved draft" } });
+    await act(async () => { land(); });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe("#dashboard");
+    expect(screen.queryByText(/This closeout is stored on this device now/)).toBeNull();
+    expect(screen.getByText(/Your latest changes are still in this form/)).toBeTruthy();
+    expect(screen.getByDisplayValue("Newer unsaved draft")).toBeTruthy();
+    expect(useStore.getState().closeouts[0].oneWin).toBe("First draft");
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Not saved yet · Retry" })); });
+
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(useStore.getState().closeouts).toHaveLength(1);
+    expect(useStore.getState().closeouts[0].oneWin).toBe("Newer unsaved draft");
+    expect(window.location.hash).toBe("#journal");
+    expect(useUi.getState().journalDay).toBe(DAY);
+  });
+
+  it("clears a late Saved message when the saved form is edited again", async () => {
+    let land!: () => void;
+    vi.spyOn(localVault, "flushLocalVaultWrites").mockReturnValue(new Promise<void>((resolve) => { land = resolve; }));
+    vi.spyOn(localVault, "assertVaultWrite").mockImplementation(() => undefined);
+    vi.spyOn(localVault, "assertVaultWritesSince").mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    render(<CloseoutModal onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Close the day" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); land(); });
+    expect(screen.getByText(/This closeout is stored on this device now/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "One more detail" } });
+
+    expect(screen.queryByText(/This closeout is stored on this device now/)).toBeNull();
+    expect(screen.getByText(/Your latest changes are still in this form/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not saved yet · Retry" })).toBeTruthy();
+  });
+
   it("keeps an opted-in closeout and journal form open when their atomic snapshot is not durable", async () => {
     vi.spyOn(localVault, "flushLocalVaultWrites").mockRejectedValueOnce(new Error("Synthetic combined vault refusal"));
     const onClose = vi.fn();

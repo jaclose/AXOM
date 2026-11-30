@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { exportStateWithAttachments, parseImport } from "./backup";
+import { exportState, exportStateWithAttachments, parseImport } from "./backup";
 import { createMediaBackupArchive } from "./backupArchive";
 import { collectQuestionAttachmentPayloads, type QuestionImageAttachment } from "./questionAttachments";
 import { getQuestionAttachmentScope, resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "./questionAttachmentScope";
@@ -170,10 +170,47 @@ describe("portable export account generation", () => {
   });
 
   it("still downloads a complete JSON export and records its time", async () => {
+    const previous = "2026-11-20T12:00:00.000Z";
+    localStorage.setItem(STORAGE_KEYS.lastBackupAt, previous);
     collector.mockResolvedValueOnce({ payloads: [{ ...attachment, questionId: "a-question", base64: "QVhPTQ==" }], missingBlobKeys: [] });
     await expect(exportStateWithAttachments(workspace())).resolves.toMatchObject({ attachmentCount: 1, missingBlobKeys: [] });
     expect(click).toHaveBeenCalledOnce();
     expect(localStorage.getItem(STORAGE_KEYS.lastBackupAt)).not.toBeNull();
+    expect(localStorage.getItem(STORAGE_KEYS.lastBackupAt)).not.toBe(previous);
+  });
+
+  it.each([
+    ["json", "image"], ["json", "deferred"], ["zip", "image"], ["zip", "original"], ["zip", "deferred"],
+  ] as const)("preserves the last complete-backup time for a partial %s download (%s)", async (format, gap) => {
+    const previous = "2026-11-20T12:00:00.000Z";
+    localStorage.setItem(STORAGE_KEYS.lastBackupAt, previous);
+    const state = workspace();
+    if (format === "zip") state.documents = [{ id: "doc", checksum: "a".repeat(64), fileType: "application/pdf" } as SourceDocument];
+    if (gap === "deferred") {
+      state.deferredContent = { accountId: "a", questions: [{ id: "deferred-question" }], documents: [], media: [],
+        sources: [{ collection: "questions", id: "deferred-question", hash: "b".repeat(64), byteSize: 2, expandedBytes: 2 }] };
+      materializer.mockResolvedValueOnce(state);
+    }
+    collector.mockResolvedValueOnce({ payloads: [], missingBlobKeys: gap === "image" ? [attachment.blobKey] : [] });
+    archive.mockResolvedValueOnce({ blob: new Blob(["synthetic archive"]), attachmentCount: 0,
+      missingBlobKeys: gap === "image" ? [attachment.blobKey] : [], originalCount: 0,
+      missingOriginalIds: gap === "original" ? ["doc"] : [] });
+    const receipt = await exportStateWithAttachments(state);
+    expect(receipt.workspaceAdmissionFailed).toBeUndefined();
+    expect(receipt.missingBlobKeys.length + receipt.missingOriginalIds.length + receipt.deferredSourceCount).toBeGreaterThan(0);
+    expect(click).toHaveBeenCalledOnce();
+    expect(downloadNames[0]).toMatch(format === "zip" ? /\.zip$/ : /\.json$/);
+    expect(localStorage.getItem(STORAGE_KEYS.lastBackupAt)).toBe(previous);
+  });
+
+  it("does not promote a raw metadata export to a complete backup", () => {
+    const previous = "2026-11-20T12:00:00.000Z";
+    localStorage.setItem(STORAGE_KEYS.lastBackupAt, previous);
+    exportState(workspace());
+    expect(click).toHaveBeenCalledOnce();
+    expect(collector).not.toHaveBeenCalled();
+    expect(archive).not.toHaveBeenCalled();
+    expect(localStorage.getItem(STORAGE_KEYS.lastBackupAt)).toBe(previous);
   });
 
   it.each([false, true])("rechecks fulfilled ZIP generation immediately before download: %s", async returnToA => {

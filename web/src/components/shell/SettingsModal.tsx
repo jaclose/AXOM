@@ -334,11 +334,16 @@ export function SettingsModal({ onClose, initialTab = "general" }: { onClose: ()
     if (backupBusy) return false;
     setBackupBusy(true); setMsg(scope === "saved-work" ? "Preparing your saved work and files on this device…" : "Preparing your workspace, images and original files…");
     try {
-      const { attachmentCount, missingBlobKeys, originalCount, missingOriginalIds, deferredSourceCount } = await exportStateWithAttachments(useStore.getState(), scope);
+      const { attachmentCount, missingBlobKeys, originalCount, missingOriginalIds, deferredSourceCount, workspaceAdmissionFailed } = await exportStateWithAttachments(useStore.getState(), scope);
       const missing = missingBlobKeys.length
         ? ` ${missingBlobKeys.length} image attachments could not be read and were exported as metadata only.` : "";
-      setMsg(`${scope === "saved-work" ? "Downloaded your saved-work copy. Only files already on this device are included." : "Downloaded your backup file."}${deferredSourceCount ? ` ${deferredSourceCount} sources remain as download references and need the original account and content access.` : ""}${attachmentCount ? ` Includes ${attachmentCount} image attachments.` : ""}${originalCount ? ` Includes ${originalCount} original files.` : ""}${missing}${missingOriginalIds.length ? ` ${missingOriginalIds.length} original files were unavailable or exceeded the portable file limit. Their source references are included.` : ""}`);
-      return true;
+      const complete = !missingBlobKeys.length && !missingOriginalIds.length && deferredSourceCount === 0;
+      const downloaded = workspaceAdmissionFailed
+        ? "Downloaded a recovery copy. AXOM could not verify that this workspace can be restored. Keep this tab open and retain the file for recovery."
+        : scope === "saved-work" ? "Downloaded your saved-work copy. Only files already on this device are included."
+          : complete ? "Downloaded your backup file." : "Downloaded an incomplete backup. Keep this tab open and retry after checking the missing files.";
+      setMsg(`${downloaded}${deferredSourceCount ? ` ${deferredSourceCount} sources remain as download references and need the original account and content access.` : ""}${attachmentCount ? ` Includes ${attachmentCount} image attachments.` : ""}${originalCount ? ` Includes ${originalCount} original files.` : ""}${missing}${missingOriginalIds.length ? ` ${missingOriginalIds.length} original files were unavailable or exceeded the portable file limit. Their source references are included.` : ""}`);
+      return !workspaceAdmissionFailed && (scope === "saved-work" || complete);
     } catch (error) {
       setMsg(`Backup was not exported. ${error instanceof Error ? error.message : "Try again after checking storage."}${scope === "complete" ? " Export saved work to keep a copy without downloading course files." : ""}`);
       return false;

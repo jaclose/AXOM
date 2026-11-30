@@ -41,6 +41,10 @@ export function VaultSaveWatcher() {
         const result = await exportStateWithAttachments(useStore.getState(), "complete");
         if (!active || !isQuestionAttachmentScopeCurrent(scope)) return;
         const incomplete = result.missingBlobKeys.length || result.missingOriginalIds.length || result.deferredSourceCount !== 0;
+        if (result.workspaceAdmissionFailed) {
+          updateWarning(`Recovery copy download requested, but AXOM could not verify that this workspace can be restored.${incomplete ? " Some files or account content are also missing." : ""} Keep this tab open and retain the file for recovery; device storage is still unconfirmed.`, false);
+          return;
+        }
         updateWarning(incomplete
           ? "Backup download requested, but some files or account content are missing. Keep this tab open and retry."
           : "Backup download requested. Check that the file arrived and keep this tab open. Changes made since export began may not be included; device storage is still unconfirmed.", false);

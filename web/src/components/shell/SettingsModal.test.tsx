@@ -4,6 +4,8 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_KEYS } from "../../lib/brand";
+import * as backup from "../../lib/backup";
+import { BUILD_INFO } from "../../lib/buildInfo";
 import { createLocalBackup, resetLocalBackupRuntimeForTests } from "../../lib/localBackup";
 import { makeSeed, SCHEMA_VERSION } from "../../lib/seed";
 import { useStore } from "../../lib/store";
@@ -238,6 +240,64 @@ describe("Settings information architecture", () => {
     expect(screen.getByDisplayValue(`v${SCHEMA_VERSION}`)).toBeTruthy();
     expect(screen.getByText(/AI and provider settings \(optional\)/i)).toBeTruthy();
     expect(screen.queryByText(/Cloud copy/i)).toBeNull();
+  });
+
+  it.each([
+    ["complete", "Export complete backup"],
+    ["saved-work", "Export saved work"],
+  ] as const)("labels an unrestorable %s export as a recovery copy and preserves missing-file details", async (scope, label) => {
+    const exporter = vi.spyOn(backup, "exportStateWithAttachments").mockResolvedValueOnce({
+      attachmentCount: 2, missingBlobKeys: ["missing-image"], originalCount: 1,
+      missingOriginalIds: ["missing-original"], deferredSourceCount: 3, workspaceAdmissionFailed: true,
+    });
+    render(<SettingsModal onClose={() => {}} initialTab="backup" />);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+
+    const notice = await screen.findByText(/Downloaded a recovery copy\./);
+    expect(notice.textContent).toContain("could not verify that this workspace can be restored");
+    expect(notice.textContent).toContain("Keep this tab open");
+    expect(notice.textContent).toContain("3 sources remain as download references");
+    expect(notice.textContent).toContain("1 image attachments could not be read");
+    expect(notice.textContent).toContain("1 original files were unavailable");
+    expect(screen.queryByText(/Downloaded your backup file|Downloaded your saved-work copy/)).toBeNull();
+    expect(exporter).toHaveBeenCalledWith(expect.anything(), scope);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: label }).disabled).toBe(false);
+  });
+
+  it("does not grant recovery-card export success for an unrestorable recovery copy", async () => {
+    vi.spyOn(backup, "exportStateWithAttachments").mockResolvedValueOnce({
+      attachmentCount: 0, missingBlobKeys: [], originalCount: 0,
+      missingOriginalIds: [], deferredSourceCount: 0, workspaceAdmissionFailed: true,
+    });
+    localStorage.setItem(STORAGE_KEYS.migrationFailure, JSON.stringify({
+      fromVersion: SCHEMA_VERSION - 1, toVersion: SCHEMA_VERSION, backupKey: null,
+      errorMessage: "Synthetic migration failure", at: "2026-11-30T12:00:00.000Z", build: BUILD_INFO,
+    }));
+    render(<SettingsModal onClose={() => {}} initialTab="backup" />);
+    fireEvent.click(screen.getByRole("button", { name: "Export current workspace" }));
+
+    expect(await screen.findByText(/That recovery action did not finish/)).toBeTruthy();
+    expect(screen.getByText(/Downloaded a recovery copy\./)).toBeTruthy();
+    expect(screen.queryByText(/Export started/)).toBeNull();
+  });
+
+  it.each([
+    { missingBlobKeys: ["missing-image"] },
+    { missingOriginalIds: ["missing-original"] },
+    { deferredSourceCount: 1 },
+  ])("does not grant recovery-card export success for an incomplete backup: %j", async gap => {
+    vi.spyOn(backup, "exportStateWithAttachments").mockResolvedValueOnce({
+      attachmentCount: 0, missingBlobKeys: [], originalCount: 0, missingOriginalIds: [], deferredSourceCount: 0, ...gap,
+    });
+    localStorage.setItem(STORAGE_KEYS.migrationFailure, JSON.stringify({
+      fromVersion: SCHEMA_VERSION - 1, toVersion: SCHEMA_VERSION, backupKey: null,
+      errorMessage: "Synthetic migration failure", at: "2026-11-30T12:00:00.000Z", build: BUILD_INFO,
+    }));
+    render(<SettingsModal onClose={() => {}} initialTab="backup" />);
+    fireEvent.click(screen.getByRole("button", { name: "Export current workspace" }));
+    expect(await screen.findByText(/That recovery action did not finish/)).toBeTruthy();
+    expect(screen.getByText(/Downloaded an incomplete backup\./)).toBeTruthy();
+    expect(screen.queryByText(/Export started/)).toBeNull();
   });
 
   it("keeps hydrated markerless snapshots while adding backups discovered on a later render", async () => {

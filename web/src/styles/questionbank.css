@@ -1410,6 +1410,7 @@ ul.template-note { padding-left: 26px; }
    break mid-word; on a phone the choices stack, the primary one first. */
 .quiz-leave-prompt .modal-actions { flex-wrap: wrap; }
 .quiz-leave-prompt .modal-actions > button { white-space: nowrap; }
+.quiz-leave-prompt .modal-actions .ghost-btn:not(:disabled) { color: var(--text-80); }
 @media (max-width: 520px) {
   .quiz-leave-prompt .modal-actions { flex-direction: column-reverse; align-items: stretch; }
   .quiz-leave-prompt .modal-actions > button { justify-content: center; min-height: 44px; }

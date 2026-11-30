@@ -1,5 +1,12 @@
 # AXOM Changelog
 
+## 0.0.4-prebeta — 2026-11-30 (Save protection and recovery)
+
+- **Saving stays usable**: question blocks, Journal pages and Quick closeout offer recovery actions when saving takes too long. Late results apply only to the work they actually saved; newer edits remain visible and can be retried.
+- **Quick closeout**: keep the dialog and reflection open through save failures, with the save status and retry controls visible on small screens.
+- **Portable backups**: validate workspace records and media before describing an export as complete. Incomplete exports and emergency work copies preserve the last complete-backup date and cannot authorize a recovery refresh.
+- **Restore protection**: check archive contents, account ownership and attachment integrity before applying a backup, retaining recovery evidence when a restore cannot finish safely.
+
 ## 0.0.3-prebeta — 2026-11-02 (Study spaces and clearer control)
 
 - **Patch Notes**: search the release history in the app, filter to the current version, and see the source revision for a deployed build or a local-build label for uncommitted changes. The same changelog supplies update notes.

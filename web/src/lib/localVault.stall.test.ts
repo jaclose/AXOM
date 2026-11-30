@@ -6,11 +6,13 @@ import {
   getVaultWriteCheckpoint,
   localVaultStorage,
   resetLocalVaultRuntimeForTests,
+  STORE_NAME,
   VAULT_STALL_COOLDOWN_MS,
   VAULT_WRITE_STALL_MS,
 } from "./localVault";
 import { STORAGE_KEYS } from "./brand";
 import { readLastVaultWrite } from "./vaultActivity";
+import { packedFallbackKey, unpackVaultFallback } from "./packedVaultFallback";
 
 // Fault matrix (owner contract §14) for the write queue under one stalled,
 // aborted or slow IndexedDB write. F2 is the 27 Nov "Saving…" freeze.
@@ -26,6 +28,10 @@ const storage = {
 };
 const KEY = STORAGE_KEYS.persistedState;
 const snapshot = (n: number) => JSON.stringify({ state: { profile: { userId: "learner" }, n }, version: 32 });
+const compressibleSnapshot = (n: number) => JSON.stringify({ state: {
+  profile: { userId: "learner" }, n,
+  notes: "Keep the learner's saved answers and source context. ".repeat(2_000),
+}, version: 32 });
 
 /** An IndexedDB whose open requests never answer, unless `answer` is called. */
 function silentIndexedDb() {
@@ -124,6 +130,126 @@ describe("a save whose IndexedDB never answers (F2)", () => {
     await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS);
     await flushLocalVaultWrites();
     expect(localStorage.getItem(KEY)).toBe(snapshot(3));
+  });
+
+  it.each([false, true])("settles compressed recovery after a stall when packed storage refusal is %s", async (refusePacked) => {
+    await localVaultStorage.setItem(KEY, snapshot(0));
+    const packedKey = packedFallbackKey(KEY);
+    const blockFallback = vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+      if (key.startsWith(KEY) && (key !== packedKey || refusePacked)) {
+        throw new DOMException("Synthetic fallback refusal", "QuotaExceededError");
+      }
+      values.set(key, String(value));
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const silent = silentIndexedDb();
+    vi.stubGlobal("indexedDB", silent.factory);
+    const checkpoint = getVaultWriteCheckpoint();
+    const latest = compressibleSnapshot(1);
+    let flushed = false;
+    void localVaultStorage.setItem(KEY, latest);
+    void flushLocalVaultWrites().then(() => { flushed = true; });
+
+    await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS);
+    await vi.waitFor(() => expect(flushed).toBe(true));
+    // Real compression must not reopen the already abandoned backend.
+    expect(silent.open).toHaveBeenCalledTimes(1);
+    if (refusePacked) {
+      expect(() => assertVaultWritesSince(checkpoint)).toThrow(/Compressed fallback: Synthetic fallback refusal/);
+      expect(values.has(packedKey)).toBe(false);
+    } else {
+      expect(() => assertVaultWritesSince(checkpoint)).not.toThrow();
+      expect((await unpackVaultFallback(values.get(packedKey)!, KEY)).value).toBe(latest);
+      expect(readLastVaultWrite()?.target).toBe("local-fallback");
+    }
+
+    // A retry can drain during cooldown even after both storage tiers refused
+    // the preceding save. The prior failure cannot masquerade as this receipt.
+    blockFallback.mockRestore();
+    const retryCheckpoint = getVaultWriteCheckpoint();
+    const retried = compressibleSnapshot(2);
+    await localVaultStorage.setItem(KEY, retried);
+    await flushLocalVaultWrites();
+    expect(() => assertVaultWritesSince(retryCheckpoint)).not.toThrow();
+    expect(silent.open).toHaveBeenCalledTimes(1);
+    const packed = values.get(packedKey);
+    expect(packed ? (await unpackVaultFallback(packed, KEY)).value : values.get(KEY)).toBe(retried);
+  });
+
+  it.each(["open", "transaction"] as const)("abandons a packed-base verification %s within the original write budget", async (stallAt) => {
+    await localVaultStorage.setItem(KEY, snapshot(0));
+    const put = IDBObjectStore.prototype.put;
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (this.name === STORE_NAME) throw new DOMException("Synthetic state quota", "QuotaExceededError");
+      return put.apply(this, args);
+    });
+    const packedKey = packedFallbackKey(KEY);
+    vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+      if (key.startsWith(KEY) && key !== packedKey) throw new DOMException("Synthetic raw quota", "QuotaExceededError");
+      values.set(key, String(value));
+    });
+    const silent = silentIndexedDb();
+    let firstOpen = true;
+    vi.stubGlobal("indexedDB", { open(name: string, version?: number) {
+      if (!firstOpen) return silent.open();
+      firstOpen = false;
+      return version === undefined ? fakeIndexedDb.open(name) : fakeIndexedDb.open(name, version);
+    } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const checkpoint = getVaultWriteCheckpoint();
+    const latest = compressibleSnapshot(1);
+    let flushed = false;
+    void localVaultStorage.setItem(KEY, latest);
+    void flushLocalVaultWrites().then(() => { flushed = true; });
+    await vi.waitFor(() => expect(silent.open).toHaveBeenCalledTimes(1));
+    expect(flushed).toBe(false);
+    const close = vi.fn(), abort = vi.fn();
+    const transaction = vi.fn(() => ({ objectStore: () => ({ get: () => ({}) }), abort }));
+    const lateDb = { close, transaction, onversionchange: null } as unknown as IDBDatabase;
+    if (stallAt === "transaction") {
+      silent.requests[0].answer(lateDb);
+      await vi.waitFor(() => expect(transaction).toHaveBeenCalledOnce());
+    }
+
+    await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS);
+    await vi.waitFor(() => expect(flushed).toBe(true));
+    expect(() => assertVaultWritesSince(checkpoint)).not.toThrow();
+    expect((await unpackVaultFallback(values.get(packedKey)!, KEY)).value).toBe(latest);
+    expect(silent.open).toHaveBeenCalledTimes(1);
+
+    if (stallAt === "open") {
+      silent.requests[0].answer(lateDb);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transaction).not.toHaveBeenCalled();
+    } else {
+      expect(abort).toHaveBeenCalledOnce();
+    }
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each(["directly", "after a raw fallback"])("does not acknowledge packed recovery with an unknown base %s", async (path) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.stubGlobal("indexedDB", silentIndexedDb().factory);
+    if (path === "after a raw fallback") {
+      void localVaultStorage.setItem(KEY, snapshot(0));
+      await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS);
+      await flushLocalVaultWrites();
+      // A fallback can retain bytes without inventing a confirmed empty base.
+      expect(values.get(`${KEY}:fallback-newer`)).toMatch(/^\d+:[a-f0-9]+$/);
+    }
+    vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+      if (key.startsWith(KEY) && key !== packedFallbackKey(KEY)) throw new DOMException("Synthetic raw quota", "QuotaExceededError");
+      values.set(key, String(value));
+    });
+    const checkpoint = getVaultWriteCheckpoint();
+    let flushed = false;
+    void localVaultStorage.setItem(KEY, compressibleSnapshot(1));
+    void flushLocalVaultWrites().then(() => { flushed = true; });
+
+    await vi.advanceTimersByTimeAsync(VAULT_WRITE_STALL_MS);
+    await vi.waitFor(() => expect(flushed).toBe(true));
+    expect(() => assertVaultWritesSince(checkpoint)).toThrow(/cannot establish the saved base/);
+    expect(values.has(packedFallbackKey(KEY))).toBe(false);
   });
 
   it("closes a connection that answers after it was abandoned, without writing", async () => {

@@ -91,12 +91,46 @@ otherwise a reload could prefer an older vault record. Reviewed imports wait for
 image bytes and the workspace's image associations before counting an image as attached.
 A failed association is reported without discarding the questions already saved.
 
+An unresponsive vault write is abandoned after 20 seconds, with its transaction
+aborted before fallback is attempted. A 60-second cooldown avoids repeatedly
+waiting on the same unavailable store. UI save waits release controls after five
+seconds and distinguish pending, failed and verified writes. Quiz and closeout
+confirmation belongs to the exact submitted answer/draft revision: an older
+completion cannot mark newer edits saved. Quick closeout stays mounted when its
+optimistic record removes the reminder card.
+
+Portable recovery verifies the raw workspace with the restore reader and checks
+image declarations against exact binary size, MIME and identity. ZIP originals
+retain their checksum verification. Incomplete and incompatible copies remain
+downloadable, but only a fully covered, reader-admitted complete export advances
+the complete-backup timestamp. A memory-only quiz copy excludes binary files and
+does not promise a complete restore. The Dashboard export action opens the same
+complete-media controls as Settings.
+
+Legacy held-review images may omit a package byte size. Only the review-document
+adapter can mark that omission; export and restore recover the size from bytes
+whose MIME, identity and SHA-256 match the original declaration. Explicit invalid
+sizes remain invalid, and exported JSON cannot supply the adapter's trusted marker.
+
+Refresh permission is scoped to one export attempt, account generation and exact
+serialized workspace. A new attempt, account switch, missing media, deferred
+source, failed admission or changed workspace prevents that permission. The
+receipt is checked again after update activation. Restore staging preserves
+existing immutable media and retains newly staged bytes if rollback durability
+is uncertain; failed recovery never reports success merely because memory was
+reverted.
+
 Automatic safety backups use a self-contained, versioned compressed localStorage
 envelope when IndexedDB cannot accept the snapshot and compression reduces its size.
 Restoration checks the bounded expanded size, SHA-256, wrapper identity and exact
 saved readback; legacy plain snapshots remain readable. Retention and migration run
 only after a new durable copy succeeds. Compression does not guarantee available
 quota and never substitutes for a successful save.
+
+Compressed workspace fallback conflict reads share the write's IndexedDB deadline.
+Abandoned reads close late connections and abort pending transactions. A starting
+vault state that has never been observed stays unknown; speculative permission to
+create an empty record is not evidence for a verified compressed recovery copy.
 
 Recovery from a captured backup compares its two storage tiers using the saved
 newer-fallback marker. A valid marker can supersede its recorded vault base; a

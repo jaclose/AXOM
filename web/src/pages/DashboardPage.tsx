@@ -17,7 +17,6 @@ import type {
   TrackerItem, DashboardLayoutPreferences, DashboardWidgetId,
   DashboardWidgetPreferences, DashboardWidgetSize,
 } from "../lib/types";
-import { exportState } from "../lib/backup";
 import { gotoJournalDay, useUi } from "../lib/uiStore";
 import { useInView } from "../lib/useInView";
 import { DEFAULT_DASHBOARD_WIDGETS, DEFAULT_HIDDEN_DASHBOARD_WIDGETS } from "../lib/seed";
@@ -607,7 +606,7 @@ function renderDashboardWidget(context: DashboardWidgetRenderContext) {
   if (widgetId === "journal") return <JournalDashboardWidget activeDayKey={activeDayKey} enabledFields={enabledFields} />;
   if (widgetId === "streak") return <ConsistencyDashboardWidget state={state} enabledFields={enabledFields} />;
   if (widgetId === "dailyWord") return <DailyWordDashboardWidget enabledFields={enabledFields} />;
-  if (widgetId === "localData") return <LocalDataWidget state={state} />;
+  if (widgetId === "localData") return <LocalDataWidget />;
   if (widgetId === "premedHours") return <PremedHoursWidget />;
   return null;
 }
@@ -1044,11 +1043,11 @@ function DetailMetric({ label, value }: { label: string; value: string }) {
   );
 }
 
-function LocalDataWidget({ state }: { state: ReturnType<typeof useStore.getState> }) {
+function LocalDataWidget() {
   return (
     <GlassCard pad className="local-data-card" data-tour="data-safety-settings">
       <PanelHeader title="Local data & backup" sub="Your workspace saves locally first; portable exports and owner-private account protection are separate copies"
-        action={<GButton size="sm" onClick={() => exportState(state)}><Download size={ICON_SIZE.body} /> Export backup</GButton>} />
+        action={<GButton size="sm" onClick={() => useUi.getState().requestSettings("backup")}><Download size={ICON_SIZE.body} /> Export backup</GButton>} />
       <div className="alpha-notice">
         <span className="alpha-pill">ALPHA</span>
         <span>Web redeployments keep this browser vault intact. Export backups before switching devices, browsers, or domains.</span>
@@ -1198,59 +1197,55 @@ function StandupPrompt() {
     clearDailyLoopRequest();
   }, [clearDailyLoopRequest, dailyLoopRequest, today]);
 
-  if (!missed.length && (!closeoutDue || dismissed)) return null;
+  const reminder = closeoutDue && !dismissed ? (
+    <GlassCard pad className="standup-prompt-card due daily-closeout-card">
+      <div className="standup-prompt-head">
+        <span className="standup-prompt-mark"><BookText size={ICON_SIZE.emphasis} /></span>
+        <div className="grow">
+          <b>Before the day closes</b>
+          <span>Keep one thing, release one thing, or simply close the page. A short page is enough.</span>
+        </div>
+      </div>
+      <div className="row wrap gap8 daily-closeout-actions">
+        <GButton size="sm" variant="primary" onClick={() => gotoJournalDay(today)}>Open today’s journal</GButton>
+        <GButton size="sm" onClick={() => setShowCloseout(true)}>Quick closeout</GButton>
+        <GhostButton onClick={() => {
+          const now = new Date();
+          dailyLoopReminderLedger.snooze(today, "closeout", new Date(now.getTime() + 30 * 60_000), now);
+          setDismissed(true);
+        }}>Remind me later</GhostButton>
+        <GhostButton onClick={() => {
+          dailyLoopReminderLedger.skip(today, "closeout");
+          setDismissed(true);
+        }}>Skip tonight</GhostButton>
+        <GhostButton aria-expanded={editingTime} onClick={() => setEditingTime((value) => !value)}>Change reminder time</GhostButton>
+      </div>
+      {editingTime && (
+        <label className="daily-closeout-time">
+          <span>Evening closeout reminder</span>
+          <input className="field" type="time" value={preferences.closeoutTime} onChange={(event) => s.updateProfile({
+            dailyLoopReminders: { ...preferences, closeoutTime: event.target.value },
+          })} />
+        </label>
+      )}
+    </GlassCard>
+  ) : missed.length ? (
+    <ReflectionInbox
+      dayKeys={missed}
+      dayPlans={s.dayPlans}
+      activeDayKey={today}
+      workspaceKey={`device:${localDeviceId}:account:${accountId ?? "local"}`}
+    />
+  ) : null;
 
-  if (closeoutDue && !dismissed) {
-    return (
-      <>
-        <GlassCard pad className="standup-prompt-card due daily-closeout-card">
-          <div className="standup-prompt-head">
-            <span className="standup-prompt-mark"><BookText size={ICON_SIZE.emphasis} /></span>
-            <div className="grow">
-              <b>Before the day closes</b>
-              <span>Keep one thing, release one thing, or simply close the page. A short page is enough.</span>
-            </div>
-          </div>
-          <div className="row wrap gap8 daily-closeout-actions">
-            <GButton size="sm" variant="primary" onClick={() => gotoJournalDay(today)}>Open today’s journal</GButton>
-            <GButton size="sm" onClick={() => setShowCloseout(true)}>Quick closeout</GButton>
-            <GhostButton onClick={() => {
-              const now = new Date();
-              dailyLoopReminderLedger.snooze(today, "closeout", new Date(now.getTime() + 30 * 60_000), now);
-              setDismissed(true);
-            }}>Remind me later</GhostButton>
-            <GhostButton onClick={() => {
-              dailyLoopReminderLedger.skip(today, "closeout");
-              setDismissed(true);
-            }}>Skip tonight</GhostButton>
-            <GhostButton aria-expanded={editingTime} onClick={() => setEditingTime((value) => !value)}>Change reminder time</GhostButton>
-          </div>
-          {editingTime && (
-            <label className="daily-closeout-time">
-              <span>Evening closeout reminder</span>
-              <input className="field" type="time" value={preferences.closeoutTime} onChange={(event) => s.updateProfile({
-                dailyLoopReminders: { ...preferences, closeoutTime: event.target.value },
-              })} />
-            </label>
-          )}
-        </GlassCard>
-        {showCloseout && <CloseoutModal onClose={() => setShowCloseout(false)} />}
-      </>
-    );
-  }
-
-  if (missed.length) {
-    return (
-      <ReflectionInbox
-        dayKeys={missed}
-        dayPlans={s.dayPlans}
-        activeDayKey={today}
-        workspaceKey={`device:${localDeviceId}:account:${accountId ?? "local"}`}
-      />
-    );
-  }
-
-  return null;
+  // The optimistic closeout hides its reminder before durability is known.
+  // Keep the dialog mounted so its pending, failure and retry states survive.
+  return (
+    <>
+      {reminder}
+      {showCloseout && <CloseoutModal onClose={() => setShowCloseout(false)} />}
+    </>
+  );
 }
 
 // Daily Check-In: optional first-open direction plus a gentle carry-over nudge.

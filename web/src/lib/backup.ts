@@ -27,6 +27,7 @@ import {
   ATTACHMENT_EXPORT_KEY,
   collectQuestionAttachmentPayloads,
   normalizeQuestionAttachments,
+  resolvePrivateReviewAttachmentSizes,
 } from "./questionAttachments";
 import { DEFAULT_FOCUS_IDS, focusOption, normalizedFocusIds } from "./experience";
 import { isAcademicStageId, resolveTrack } from "./tracks";
@@ -79,16 +80,18 @@ export function exportState(state: NoctyriumState) {
  * A copy of the open workspace, made from memory, for when a save to this
  * device is not confirmed. It never reads IndexedDB (the part that may have
  * stopped answering), so images stay as references to this device's copies.
- * It merges back through Settings like any backup and is not counted as a
- * complete backup.
+ * Recovery depends on the records being readable; deferred account content
+ * must be downloaded before merging. This is never a complete backup.
  */
 export function exportSavedWorkCopy(state: NoctyriumState): void {
-  downloadBackupPayload({
+  const payload = {
     _app: BRAND.productName,
     _exported: new Date().toISOString(),
     _backupScope: "saved-work",
     ...toPortableState(state),
-  }, "saved-work");
+  };
+  const admission = workspaceAdmissionReceipt(payload);
+  downloadBackupPayload(payload, "saved-work", admission.workspaceAdmissionFailed);
 }
 
 export type BackupScope = "complete" | "saved-work";
@@ -122,12 +125,19 @@ export async function exportStateWithAttachments(
   const metadata = contentMetadata(state);
   const deferredSourceCount = state.deferredContent?.sources.length ?? 0;
   const options = { localOnly: scope === "saved-work", scope: accountScope };
-  const references = [...(metadata.questions ?? []), ...privateReviewMedia(metadata.documents)];
+  // The format threshold must include verified legacy review images whose
+  // package omitted size; zero-byte placeholders would undercount large banks.
+  const references = await resolvePrivateReviewAttachmentSizes(
+    [...(metadata.questions ?? []), ...privateReviewMedia(metadata.documents)], options,
+  );
+  assertCurrent();
   if (backupOriginalDocuments(metadata.documents).length || mediaBackupBytes(references) > LARGE_MEDIA_BACKUP_BYTES) {
     const result = await createMediaBackupArchive(payload, references, metadata.documents, options);
     assertCurrent();
     const admission = workspaceAdmissionReceipt(payload);
     downloadBackupBlob(result.blob, "zip", scope, admission.workspaceAdmissionFailed);
+    if (scope === "complete" && !admission.workspaceAdmissionFailed && !result.missingBlobKeys.length
+      && !result.missingOriginalIds.length && deferredSourceCount === 0) markBackupDone();
     return { attachmentCount: result.attachmentCount, missingBlobKeys: result.missingBlobKeys, originalCount: result.originalCount, missingOriginalIds: result.missingOriginalIds, deferredSourceCount, ...admission };
   }
   let attachmentCount = 0;
@@ -147,6 +157,8 @@ export async function exportStateWithAttachments(
   assertCurrent();
   const admission = workspaceAdmissionReceipt(payload);
   downloadBackupPayload(payload, scope, admission.workspaceAdmissionFailed);
+  if (scope === "complete" && !admission.workspaceAdmissionFailed && !missingBlobKeys.length
+    && deferredSourceCount === 0) markBackupDone();
   return { attachmentCount, missingBlobKeys, originalCount: 0, missingOriginalIds: [], deferredSourceCount, ...admission };
 }
 
@@ -163,11 +175,9 @@ function downloadBackupBlob(blob: Blob, extension: "json" | "zip", scope: Backup
   a.download = `${BRAND.productName.toLowerCase()}-${workspaceAdmissionFailed ? "recovery-copy" : scope === "saved-work" ? "saved-work" : "backup"}-${stamp}.${extension}`;
   a.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  // A references-only recovery copy must not imply the whole library is backed up.
-  if (scope === "complete" && !workspaceAdmissionFailed) markBackupDone();
 }
 
-/** Record when the user last exported, for the data-health panel. */
+/** Record a complete, reader-admitted portable export for the data-health panel. */
 export function markBackupDone(at: Date = new Date()) {
   try {
     localStorage.setItem(STORAGE_KEYS.lastBackupAt, at.toISOString());

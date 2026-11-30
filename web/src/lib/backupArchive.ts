@@ -2,12 +2,14 @@
 // lazy chunk on the first export or restore after a deployment or network loss.
 import JSZip from "jszip";
 import { sha256Hex } from "./checksum";
+import { privateReviewImageBytesMatch } from "./privateLibrary/mediaIdentity";
 import { readSourceOriginal, saveSourceOriginal } from "./decode/sources";
 import type { SourceDocument } from "./library";
 import { getQuestionAttachmentScope, isQuestionAttachmentScopeCurrent } from "./questionAttachmentScope";
 import {
   ATTACHMENT_EXPORT_KEY, MAX_QUESTION_ATTACHMENT_BYTES, base64ToBytes, blobToBase64,
   extractQuestionAttachmentPayloads, getQuestionAttachmentBlob, stageQuestionAttachmentPayloads,
+  resolvePrivateReviewAttachmentSizes,
   type QuestionImageAttachment, type QuestionAttachmentExportPayload, type AttachmentReadOptions,
   type StagedQuestionAttachmentRestore,
 } from "./questionAttachments";
@@ -189,6 +191,7 @@ export async function createMediaBackupArchive(payload: Record<string, unknown>,
   const budget = exportBudget(requestedBudget);
   const scope = options.scope ?? getQuestionAttachmentScope();
   options = { ...options, scope };
+  references = await resolvePrivateReviewAttachmentSizes(references, options);
   const originalDocuments = uniqueBackupOriginals(documents, payload);
   const zip = new JSZip();
   const media: MediaEntry[] = [];
@@ -216,7 +219,7 @@ export async function createMediaBackupArchive(payload: Record<string, unknown>,
       }
       const bytes = new Uint8Array(await record.blob.arrayBuffer());
       checkBinary(bytes.byteLength, MAX_QUESTION_ATTACHMENT_BYTES);
-      if (bytes.byteLength !== metadata.byteSize) throw new Error("Image bytes do not match backup metadata");
+      if (bytes.byteLength !== metadata.byteSize || !await privateReviewImageBytesMatch(metadata, bytes)) throw new Error("Image bytes do not match backup metadata");
       const file = `media/${media.length}`;
       zip.file(file, bytes, { createFolders: false }); media.push({ file, metadata });
       expanded += bytes.byteLength; binaryEntries++;

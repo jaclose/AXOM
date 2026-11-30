@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { expect, seedOnboarded, test } from "./fixtures";
 import { STORAGE_KEYS } from "../src/lib/brand";
 
@@ -39,6 +40,16 @@ for (const variant of VARIANTS) {
     await expect(prompt.getByRole("button", { name: "Keep studying" })).toBeEnabled();
     await expect(prompt.getByRole("button", { name: "Download a copy" })).toBeEnabled();
     if (PROOF_DIR) await page.screenshot({ path: `${PROOF_DIR}/after-${variant.name}-1-not-saved-yet.png` });
+
+    const downloadedCopy = page.waitForEvent("download");
+    await prompt.getByRole("button", { name: "Download a copy" }).click();
+    const copy = await downloadedCopy;
+    expect(copy.suggestedFilename()).toMatch(/^axom-saved-work-.*\.json$/);
+    const payload = JSON.parse(await readFile((await copy.path())!, "utf8"));
+    expect(payload._backupScope).toBe("saved-work");
+    expect(payload.quizSessions).toHaveLength(1);
+    expect(payload.questions.some((question: { attempts: unknown[] }) => question.attempts.length === 1)).toBe(true);
+    await expect(prompt.getByRole("status")).toContainText("Images and source files are not included");
 
     // Keep studying: the block is usable again and says what is true.
     await prompt.getByRole("button", { name: "Keep studying" }).click();
@@ -84,11 +95,8 @@ test("F11: a squeezed storage quota never freezes finishing a block", async ({ p
 });
 
 // The same freeze on the other screens that awaited a save (save-wait audit).
-// On the dashboard the closeout dialog lives inside the evening card, which
-// leaves as soon as the closeout reaches the open workspace, so the dialog
-// never waits on the device. What must hold: nothing freezes, the closeout is
-// kept, and the stalled write lands in the browser-storage fallback within
-// the vault's 20 s budget.
+// The closeout stays mounted after its optimistic workspace write, so the
+// learner can see the pending state and the eventual durable result.
 for (const variant of [VARIANTS[0], VARIANTS[3]]) {
   test(`F2 closeout ${variant.name}: a save that never answers never holds the learner, and the closeout is kept`, async ({ page }) => {
     const errors = collectPageErrors(page);
@@ -107,9 +115,12 @@ for (const variant of [VARIANTS[0], VARIANTS[3]]) {
     const clickedAt = Date.now();
 
     await closeout.getByRole("button", { name: "Close the day" }).click();
-    await expect(closeout).toHaveCount(0, { timeout: 1_000 });
+    await expect(closeout.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await expect(closeout.getByRole("button", { name: "Not saved yet · Retry" })).toBeEnabled({ timeout: 6_500 });
+    await expect(closeout.getByRole("status").filter({ hasText: "Not saved yet." })).toBeInViewport();
+    await expect(closeout.getByRole("button", { name: "Not saved yet · Retry" })).toBeInViewport();
     await expect(page.getByRole("button", { name: "Saving…" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Edit dashboard" })).toBeEnabled();
+    await expect(closeout.getByRole("button", { name: "Close the day", exact: true })).toBeEnabled();
     const kept = await page.evaluate(async () => {
       type Dev = { useStore: { getState: () => { closeouts?: Array<{ oneWin?: string }> } } };
       const dev = await (window as unknown as { __AXOM_DEV__: Promise<Dev> }).__AXOM_DEV__;
@@ -126,6 +137,15 @@ for (const variant of [VARIANTS[0], VARIANTS[3]]) {
     }, STORAGE_KEYS.lastVaultWriteAt), { timeout: 26_000, intervals: [1_000] }).toMatch(new RegExp(`^local-fallback@(\\d+)$`));
     const landedAt = await page.evaluate((key) => Date.parse((JSON.parse(localStorage.getItem(key) ?? "{}") as { at?: string }).at ?? ""), STORAGE_KEYS.lastVaultWriteAt);
     expect(landedAt).toBeGreaterThan(clickedAt);
+    await expect(closeout.getByRole("status")).toContainText("Saved");
+    await closeout.getByRole("button", { name: "Close the day", exact: true }).click();
+    await expect(closeout).toHaveCount(0);
+    await page.reload({ waitUntil: "networkidle" });
+    const reloaded = await page.evaluate(async () => {
+      const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ useStore: { getState: () => { closeouts?: Array<{ oneWin?: string }> } } }> }).__AXOM_DEV__;
+      return dev.useStore.getState().closeouts?.[0]?.oneWin;
+    });
+    expect(reloaded).toBe("Kept while storage is silent");
     expect(errors).toEqual([]);
   });
 }
@@ -157,6 +177,49 @@ for (const variant of [VARIANTS[1], VARIANTS[2]]) {
   });
 }
 
+test("a late failure stops claiming a background save and a retry stores the same quiz", async ({ page }) => {
+  test.setTimeout(60_000);
+  const errors = collectPageErrors(page);
+  await prepare(page, VARIANTS[0]);
+  await startTutorBlock(page, 1);
+  const block = page.getByRole("dialog", { name: "Tutor · 1 of 1" });
+  await block.getByRole("button", { name: "B. Beta" }).click();
+  await block.getByRole("button", { name: "Check answer" }).click();
+  await page.evaluate(async () => {
+    // Finish the answer write before faulting finalization, so this case
+    // measures the final save rather than an earlier queued operation.
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ flushVault: () => Promise<void> }> }).__AXOM_DEV__;
+    await dev.flushVault();
+    const open = IDBFactory.prototype.open, setItem = Storage.prototype.setItem;
+    IDBFactory.prototype.open = function () { return {} as IDBOpenDBRequest; };
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key.startsWith("noctyrium-state")) throw new DOMException("Synthetic fallback refusal", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+    (window as unknown as { restoreSaveFault: () => void }).restoreSaveFault = () => {
+      IDBFactory.prototype.open = open;
+      Storage.prototype.setItem = setItem;
+    };
+  });
+  await block.getByRole("button", { name: "Finish block", exact: true }).click();
+  await expect(block.getByText(/AXOM keeps trying in the background/)).toBeVisible({ timeout: 6_500 });
+  await expect(block.getByRole("alert")).toContainText("could not confirm the final save", { timeout: 22_000 });
+  await expect(block.getByText(/AXOM keeps trying in the background/)).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { restoreSaveFault: () => void }).restoreSaveFault());
+  await block.getByRole("button", { name: "Not saved yet · Retry" }).click();
+  const results = page.getByRole("dialog", { name: "Block results" });
+  await expect(results).toBeVisible();
+  await results.getByRole("button", { name: "Done", exact: true }).click();
+  await page.reload({ waitUntil: "networkidle" });
+  const saved = await page.evaluate(async () => {
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ useStore: { getState: () => { quizSessions: unknown[]; questions: Array<{ attempts: unknown[] }> } } }> }).__AXOM_DEV__;
+    const state = dev.useStore.getState();
+    return { sessions: state.quizSessions.length, attempts: state.questions.reduce((sum, question) => sum + question.attempts.length, 0) };
+  });
+  expect(saved).toEqual({ sessions: 1, attempts: 1 });
+  expect(errors).toEqual([]);
+});
+
 async function prepare(page: Page, variant: (typeof VARIANTS)[number]): Promise<void> {
   await page.setViewportSize({ width: variant.width, height: variant.height });
   await page.emulateMedia({ colorScheme: variant.theme });
@@ -171,11 +234,13 @@ async function neverAnswerIndexedDb(page: Page): Promise<void> {
   });
 }
 
-/** Uncaught errors and console errors, read at the end of a test. */
+/** Uncaught errors and console errors/warnings, read at the end of a test. */
 function collectPageErrors(page: Page): string[] {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  page.on("console", (message) => {
+    if (message.type() === "error" || message.type() === "warning") errors.push(message.text());
+  });
   return errors;
 }
 
