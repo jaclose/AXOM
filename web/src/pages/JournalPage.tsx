@@ -15,6 +15,7 @@ import { hasWorkspaceHydrationReceipt, subscribeWorkspaceHydrationReceipt, works
 import { useUi } from "../lib/uiStore";
 import { useAccount } from "../lib/account/accountStore";
 import * as localVault from "../lib/localVault";
+import { settleWithinCeiling, UI_SAVE_CEILING_MS } from "../lib/saveCeiling";
 import { isUnloadAllowedForRefresh } from "../lib/refreshRecovery";
 import { GButton, GhostButton, PanelHeader, Tag } from "../components/ui/primitives";
 import { Field, Modal, SelectField, TextAreaField } from "../components/ui/Modal";
@@ -72,10 +73,12 @@ type RegisterNotebookTransitionGuards = (guard: JournalTransitionGuard, leaveGua
  * page did not even reach the open workspace. */
 type JournalPersistResult = "saved" | "no-change" | "superseded" | "aborted" | "failed" | "unconfirmed";
 
-/** Leaving the Journal waits at most this long for this device to confirm a
- * save. Storage that refuses or stops answering (a full disk) must never hold
- * the learner on this screen; moves inside the Journal still wait for it. */
-export const LEAVE_SAVE_WAIT_MS = 8_000;
+/** A save, a page turn and leaving the Journal each wait at most this long for
+ * this device to confirm the page (owner decision D13: saving never blocks
+ * studying). Storage that refuses or stops answering (a full disk) must never
+ * hold the learner on a page; the writing stays in the open workspace and in
+ * this tab's recovery copy while the write carries on. */
+export const JOURNAL_SAVE_WAIT_MS = UI_SAVE_CEILING_MS;
 function journalDelay(ms: number): Promise<undefined> {
   return new Promise((settle) => { window.setTimeout(() => settle(undefined), ms); });
 }
@@ -715,7 +718,8 @@ function JournalWritingPage({
   const [promptStep, setPromptStep] = useState(0);
   const [summaryVisible, setSummaryVisible] = useState(false);
   const [draft, setDraftState] = useState<JournalDraft>(() => recoveredDraft?.draft ?? draftFromEntry(entry, plan));
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "failed">(
+  // "pending": the save is still running after JOURNAL_SAVE_WAIT_MS.
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "pending" | "failed">(
     recoveredDraft ? "failed" : entry ? "saved" : "idle",
   );
   const [saveError, setSaveError] = useState("");
@@ -943,40 +947,52 @@ function JournalWritingPage({
       setSaveState("saving");
       setSaveError("");
     }
-    let inWorkspace = false;
+    const confirmed = (): JournalPersistResult => {
+      if (draftVersion !== draftVersionRef.current) return "superseded";
+      dirtyRef.current = false;
+      if (mountedRef.current) {
+        setSaveState("saved");
+        const accountAfterSave = useAccount.getState();
+        const ownerAfterSave = accountAfterSave.phase === "signed-in" ? accountAfterSave.user?.id ?? null : null;
+        if (ownerAfterSave === ownerAccountId) onDraftSaved();
+      }
+      return "saved";
+    };
+    const refused = (cause: unknown, inWorkspace: boolean): JournalPersistResult => {
+      if (draftVersion !== draftVersionRef.current) return "superseded";
+      dirtyRef.current = true;
+      // A later ordinary Save can fail after pagehide saved this same version.
+      // Invalidate that lifecycle receipt so a new pagehide can retry it.
+      if (lifecyclePersistVersionRef.current === draftVersion) lifecyclePersistVersionRef.current = null;
+      if (mountedRef.current) {
+        setSaveState("failed");
+        setSaveError(localVault.isVaultConflictError(cause)
+          ? cause.message
+          : "Your latest changes are still open, but AXOM could not confirm them in local storage. Export a portable backup, then retry Save.");
+      }
+      return inWorkspace ? "unconfirmed" : "failed";
+    };
     try {
       if (store.journal.some((item) => item.id === id)) store.updateJournal(id, payload);
       else store.addJournal({ ...payload, id });
-      inWorkspace = true;
-      await localVault.flushLocalVaultWrites();
-      localVault.assertVaultWrite(checkpoint + 1);
-      localVault.assertVaultWritesSince(checkpoint);
-      if (draftVersion === draftVersionRef.current) {
-        dirtyRef.current = false;
-        if (mountedRef.current) {
-          setSaveState("saved");
-          const accountAfterSave = useAccount.getState();
-          const ownerAfterSave = accountAfterSave.phase === "signed-in" ? accountAfterSave.user?.id ?? null : null;
-          if (ownerAfterSave === ownerAccountId) onDraftSaved();
-        }
-        return "saved";
-      }
-      return "superseded";
     } catch (cause) {
-      if (draftVersion === draftVersionRef.current) {
-        dirtyRef.current = true;
-        // A later ordinary Save can fail after pagehide saved this same version.
-        // Invalidate that lifecycle receipt so a new pagehide can retry it.
-        if (lifecyclePersistVersionRef.current === draftVersion) lifecyclePersistVersionRef.current = null;
-        if (mountedRef.current) {
-          setSaveState("failed");
-          setSaveError(localVault.isVaultConflictError(cause)
-            ? cause.message
-            : "Your latest changes are still open, but AXOM could not confirm them in local storage. Export a portable backup, then retry Save.");
-        }
-        return inWorkspace ? "unconfirmed" : "failed";
+      return refused(cause, false);
+    }
+    try {
+      const durable = localVault.flushLocalVaultWrites().then(() => {
+        localVault.assertVaultWrite(checkpoint + 1);
+        localVault.assertVaultWritesSince(checkpoint);
+      });
+      if (await settleWithinCeiling(durable, JOURNAL_SAVE_WAIT_MS) === "late") {
+        // Never hold "Saving…": the page is in the open workspace and in this
+        // tab's recovery copy. Say so, and let the write land or fail later.
+        if (draftVersion === draftVersionRef.current && mountedRef.current) setSaveState("pending");
+        void durable.then(confirmed, (cause: unknown) => refused(cause, true));
+        return "unconfirmed";
       }
-      return "superseded";
+      return confirmed();
+    } catch (cause) {
+      return refused(cause, true);
     }
   }, [ownsWorkspace, buildDraftRecord, ownerAccountId, onPreserveDraft, onDraftSaved]);
 
@@ -1034,20 +1050,20 @@ function JournalWritingPage({
         transition();
         return true;
       }
-      // Moves inside the Journal wait for this device to confirm the save and
-      // stay put ("Your changes need saving") when it cannot. Leaving the
-      // Journal waits a bounded time: a browser that refuses storage (a full
-      // disk) or stops answering used to hold the learner here, so no other
-      // screen would open.
-      const deadline = leavingJournal ? Date.now() + LEAVE_SAVE_WAIT_MS : Number.POSITIVE_INFINITY;
+      // Every move waits a bounded time for this device to confirm the save
+      // (D13). Moves inside the Journal (page turns, Done, Put down, Library)
+      // stay put with an honest "Not saved yet · Retry" when it cannot confirm
+      // in time, so the page keeps its unload warning and is never hidden
+      // unsaved. Leaving the Journal goes ahead: a browser that refuses
+      // storage (a full disk) or stops answering used to hold the learner
+      // here, so no other screen would open.
+      const deadline = Date.now() + JOURNAL_SAVE_WAIT_MS;
       while (mountedRef.current) {
         if (attachmentErrorRef.current && draftRef.current.notebookStatus === "complete") return false;
         // Still persist valid writing/images after an image failed, but do not
         // navigate away and hide its warning. The save receipt is for the
         // accepted page content, never the rejected image.
-        const result = leavingJournal
-          ? await Promise.race([persist(), journalDelay(Math.max(0, deadline - Date.now()))])
-          : await persist();
+        const result = await Promise.race([persist(), journalDelay(Math.max(0, deadline - Date.now()))]);
         if (result === "superseded" && Date.now() < deadline) continue;
         if (result === "failed" || result === "aborted" || !mountedRef.current) return false;
         if (attachmentErrorRef.current) return false;
@@ -1383,7 +1399,7 @@ function JournalWritingPage({
           <div className="journal-inline-leaf journal-inline-leaf-right">
             <span className="journal-inline-overline">Private / local first</span>
             <span className="journal-inline-quote">A record you can return to.</span>
-            <p>{attachmentError ? "Image not added" : saveState === "saving" ? "Saving…" : saveState === "saved" ? "Page saved locally" : saveState === "failed" ? "Your changes need saving" : "Ready when you are"}</p>
+            <p>{attachmentError ? "Image not added" : saveState === "saving" ? "Saving…" : saveState === "saved" ? "Page saved locally" : saveState === "pending" ? "Not saved yet" : saveState === "failed" ? "Your changes need saving" : "Ready when you are"}</p>
             {!zoomed && attachmentError && (
               <div className="journal-inline-save-error" role="alert">
                 {attachmentError}. The image was not added. Choose another image or dismiss this warning before leaving.
@@ -1391,9 +1407,9 @@ function JournalWritingPage({
               </div>
             )}
             {saveError && <p className="journal-inline-save-error" role="alert">{saveError}</p>}
-            {saveState === "failed" && (
+            {(saveState === "failed" || saveState === "pending") && (
               <GButton size="sm" disabled={addingImage} onClick={() => { void persist(); }}>
-                <Save size={ICON_SIZE.body} /> Retry save
+                <Save size={ICON_SIZE.body} /> {saveState === "pending" ? "Not saved yet · Retry" : "Retry save"}
               </GButton>
             )}
             <GButton variant="primary" onClick={openFullPage}><BookOpen size={ICON_SIZE.body} /> Write full page</GButton>
@@ -1413,7 +1429,7 @@ function JournalWritingPage({
         </GButton>
         <div className="journal-page-position" aria-live="polite">
           <b>{day === today ? "Today" : prettyDate(`${day}T12:00:00`)}</b>
-          <span>{attachmentError ? "Image not added" : saveState === "saving" ? "Saving to this workspace…" : saveState === "saved" ? "Saved to this workspace" : saveState === "failed" ? "Not saved on this device" : "Ready to write"}</span>
+          <span>{attachmentError ? "Image not added" : saveState === "saving" ? "Saving to this workspace…" : saveState === "saved" ? "Saved to this workspace" : saveState === "pending" ? "Not saved yet" : saveState === "failed" ? "Not saved on this device" : "Ready to write"}</span>
         </div>
         <GButton size="sm" onClick={() => turnPage("next")} disabled={day >= today} aria-label="Next journal page">
           Next <ArrowRight size={ICON_SIZE.body} />

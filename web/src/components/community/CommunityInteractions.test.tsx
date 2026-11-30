@@ -18,6 +18,7 @@ import { CommunityThread } from "./CommunityThread";
 import { CommunityFriendAction } from "./CommunityPeople";
 import { retryCommunityProgress } from "./CommunityProgressSync";
 import { createCommunityDraftCache } from "./communityDraftCache";
+import * as toast from "../../lib/toast";
 
 vi.mock("../../lib/store", () => ({
   useStore: (select: (state: { logs: []; questionSets: Array<{ id: string; title: string }> }) => unknown) =>
@@ -58,7 +59,7 @@ beforeEach(() => {
   vi.mocked(acceptFriend).mockResolvedValue();
   vi.mocked(removeFriend).mockResolvedValue();
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("Explicit community publishing", () => {
   it("keeps exact field labels when composer and reply drafts are restored", async () => {
@@ -189,6 +190,45 @@ describe("Community identity and shared profiles", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("already in use");
     expect((screen.getByRole("textbox", { name: /Public handle/ }) as HTMLInputElement).value).toBe("kai");
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("F2: never holds the learner while the server is quiet, and still reports the saved profile", async () => {
+    let answer!: () => void;
+    vi.mocked(joinCommunity).mockReturnValue(new Promise<void>((resolve) => { answer = resolve; }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const onSaved = vi.fn(), onClose = vi.fn();
+    const view = render(<CommunityIdentityDialog accountId="me" displayName="Kai" onSaved={onSaved} onClose={onClose} />);
+
+    await user.click(screen.getByRole("button", { name: "Create profile" }));
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByRole("status").textContent).toMatch(/server has not answered yet/i);
+    expect((screen.getByRole("button", { name: "Saving…" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    view.unmount();
+    await act(async () => { answer(); });
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Your community profile is ready."));
+    expect(joinCommunity).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("reports a profile save that fails after its dialog closed", async () => {
+    let refuse!: (error: Error) => void;
+    vi.mocked(updateCommunityProfile).mockReturnValue(new Promise<void>((_, reject) => { refuse = reject; }));
+    const notice = vi.spyOn(toast, "pushToast").mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    const view = render(<CommunityIdentityDialog accountId="me" profile={profile} onSaved={() => {}} onClose={() => {}} />);
+
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    view.unmount();
+    await act(async () => { refuse(new Error("That handle is already in use. Choose another one.")); });
+
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Your community profile was not saved", body: "That handle is already in use. Choose another one.", tone: "warn",
+    })));
   });
 
   it("retries previously authorized automatic sharing after creating an identity", async () => {

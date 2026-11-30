@@ -3,7 +3,7 @@
 // much as possible from today's data so the user mostly confirms, not writes.
 // Saving updates tomorrow's Command Brief (first task + mode preference).
 // ===========================================================================
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { mergeCloseoutIntoJournal } from "../../lib/closeoutJournal";
 import type { NotebookJournalEntry } from "../../lib/journalNotebook";
 import { useStore } from "../../lib/store";
@@ -21,6 +21,7 @@ import {
   flushLocalVaultWrites,
   getVaultWriteCheckpoint,
 } from "../../lib/localVault";
+import { settleWithinCeiling } from "../../lib/saveCeiling";
 
 const MODES: Array<"auto" | BriefMode> = ["auto", "maintain", "catch-up", "recovery", "sprint", "exam-week"];
 
@@ -50,13 +51,24 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
   const [addToJournal, setAddToJournal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  // D13: after the UI ceiling the form comes back while the write carries on.
+  const [savePending, setSavePending] = useState(false);
+  const [lateSaved, setLateSaved] = useState(false);
+  const lastOpenNotebookRef = useRef(false);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const glance = useMemo(() => selectDayAtAGlance(s, today, today), [s, today]);
   const existingJournal = s.journal.find((entry) => entryDayKey(entry) === today) as NotebookJournalEntry | undefined;
 
   async function save(openNotebook = false) {
     if (saving) return;
+    const generation = ++generationRef.current;
+    lastOpenNotebookRef.current = openNotebook;
     setSaving(true);
     setSaveError("");
+    setSavePending(false);
+    setLateSaved(false);
     const record: Omit<DailyCloseout, "id" | "createdAt" | "updatedAt"> = {
       dayKey: today,
       completedSummary: completed.trim() || "Nothing logged",
@@ -96,14 +108,25 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
           ...(journal === state.journal ? {} : { journal }),
         };
       });
-      await flushLocalVaultWrites();
-      assertVaultWrite(checkpoint + 1);
-      assertVaultWritesSince(checkpoint);
+      const durable = flushLocalVaultWrites().then(() => {
+        assertVaultWrite(checkpoint + 1);
+        assertVaultWritesSince(checkpoint);
+      });
+      if (await settleWithinCeiling(durable) === "late") {
+        // The closeout is already in the open workspace. Give the form back
+        // with the honest state instead of holding it on "Saving…".
+        setSavePending(true);
+        const current = () => mountedRef.current && generationRef.current === generation;
+        durable.then(
+          () => { if (current()) { setSavePending(false); setLateSaved(true); } },
+          (cause: unknown) => { if (current()) { setSavePending(false); setSaveError(notSavedMessage(cause)); } },
+        );
+        return;
+      }
       onClose();
       if (openNotebook) gotoJournalDay(today);
     } catch (cause) {
-      const detail = cause instanceof Error ? cause.message : "The local vault write failed.";
-      setSaveError(`Not saved on this device. This closeout is still open, and your entries remain here so you can retry. ${detail}`);
+      setSaveError(notSavedMessage(cause));
     } finally {
       setSaving(false);
     }
@@ -120,6 +143,11 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
     >
       <div className="sub">A short, honest closeout is enough. AXOM assembled the context below from today’s local records.</div>
       {saveError && <p role="alert">{saveError}</p>}
+      {savePending && <div className="form-warning closeout-save-state" role="status">
+        <b>Not saved yet.</b> Your closeout is kept here while AXOM keeps trying to store it on this device.{" "}
+        <GButton size="sm" onClick={() => void save(lastOpenNotebookRef.current)}>Not saved yet · Retry</GButton>
+      </div>}
+      {lateSaved && <p className="form-warning closeout-save-state" role="status"><b>Saved.</b> This closeout is stored on this device now.</p>}
       <section className="closeout-glance" aria-label="Day at a glance">
         <b>Day at a Glance</b>
         <span>{glance.intention?.text ? `Intention: ${glance.intention.text}` : "No intention was set"}</span>
@@ -176,4 +204,9 @@ function numericEnergyLabel(value: number): "Low" | "Medium" | "High" | "" {
   if (value < 40) return "Low";
   if (value < 70) return "Medium";
   return "High";
+}
+
+function notSavedMessage(cause: unknown): string {
+  const detail = cause instanceof Error ? cause.message : "The local vault write failed.";
+  return `Not saved on this device. This closeout is still open, and your entries remain here so you can retry. ${detail}`;
 }

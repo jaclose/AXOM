@@ -15,6 +15,11 @@ the longest wait for the first frame, plus 0.7 s.
 | First open after the app **version** changes (with "Updated to vX" caption) | Wordmark, long (3 s) | same, trigger `update` |
 | While an approved update saves, installs and restarts | Wordmark (2 s) | `components/shell/UpdateCinematic.tsx` |
 
+The update film never holds the app (decision 004): if the save before an
+update runs past 5 seconds, or a web restart does not happen (a "Leave site?"
+prompt cancelled it), the film says so and offers **Keep studying**. Nothing is
+installed after the learner steps out; choosing the update again repeats the save.
+
 Preferences written before the finished films (version 1) keep their schedule
 and move to these films. The schedule is a device preference
 (`axom.cinematics.v1`); a small ledger
