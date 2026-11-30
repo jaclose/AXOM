@@ -14,18 +14,27 @@ const LEARNER = "33333333-3333-4333-8333-333333333333";
 const CONTRIBUTOR = "44444444-4444-4444-8444-444444444444";
 const PNG_SIZE = 64;
 const MIGRATIONS = new URL("../../../../supabase/migrations/", import.meta.url);
+const RELEASE_MIGRATIONS = [
+  "20261113220000_academic_public_catalog.sql",
+  "20261129120000_academic_visitor_projection.sql",
+  "20261129120100_academic_visitor_storage_read.sql",
+];
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 let db: PGlite;
-async function applyAll(target: PGlite, until?: string) {
+async function applyAll(target: PGlite, until?: string, deferred: readonly string[] = []) {
   for (const file of readdirSync(MIGRATIONS).filter((name) => name.endsWith(".sql")).sort()) {
     if (until && file >= until) break;
+    if (deferred.includes(file)) continue;
     await target.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
   }
 }
 beforeAll(async () => {
   db = await supabasePlatform();
-  await applyAll(db);
+  // Production already has the Nov 22 tracker review migration but none of
+  // these three. Exercise that upgrade order, including the older-dated catalog.
+  await applyAll(db, undefined, RELEASE_MIGRATIONS);
+  for (const file of RELEASE_MIGRATIONS) await db.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
   for (const id of [OWNER, REVIEWER, LEARNER, CONTRIBUTOR]) {
     await db.query("insert into auth.users(id,email) values($1,$2)", [id, `${id}@test.invalid`]);
   }
