@@ -47,7 +47,7 @@ alter table public.academic_files add constraint academic_files_visitor_shape ch
   or (
     left(path, 8) = 'visitor/' and (
       (mime_type = 'application/json' and path ~ '^visitor/[^/].*\.json$' and path !~ '/assets/')
-      or (mime_type in ('image/png', 'image/jpeg', 'image/webp', 'image/gif') and path ~ '^visitor/.+/assets/[^/]+$')
+      or (mime_type in ('image/png', 'image/jpeg', 'image/webp', 'image/gif') and path ~ '^visitor/(.+/)?assets/[^/]+$')
     )
   )
 );
