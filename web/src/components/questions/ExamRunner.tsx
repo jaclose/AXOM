@@ -194,14 +194,20 @@ function anotherActiveQuiz(excludingKey: string): ActiveQuizSnapshot | undefined
   return undefined;
 }
 
-function readActiveQuizRun(runId: string): string | null {
-  try { return localStorage.getItem(activeQuizRunKey(runId)); } catch { return null; }
+function readActiveQuizRecovery(runId: string): { scoped: string | null; legacy: string | null } | undefined {
+  try {
+    return { scoped: localStorage.getItem(activeQuizRunKey(runId)), legacy: localStorage.getItem(STORAGE_KEYS.quizActiveSession) };
+  } catch { return undefined; }
 }
 
 /** After an unconfirmed exit, remove the recovery copy only once the save has
  * landed, and only if nothing (such as a resumed run) has rewritten it since. */
-function clearActiveQuizIfUnchanged(runId: string, expected: string | null): void {
-  if (readActiveQuizRun(runId) === expected) clearActiveQuiz(runId);
+function clearActiveQuizIfUnchanged(runId: string, expected: ReturnType<typeof readActiveQuizRecovery>): void {
+  // A full device may have kept only the legacy copy. Missing/failed reads
+  // cannot prove that a resumed run has not changed either representation.
+  if (!expected || (expected.scoped === null && expected.legacy === null)) return;
+  const current = readActiveQuizRecovery(runId);
+  if (current && current.scoped === expected.scoped && current.legacy === expected.legacy) clearActiveQuiz(runId);
 }
 
 /** Remove only this run. If another tab has a different run, keep its legacy
@@ -393,6 +399,12 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       : startBlock({ ids, mode: initialMode, now: Date.now() });
   });
   const blockRef = useRef(block);
+  const answerRevisionRef = useRef(0);
+  const [lateSaved, setLateSaved] = useState(false);
+  const invalidateSavedAnswers = useCallback(() => {
+    answerRevisionRef.current += 1;
+    setLateSaved(false);
+  }, []);
   const finalizingRef = useRef(false);
   const recoveryAvailableRef = useRef(Boolean(restored));
   const restoredTutorReplayRef = useRef(false);
@@ -401,15 +413,17 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     if (finalizingRef.current) return blockRef.current;
     const next = examReducer(blockRef.current, action);
     if (next !== blockRef.current) {
+      invalidateSavedAnswers();
       blockRef.current = next;
       setBlock(next);
     }
     return next;
-  }, []);
-  function openBlock(next: ExamBlock) {
+  }, [invalidateSavedAnswers]);
+  const openBlock = useCallback((next: ExamBlock) => {
+    invalidateSavedAnswers();
     blockRef.current = next;
     setBlock(next);
-  }
+  }, [invalidateSavedAnswers]);
   const index = block.index;
   const picked = itemState(block, pool[index]?.id).answerKey;
   /** Tutor mode: the question on screen has been checked and its result is showing. */
@@ -458,8 +472,6 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   const [finalizeError, setFinalizeError] = useState<string>();
   /** The unconfirmed final save is still running (slow), not refused. */
   const [finalizePending, setFinalizePending] = useState(false);
-  /** The final save landed after the ceiling had already given the block back. */
-  const [lateSaved, setLateSaved] = useState(false);
   /** Leaving with unsaved work asks once: keep studying, download a copy, or exit anyway. */
   const [leavePrompt, setLeavePrompt] = useState<{ durable?: Promise<void>; recoverable: boolean; copyNote?: string } | null>(null);
   const finalGenerationRef = useRef(0);
@@ -504,6 +516,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     if (finalizingRef.current) return;
     const id = pool[index]?.id;
     if (!id) return;
+    invalidateSavedAnswers();
     setCertainties((all) => {
       const { [id]: current, ...rest } = all;
       return current === level ? rest : { ...rest, [id]: level };
@@ -563,7 +576,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     setStartedAt(restored.startedAt);
     setNowTick(Date.now());
     setRestorePending(false);
-  }, [restored, restorePending, questions, runId]);
+  }, [restored, restorePending, questions, runId, openBlock]);
 
   // An explicit retake is a fixed list too. Wait for all of its questions
   // rather than starting a shortened review because the vault hydrated late.
@@ -583,7 +596,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     setLocalAnnotations(annotations);
     localAnnotationsRef.current = annotations;
     setRetakePending(false);
-  }, [initialMode, questions, requestedRetakeIds, restored, retakePending]);
+  }, [initialMode, questions, requestedRetakeIds, restored, retakePending, openBlock]);
 
   useEffect(() => {
     if (stage !== "running" || pool.length === 0 || restorePending || retakePending || !mediaReady) return;
@@ -858,6 +871,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   /** The reason for a miss and the confidence afterwards are saved as they are chosen. */
   function classifyTutorAttempt(patch: { errorType?: QuestionErrorType | ""; confidence?: 1 | 2 | 3 | 4 | 5 }) {
     if (finalizingRef.current) return;
+    invalidateSavedAnswers();
     const review = {
       errorType: patch.errorType !== undefined ? patch.errorType : errorType,
       confidence: patch.confidence !== undefined ? patch.confidence : confidence,
@@ -918,6 +932,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     setLeavePrompt(null);
     lastFinalActionRef.current = action;
     const generation = ++finalGenerationRef.current;
+    const answerRevision = answerRevisionRef.current;
     const checkpoint = getVaultWriteCheckpoint();
     let durable: Promise<void> | undefined;
     try {
@@ -958,8 +973,9 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       if (stillSaving && durable) {
         void durable.then(() => {
           if (!mountedRef.current || finalGenerationRef.current !== generation) return;
-          setFinalizeError(undefined);
           setFinalizePending(false);
+          if (answerRevisionRef.current !== answerRevision) return;
+          setFinalizeError(undefined);
           setLateSaved(true);
         }, () => { /* the unconfirmed state stays on screen */ });
       }
@@ -996,7 +1012,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   function exitAnyway() {
     const durable = leavePrompt?.durable;
     const id = runId;
-    const recovery = readActiveQuizRun(id);
+    const recovery = readActiveQuizRecovery(id);
     setLeavePrompt(null);
     void durable?.then(() => clearActiveQuizIfUnchanged(id, recovery), () => { /* keep the recovery copy */ });
     onClose();
