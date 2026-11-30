@@ -11,6 +11,7 @@ import type { PreparedBank, PrivateLibraryCatalog, ReviewedFiling } from "../pri
 import { questionScope, type PackageIssue, type QuestionAsset } from "../question-content/package";
 import { academicCoursePlan, moduleIdentity, reviewedTermNumber, type AcademicCoursePlan, type AcademicPlanTerm } from "./coursePlan";
 import { accountOperationClient } from "../account/supabase";
+import { academicAssetPath } from "./academicPaths";
 import { RESUMABLE_CHUNK_BYTES, uploadResumableObject, type ResumableStorageConfig } from "../sync/resumableObject";
 import { MAX_QUESTION_ATTACHMENTS, MAX_QUESTION_ATTACHMENT_BYTES, MAX_QUESTION_ATTACHMENT_TOTAL_BYTES,
   type QuestionAttachmentMimeType } from "../questionAttachments";
@@ -90,14 +91,7 @@ function assertTemplateOwnsSource(
       throw new Error("A question's module or term does not match the reviewed course plan.");
   }
 }
-/** Map a reviewed bank's figure to its immutable package path. Root-level
- * bank.json is supported; blindly slicing at index -1 corrupts the path. */
-export function academicAssetPath(bankFile: string, filename: string): string {
-  safeLibraryPath(bankFile); safeLibraryPath(filename);
-  const index = bankFile.lastIndexOf("/");
-  const prefix = index === -1 ? "" : bankFile.slice(0, index + 1);
-  return safeLibraryPath(`${prefix}assets/${filename}`);
-}
+export { academicAssetPath };
 
 /** Cloud storage can accept much larger objects than the learner's real
  * question-attachment installer. Do not certify media that cannot be restored. */
