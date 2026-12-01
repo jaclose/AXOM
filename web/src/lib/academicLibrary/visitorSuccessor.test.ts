@@ -34,12 +34,13 @@ async function backend() {
   await addRow("catalog.json", encoder.encode(JSON.stringify({ format: "axom-private-library", schemaVersion: 1, id: "synthetic", version: "v1", templates: [],
     sources: [{ id: "s", name: "Lecture.pdf", sourcePath: "Lecture.pdf", checksum: SHA, status: "prepared", reason: "Prepared for review", bankFile: "banks/lecture/bank.json", originalFile: "originals/lecture.pdf", ready: 2, review: 0 }] })), "application/json");
   const revisions = new Map<string, Record<string, unknown>>();
-  const revision = { id: BASE, collection_id: COLLECTION, content_hash: "b".repeat(64), source_revision: null, template_text: "plan", provenance: { sourceChecksums: [SHA] }, ready_questions: 2, review_questions: 0 };
+  const revision = { id: BASE, collection_id: COLLECTION, status: "ready", content_hash: "b".repeat(64), source_revision: null, template_text: "plan", provenance: { sourceChecksums: [SHA] }, ready_questions: 2, review_questions: 0 };
   revisions.set(BASE, revision);
   const useRevision = (id: string, contentHash: string) => { revisions.set(id, { ...revision, id, content_hash: contentHash }); };
   const created: { manifest?: Array<{ path: string; sha256: string; byte_size: number; mime_type: string }>; hash?: string; finished: boolean } = { finished: false };
-  const world = { enabled: true };
+  const world = { enabled: true, current: BASE };
   const from = (table: string) => {
+    if (table === "academic_collections") return { select: () => ({ eq: () => ({ single: async () => ({ data: { current_revision_id: world.current }, error: null }) }) }) };
     if (table === "academic_revisions") return { select: () => ({ eq: (_key: string, id: string) => ({ single: async () => ({ data: revisions.get(id) ?? null, error: null }) }) }) };
     const query = (id: string) => ({
       order: () => ({ range: async (start: number, end: number) => ({ data: rows.filter((row) => row.revision_id === id).sort((a, b) => (a.path < b.path ? -1 : 1)).slice(start, end + 1), error: null }) }),
@@ -51,24 +52,60 @@ async function backend() {
   };
   const bucket = { upload: vi.fn(async (path: string, bytes: Uint8Array) => { storage.set(path, bytes); return { error: null }; }),
     download: vi.fn(async (path: string) => { const bytes = storage.get(path); return bytes ? { data: new Blob([bytes as BlobPart]), error: null } : { data: null, error: { message: "missing" } }; }) };
-  const rpc = vi.fn(async (name: string, args: { files?: Array<{ path: string; sha256: string; byte_size: number; mime_type: string }>; content_hash?: string }) => {
+  const rpc = vi.fn(async (name: string, args: { files?: Array<{ path: string; sha256: string; byte_size: number; mime_type: string }>; content_hash?: string; revision?: string; expected_base?: string }) => {
     if (name === "academic_create_revision") {
       created.manifest = args.files!; created.hash = args.content_hash;
+      useRevision(SUCCESSOR, args.content_hash!);
       for (const file of args.files!) rows.push({ revision_id: SUCCESSOR, ...file, object_path: `${COLLECTION}/${file.sha256}` });
       return { data: { revision_id: SUCCESSOR, collection_id: COLLECTION }, error: null };
     }
-    created.finished = true;
+    expect(name).toBe("academic_finish_visitor_revision");
+    if (args.expected_base !== world.current && args.revision !== world.current) return { data: null, error: { code: "40001" } };
+    created.finished = true; world.current = args.revision!;
     return { data: null, error: null };
   });
   operation.client = { from, rpc, storage: { from: () => bucket } };
   coverage.contentHash = "";
-  return { storage, rows, created, bucket, useRevision, backend: world };
+  return { storage, rows, created, bucket, useRevision, rpc, backend: world };
 }
 const course = { id: COLLECTION, title: "T", module: "GOER", term: "Term 5", visibility: "shared", review_status: "approved", current_revision_id: BASE, owned: true, ready_questions: 2, review_questions: 0 } as never;
 
 beforeEach(() => { release.calls.length = 0; operation.userId = "owner"; });
 
 describe("a visitor successor of an approved course", () => {
+  it("resumes the exact successor after finish commits but its acknowledgment is lost", async () => {
+    const world = await backend();
+    const successor = await prepareVisitorSuccessor(course, "owner");
+    const rpc = world.rpc.getMockImplementation()!;
+    world.rpc.mockImplementation(async (name, args) => {
+      const result = await rpc(name, args);
+      return name === "academic_finish_visitor_revision" ? { data: null, error: { code: "offline" } } : result;
+    });
+    await expect(uploadVisitorSuccessor(successor, "owner", () => {})).rejects.toThrow(/not acknowledged/);
+    expect(world.backend.current).toBe(SUCCESSOR);
+    const writes = world.rpc.mock.calls.length;
+    expect(await uploadVisitorSuccessor(successor, "owner", () => {})).toBe(SUCCESSOR);
+    expect(world.rpc).toHaveBeenCalledTimes(writes);
+    // Matching revision metadata alone cannot bless a different file manifest.
+    world.rows.find((row) => row.revision_id === SUCCESSOR)!.byte_size += 1;
+    await expect(uploadVisitorSuccessor(successor, "owner", () => {})).rejects.toThrow(/course changed/);
+  });
+
+  it("refuses a stale base before registration and again after an upload race", async () => {
+    const world = await backend();
+    const successor = await prepareVisitorSuccessor(course, "owner");
+    world.backend.current = "newer";
+    await expect(uploadVisitorSuccessor(successor, "owner", () => {})).rejects.toThrow(/course changed/);
+    expect(world.created.manifest).toBeUndefined();
+    expect(world.bucket.upload).not.toHaveBeenCalled();
+    world.backend.current = BASE;
+    const upload = world.bucket.upload.getMockImplementation()!;
+    world.bucket.upload.mockImplementation(async (...args) => { const result = await upload(...args); world.backend.current = "newer"; return result; });
+    await expect(uploadVisitorSuccessor(successor, "owner", () => {})).rejects.toThrow(/newer course is unchanged/);
+    expect(world.created.finished).toBe(false);
+    expect(world.backend.current).toBe("newer");
+  });
+
   it("keeps the approved files as they are and adds only the copy", async () => {
     const world = await backend();
     const successor = await prepareVisitorSuccessor(course, "owner");

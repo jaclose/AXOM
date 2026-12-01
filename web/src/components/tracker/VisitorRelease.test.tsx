@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ offer: vi.fn(), state: vi.fn(), prepare: vi.fn(), upload: vi.fn(), check: vi.fn(), release: vi.fn() }));
 vi.mock("../../lib/academicLibrary/accountScope", () => ({ academicAccountScope: () => ({ assertCurrent: () => {}, dispose: () => {} }) }));
+vi.mock("../../lib/account/accountStore", () => ({ useAccount: (select: (state: { user: { email: string; displayName: string } }) => unknown) => select({ user: { email: "owner@example.invalid", displayName: "Owner Name" } }) }));
 vi.mock("../../lib/academicLibrary/publicCatalog", () => ({ offerCoursePublicly: api.offer, publicOfferState: api.state }));
 vi.mock("../../lib/academicLibrary/visitorSuccessor", () => ({ prepareVisitorSuccessor: api.prepare, uploadVisitorSuccessor: api.upload, checkVisitorSuccessor: api.check, releaseVisitorSuccessor: api.release }));
 import { VisitorRelease } from "./VisitorRelease";
@@ -20,10 +21,11 @@ describe("releasing a course to visitors", () => {
     const onSaved = vi.fn();
     render(<VisitorRelease course={course} accountId="owner" onSaved={onSaved} />);
     await click(/Prepare a visitor copy/);
+    expect(api.prepare).toHaveBeenCalledWith(course, "owner", [], ["owner@example.invalid", "Owner Name"]);
     expect(screen.getByText(/3 questions/).textContent).toBeTruthy();
     expect(screen.getByText(/from uworld/)).toBeTruthy();
     await click(/Save the visitor copy/);
-    expect(api.check).toHaveBeenCalledWith(course, "r2", successor, "owner", []);
+    expect(api.check).toHaveBeenCalledWith(course, "r2", successor, "owner", ["owner@example.invalid", "Owner Name"]);
     const button = screen.getByRole("button", { name: /Approve and offer/ }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: /checked these explanations/ }));
@@ -53,7 +55,7 @@ describe("releasing a course to visitors", () => {
     await click(/Prepare a visitor copy/);
     fireEvent.click(screen.getByRole("checkbox", { name: /Lecture\.pdf/ }));
     await act(async () => {});
-    expect(api.prepare).toHaveBeenLastCalledWith(course, "owner", ["s"]);
+    expect(api.prepare).toHaveBeenLastCalledWith(course, "owner", ["s"], ["owner@example.invalid", "Owner Name"]);
     cleanup();
     api.prepare.mockRejectedValueOnce(new Error("This course has no questions to copy."));
     render(<VisitorRelease course={course} accountId="owner" onSaved={() => {}} />);
@@ -86,7 +88,7 @@ describe("releasing a course to visitors", () => {
     expect(api.upload).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("checkbox", { name: /Lecture\.pdf/ }));
     await act(async () => {});
-    expect(api.prepare).toHaveBeenLastCalledWith(course, "owner", []);
+    expect(api.prepare).toHaveBeenLastCalledWith(course, "owner", [], ["owner@example.invalid", "Owner Name"]);
     await click(/Save the visitor copy/);
     expect(api.upload).toHaveBeenCalledWith(successor, "owner", expect.any(Function));
   });

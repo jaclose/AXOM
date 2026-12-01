@@ -122,7 +122,7 @@ export async function installVisitorCourse(course: PublicCoursePreview, progress
     if (useAccount.getState().user) throw new Error("You signed in while this was downloading. Open the course from your account.");
   };
   const installation = await installPrivateLibrary(async (path) => { assertCurrent(); const bytes = await read(path); assertCurrent(); return bytes; },
-    progress, { key: `visitor:${course.current_revision_id}`, assertCurrent }, { cacheOriginals: false });
+    progress, { key: `visitor:${course.current_revision_id}`, reviewNamespace: `visitor:${course.current_revision_id}`, assertCurrent }, { cacheOriginals: false });
   if (installation.status === "partial") throw new Error(`The download is incomplete. ${installation.warnings.slice(0, 2).join(" ")} Retry to finish it.`);
   assertCurrent();
   const reference: VisitorReference = { collectionId: course.id, revisionId: course.current_revision_id, manifestHash: course.visitor_manifest_hash,

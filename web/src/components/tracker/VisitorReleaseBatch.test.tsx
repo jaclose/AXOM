@@ -51,6 +51,18 @@ describe("one decision for many visitor releases", () => {
     expect(screen.queryByText(/ready/)).toBeNull();
   });
 
+  it("discards a late check after the course list changes", async () => {
+    let finish!: (value: typeof batch) => void;
+    api.check.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const view = render(<VisitorReleaseBatch courses={courses} accountId="owner" onReleased={() => {}} />);
+    await click(/Check 3 courses/);
+    view.rerender(<VisitorReleaseBatch courses={[course("goer", { current_revision_id: "newer" }), ...courses.slice(1)]} accountId="owner" onReleased={() => {}} />);
+    await act(async () => { finish(batch); });
+    expect(screen.queryByRole("button", { name: /Release 2 courses/ })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Check stopped");
+    expect(api.release).not.toHaveBeenCalled();
+  });
+
   it("shows nothing when no course could be offered", () => {
     expect(render(<VisitorReleaseBatch courses={[course("x", { visibility: "private" })]} accountId="owner" onReleased={() => {}} />).container.textContent).toBe("");
   });

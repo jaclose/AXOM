@@ -522,4 +522,23 @@ revoke all on function public.academic_visitor_can_read_object(text) from public
 -- Storage evaluates its policies as the caller, so anon must be able to execute it.
 grant execute on function public.academic_visitor_can_read_object(text) to anon;
 
+-- Preparing a copy may take minutes. Never promote it over a revision that
+-- changed meanwhile; hold the same collection lock as the canonical finish.
+create or replace function public.academic_finish_visitor_revision(revision uuid, expected_base uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare current_revision uuid;
+begin
+  select c.current_revision_id into current_revision
+  from public.academic_collections c join public.academic_revisions r on r.collection_id=c.id
+  where r.id=revision and c.owner_id=auth.uid() for update of c;
+  if not found then raise exception 'Collection unavailable' using errcode='42501'; end if;
+  if current_revision is distinct from expected_base and current_revision is distinct from revision then
+    raise exception 'The course changed. Prepare its visitor copy again.' using errcode='40001';
+  end if;
+  perform public.academic_finish_revision(revision);
+end;
+$$;
+revoke all on function public.academic_finish_visitor_revision(uuid,uuid) from public, anon, authenticated;
+grant execute on function public.academic_finish_visitor_revision(uuid,uuid) to authenticated;
+
 notify pgrst, 'reload schema';

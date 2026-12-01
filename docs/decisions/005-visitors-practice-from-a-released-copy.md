@@ -38,6 +38,8 @@ withdraw from).
 
 - Deploy the client first, then apply `20261113220000`, `20261129120000` and
   `20261129120100` in that order. Signed-in downloads already ignore `visitor/` files.
+- Visitor completion checks the prepared base under the collection lock. A revision
+  changed during preparation or upload cannot be replaced by that stale copy.
 - Each question course needs one release by its owner. Saving the copy makes the revision
   pending, so signed-in learners do not see that course until the release, usually minutes.
   An interrupted release resumes on the stored copy.

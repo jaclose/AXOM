@@ -1162,6 +1162,55 @@ describe("ExamRunner durable finalization", () => {
     expect(mocked.commitQuizRun).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["before", "after"] as const)("does not label answers changed %s an older save lands as Saved", async (when) => {
+    setStore();
+    let land!: () => void;
+    mocked.vaultFlush.mockReturnValue(new Promise<void>((resolve) => { land = resolve; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    if (when === "after") {
+      await act(async () => { land(); });
+      expect(screen.getByText(/This block is stored on this device now/)).toBeTruthy();
+    }
+    await user.click(screen.getByRole("button", { name: "A. Alpha" }));
+    if (when === "before") await act(async () => { land(); });
+    expect(screen.queryByText(/This block is stored on this device now/)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.quizActiveSession)!).picked).toBe("A");
+    expect(committedAttempts()[0].attempt.answerKey).toBe("B");
+  });
+
+  it("preserves newer legacy-only recovery when an old exit save lands", async () => {
+    setStore();
+    let land!: () => void;
+    mocked.vaultFlush.mockReturnValue(new Promise<void>((resolve) => { land = resolve; }));
+    const originalSet = memoryLocalStorage.setItem.bind(memoryLocalStorage);
+    vi.spyOn(memoryLocalStorage, "setItem").mockImplementation((key, value) => {
+      if (key.startsWith(`${STORAGE_KEYS.quizActiveSession}:run:`)) throw new DOMException("Full", "QuotaExceededError");
+      originalSet(key, value);
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const first = render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: "Exit block" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await user.click(within(screen.getByRole("dialog", { name: /not saved yet/i })).getByRole("button", { name: "Exit anyway" }));
+    first.unmount();
+    render(<ExamRunner mode="exam" onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "A. Alpha" }));
+    const newer = localStorage.getItem(STORAGE_KEYS.quizActiveSession);
+    expect(JSON.parse(newer!).picked).toBe("A");
+    expect([...localValues.keys()].filter((key) => key.startsWith(`${STORAGE_KEYS.quizActiveSession}:run:`))).toHaveLength(0);
+    await act(async () => { land(); });
+    expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBe(newer);
+    vi.restoreAllMocks();
+  });
+
   it("keeps studying, or downloads a copy from memory, when an exit save is refused", async () => {
     setStore();
     mocked.vaultFlush.mockRejectedValueOnce(new Error("QuotaExceededError: synthetic refusal"));

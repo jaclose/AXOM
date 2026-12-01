@@ -58,6 +58,59 @@ for (const variant of VARIANTS) {
   });
 }
 
+test("F9: reloading during a stalled save restores the answer and finishes the same run once", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await prepare(page, VARIANTS[0]);
+  page.on("dialog", (dialog) => { void dialog.accept(); });
+  await startTutorBlock(page, 2);
+  const block = page.getByRole("dialog", { name: "Tutor · 1 of 2" });
+  await neverAnswerIndexedDb(page);
+  await block.getByRole("button", { name: "B. Beta" }).click();
+  await block.getByRole("button", { name: "Check answer" }).click();
+  const recovery = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null") as {
+    runId: string; answers: Array<{ questionId: string; answerKey: string }>;
+  } | null, STORAGE_KEYS.quizActiveSession);
+  expect(recovery?.runId).toBeTruthy();
+  expect(recovery?.answers).toHaveLength(1);
+  expect(recovery?.answers[0].answerKey).toBe("B");
+  await block.getByRole("button", { name: "Exit block" }).click();
+  await expect(page.getByRole("button", { name: "Saving…" }).first()).toBeVisible();
+
+  // A real navigation discards the pending promise and restores normal storage.
+  // The learner's block reopens without reseeding the workspace or recovery.
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(block).toBeVisible();
+  await expect(block.getByText("Beta is correct in this synthetic item.")).toBeVisible();
+  await expect(block.getByRole("button", { name: "Check answer" })).toHaveCount(0);
+  await block.getByRole("button", { name: "Next question" }).click();
+  const next = page.getByRole("dialog", { name: "Tutor · 2 of 2" });
+  await next.getByRole("button", { name: "B. Beta" }).click();
+  await next.getByRole("button", { name: "Check answer" }).click();
+  await next.getByRole("button", { name: "Finish block" }).click();
+  await expect(page.getByRole("dialog", { name: "Block results" })).toBeVisible();
+  await page.reload({ waitUntil: "networkidle" });
+  const saved = await page.evaluate(async (runId) => {
+    type Dev = { useStore: { getState: () => {
+      quizSessions: Array<{ id: string; answers: Array<{ questionId: string; answerKey?: string }> }>;
+      questions: Array<{ id: string; attempts: Array<{ quizSessionId?: string; answerKey?: string }> }>;
+    } }; flushVault: () => Promise<void> };
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<Dev> }).__AXOM_DEV__;
+    await dev.flushVault();
+    const state = dev.useStore.getState();
+    return {
+      sessions: state.quizSessions.filter((session) => session.id === runId),
+      attempts: state.questions.filter((question) => question.id.startsWith("save-freeze-"))
+        .map((question) => question.attempts.filter((attempt) => attempt.quizSessionId === runId)),
+    };
+  }, recovery!.runId);
+  expect(saved.sessions).toHaveLength(1);
+  expect(saved.sessions[0].answers).toHaveLength(2);
+  expect(saved.sessions[0].answers.map((answer) => answer.answerKey)).toEqual(["B", "B"]);
+  expect(saved.attempts.map((attempts) => attempts.length)).toEqual([1, 1]);
+  expect(await page.evaluate((key) => localStorage.getItem(key), `${STORAGE_KEYS.quizActiveSession}:run:${recovery!.runId}`)).toBeNull();
+  expect(errors).toEqual([]);
+});
+
 test("F11: a squeezed storage quota never freezes finishing a block", async ({ page }) => {
   const errors = collectPageErrors(page);
   await prepare(page, VARIANTS[0]);

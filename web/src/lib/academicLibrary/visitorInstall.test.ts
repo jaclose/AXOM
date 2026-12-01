@@ -3,9 +3,13 @@ import { Blob as NativeBlob, File as NativeFile } from "node:buffer";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSupabaseForTests } from "../account/supabase";
+import { resetLocalBackupRuntimeForTests } from "../localBackup";
+import { resetLocalVaultRuntimeForTests } from "../localVault";
 import { closeWorkspace, openEmptyWorkspace, reloadWorkspace } from "../question-content/persistenceHarness.testing";
 import { sha256 } from "../question-content/assets";
 import type { PackageQuestion } from "../question-content/package";
+import { installPrivateLibrary, readPreparedBank } from "../privateLibrary/install";
+import { PRIVATE_REVIEW_DOCUMENT } from "../privateLibrary/types";
 import { useStore } from "../store";
 import { bank } from "./publicationFixture.testing";
 import { installVisitorCourse, readVisitorReference } from "./visitorLibrary";
@@ -46,14 +50,24 @@ async function offeredCourse() {
     rpc: async () => ({ data: rows, error: null }),
     storage: { from: () => ({ download: async (path: string) => { downloads.push(path); const bytes = objects.get(path); return bytes ? { data: new NativeBlob([bytes]), error: null } : { data: null, error: { message: "denied" } }; } }) },
   } as unknown as SupabaseClient);
-  return { report: copy.report, downloads, rows, course: { id: COLLECTION, title: "T", module: "GOER", term: "Term 5", current_revision_id: REVISION,
+  return { account, report: copy.report, downloads, rows, course: { id: COLLECTION, title: "T", module: "GOER", term: "Term 5", current_revision_id: REVISION,
     ready_questions: copy.report.visitors, template_text: "", visitor_manifest_hash: (await visitorManifestHash(rows, COLLECTION))! } };
 }
 
-beforeEach(async () => { await openEmptyWorkspace(); vi.stubGlobal("Blob", NativeBlob); vi.stubGlobal("File", NativeFile);
+beforeEach(async () => {
+  // A fresh fake database is a fresh tab, not the previous test's observed vault.
+  resetLocalVaultRuntimeForTests();
+  resetLocalBackupRuntimeForTests();
+  await openEmptyWorkspace();
+  vi.stubGlobal("Blob", NativeBlob); vi.stubGlobal("File", NativeFile);
   // jsdom decodes no image; the bytes and their checksum are still verified for real.
-  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close: () => {} }))); });
-afterEach(async () => { resetSupabaseForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); await closeWorkspace(); });
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close: () => {} })));
+});
+afterEach(async () => {
+  resetSupabaseForTests(); vi.restoreAllMocks();
+  // Flush and close against the same fake storage; the harness then restores globals.
+  await closeWorkspace();
+});
 
 describe("installing a released copy on a visitor's device", () => {
   it("installs exactly the released questions, ready to practice, and they survive a reload", async () => {
@@ -87,5 +101,50 @@ describe("installing a released copy on a visitor's device", () => {
     expect([...again.questionIds].sort()).toEqual([...first.questionIds].sort());
     expect(useStore.getState().questions).toHaveLength(2);
     expect(useStore.getState().questions!.find((question) => question.id === id)).toMatchObject({ starred: true });
+  });
+
+  it("isolates a smaller visitor review from the full private bank and preserves questions and answers after reload", async () => {
+    const { account, course } = await offeredCourse();
+    const read = async (path: string) => {
+      const entry = account.find((candidate) => candidate.path === path);
+      if (!entry) throw new Error(`Missing fixture file: ${path}`);
+      return entry.bytes;
+    };
+    const privateInstall = await installPrivateLibrary(read, () => {}, undefined, { cacheOriginals: false });
+    expect(privateInstall.status).toBe("complete");
+    expect(privateInstall.questionIds).toHaveLength(3);
+    const privateReview = structuredClone(useStore.getState().documents.find((document) => document.id === `private-review-${SHA}`)!);
+    expect(readPreparedBank(JSON.parse(privateReview.rawText)).pkg.questions).toHaveLength(4);
+    for (const id of privateInstall.questionIds) {
+      useStore.getState().recordQuestionAttempt(id, { answerKey: "B", status: "incorrect", quizSessionId: "private-before-visitor", mode: "tutor" });
+    }
+    await reloadWorkspace();
+    const privateQuestions = structuredClone(useStore.getState().questions);
+    expect(privateQuestions.every((question) => question.attempts.length === 1)).toBe(true);
+    const publicIds = privateQuestions.filter((question) => ["lecture-q1", "lecture-q2"].includes(question.content?.id ?? ""))
+      .map((question) => question.id).sort();
+
+    const reference = await installVisitorCourse(course, () => {});
+    expect([...reference.questionIds].sort()).toEqual(publicIds);
+    expect(reference.questionIds).toHaveLength(2);
+    expect(reference.documentIds).not.toContain(privateReview.id);
+    const visitorReview = useStore.getState().documents.find((document) => document.fileType === PRIVATE_REVIEW_DOCUMENT && document.id !== privateReview.id)!;
+    expect(visitorReview.id).toMatch(/^visitor:/);
+    expect(reference.documentIds).toContain(visitorReview.id);
+    expect(readPreparedBank(JSON.parse(visitorReview.rawText)).pkg.questions.map((question) => question.id)).toEqual(["lecture-q1", "lecture-q2"]);
+
+    const assertPreserved = () => {
+      const state = useStore.getState();
+      expect(state.questions).toEqual(privateQuestions);
+      expect(state.documents.find((document) => document.id === privateReview.id)).toEqual(privateReview);
+      expect(state.documents.filter((document) => document.fileType === PRIVATE_REVIEW_DOCUMENT)).toHaveLength(2);
+      expect(readVisitorReference(state, course)).toEqual(reference);
+    };
+    assertPreserved();
+    await reloadWorkspace();
+    assertPreserved();
+    expect(await installVisitorCourse(course, () => {})).toEqual(reference);
+    await reloadWorkspace();
+    assertPreserved();
   });
 });
