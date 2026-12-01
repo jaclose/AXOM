@@ -8,22 +8,23 @@ authority: current-state
 ## R1 hosted release · 2026-11-30
 
 Current candidate: `release/qbank-r1-20261130`, PR [#1060](https://github.com/jaclose/AXOM/pull/1060).
-JD authorized hosted completion and commits. The release gatekeeper still owns
-production under [decision 004](decisions/004-owner-decisions-for-the-question-bank-release.md).
-No migration, production write or main merge occurred in this release session.
+JD authorized hosted completion and commits. [Decision 004](decisions/004-owner-decisions-for-the-question-bank-release.md)
+reserves production for the gatekeeper. No production writes, migrations or main merge.
 
-Five-second save ceilings and late-save recovery races are fixed in the candidate.
-Chrome F9 now reloads during a stalled save, restores the checked answer, finishes
-and reloads: one session and one attempt per answer. Full CI is running.
-The original learner lane owns the visitor publisher/client; consult BOARD before
-integration. Independent visitor review found origin filtering, raw JSON auditing
-and asset-path blockers. Unreleased code is not evidence of production exposure.
+Save ceilings and late-save recovery races are fixed. Chrome F9 restores a checked
+answer after reloading during a stalled write, then saves each answer exactly once.
+Visitor download/practice passes at 1440/390 pixels, with figures, persisted answers
+and the last section of 2,001 questions. These are synthetic browser fixtures.
 
-Fresh production readback: **26 approved shared collections, 472 ready / 486 held**.
-RHPS515 is approved at `22d657aa-fb21-48dc-a0cf-1209d8254fc2`, 69 ready / 446 held.
-`academic_is_public(uuid)` is absent; public hosts serve `2535cd76790e`.
-JDabSSD is disconnected. Vercel connector project access and browser host are
-unavailable. Provider checks do not prove authenticated learner acceptance.
+Visitor projection, storage policy and bulk release are integrated. Reviews corrected
+privacy, stale revisions and review collisions. Final gates and deployment remain.
+
+Production: **26 approved shared collections, 472 ready / 486 held**. RHPS515 is
+approved at `22d657aa-fb21-48dc-a0cf-1209d8254fc2` (69 ready / 446 held).
+`academic_is_public(uuid)` is absent; both public hosts serve `2535cd76790e`.
+JDabSSD is disconnected. Vercel preview CI passes but its connector lacks project
+access. Native Chrome is reachable; concurrent user activity rejected automation.
+Hosted visitor and ordinary-account acceptance remain unverified.
 Evidence: `/Users/jd/Developer/AXOM-coordination/receipts/2026-11-30-r1-release/`.
 
 ## Earlier recovery evidence · 2026-11-22
