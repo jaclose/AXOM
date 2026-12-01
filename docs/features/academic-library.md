@@ -101,6 +101,9 @@ because nothing records that contributor's consent to an audience without accoun
   on a backend that cannot release it.
 - **A course without questions** keeps the one-call offer of its exact approved,
   shared revision.
+- **Many courses at once** (`VisitorReleaseBatch` in Your published courses): one check
+  prepares and audits every copy without writing, one attestation and one click then
+  save, check and release each course back to back. One failure stops none.
 
 The owner or any reviewer can end an offer. It also ends by itself when the course is
 withdrawn, stops being shared, loses its approval or gets a new current revision, and
