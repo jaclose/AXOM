@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const library = vi.hoisted(() => ({ install: vi.fn(), launch: vi.fn(), installed: undefined as { questionIds: string[]; setIds: string[] } | undefined }));
 vi.mock("../../lib/academicLibrary/visitorLibrary", () => ({ installVisitorCourse: library.install, readVisitorReference: () => library.installed }));
-vi.mock("../../lib/course-engine/quizLaunch", () => ({ launchCourseQuiz: library.launch }));
+vi.mock("../../lib/course-engine/quizLaunch", () => ({ launchCourseQuiz: library.launch, MAX_COURSE_QUIZ_QUESTIONS: 2000 }));
 import { VisitorPractice } from "./VisitorPractice";
 
 const course = { id: "c", title: "T", module: "GOER", term: "Term 5", current_revision_id: "r", ready_questions: 3, template_text: "", visitor_manifest_hash: "a".repeat(64) };
@@ -44,5 +44,17 @@ describe("visitor practice", () => {
     render(<VisitorPractice course={course} />);
     fireEvent.click(screen.getByRole("button", { name: /Practice 1 question$/ }));
     expect(screen.getByRole("alert").textContent).toMatch(/open block/);
+  });
+
+  it("makes every question in a large release reachable within the launch limit", () => {
+    const questionIds = Array.from({ length: 2001 }, (_, index) => `q${index + 1}`);
+    library.installed = { questionIds, setIds: questionIds.map((id) => `set-${id}`) };
+    render(<VisitorPractice course={{ ...course, ready_questions: 2001 }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Practice 2000 questions" }));
+    expect(library.launch).toHaveBeenLastCalledWith({ module: "GOER", term: "Term 5", questionIds: questionIds.slice(0, 2000), setIds: [] });
+    fireEvent.change(screen.getByRole("combobox", { name: "Practice section" }), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Practice 1 question" }));
+    expect(library.launch).toHaveBeenLastCalledWith({ module: "GOER", term: "Term 5", questionIds: ["q2001"], setIds: [] });
+    expect(new Set(library.launch.mock.calls.flatMap(([selection]) => selection.questionIds))).toEqual(new Set(questionIds));
   });
 });

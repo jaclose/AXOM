@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Play } from "lucide-react";
 import { installVisitorCourse, readVisitorReference } from "../../lib/academicLibrary/visitorLibrary";
 import type { PublicCoursePreview } from "../../lib/academicLibrary/publicCatalog";
-import { launchCourseQuiz } from "../../lib/course-engine/quizLaunch";
+import { launchCourseQuiz, MAX_COURSE_QUIZ_QUESTIONS } from "../../lib/course-engine/quizLaunch";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { settleWithinCeiling } from "../../lib/saveCeiling";
 import { useStore } from "../../lib/store";
@@ -22,6 +22,11 @@ export function VisitorPractice({ course }: { course: PublicCoursePreview }) {
   const [progress, setProgress] = useState("");
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState("");
+  const [section, setSection] = useState(0);
+  const sections = installed ? Math.ceil(installed.questionIds.length / MAX_COURSE_QUIZ_QUESTIONS) : 0;
+  const selectedSection = Math.min(section, Math.max(0, sections - 1));
+  const practiceIds = installed?.questionIds.slice(selectedSection * MAX_COURSE_QUIZ_QUESTIONS,
+    (selectedSection + 1) * MAX_COURSE_QUIZ_QUESTIONS) ?? [];
 
   async function download() {
     if (busy) return;
@@ -38,12 +43,24 @@ export function VisitorPractice({ course }: { course: PublicCoursePreview }) {
   function start() {
     if (!installed) return;
     try {
-      launchCourseQuiz({ module: course.module, term: course.term, questionIds: installed.questionIds, setIds: installed.setIds });
+      launchCourseQuiz({ module: course.module, term: course.term, questionIds: practiceIds,
+        // Explicit question IDs define the section even when its source list
+        // also exceeds the launch limit.
+        setIds: installed.setIds.length <= MAX_COURSE_QUIZ_QUESTIONS ? installed.setIds : [] });
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Practice could not be opened."); }
   }
 
   if (installed) return <div className="visitor-practice">
-    <GButton variant="primary" onClick={start}><Play size={ICON_SIZE.body} aria-hidden="true" /> Practice {plural(installed.questionIds.length, "question", "questions")}</GButton>
+    {sections > 1 && <label>Practice section
+      <select className="field" value={selectedSection} onChange={(event) => setSection(Number(event.target.value))}>
+        {Array.from({ length: sections }, (_, index) => {
+          const first = index * MAX_COURSE_QUIZ_QUESTIONS + 1;
+          const last = Math.min((index + 1) * MAX_COURSE_QUIZ_QUESTIONS, installed.questionIds.length);
+          return <option key={index} value={index}>{first === last ? `Question ${first}` : `Questions ${first}–${last}`}</option>;
+        })}
+      </select>
+    </label>}
+    <GButton variant="primary" onClick={start}><Play size={ICON_SIZE.body} aria-hidden="true" /> Practice {plural(practiceIds.length, "question", "questions")}</GButton>
     <p className="sub">On this device. Your answers stay here unless you sign in.</p>
     {error && <p role="alert">{error}</p>}
   </div>;
