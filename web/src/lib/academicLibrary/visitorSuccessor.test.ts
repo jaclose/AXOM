@@ -140,6 +140,14 @@ describe("a visitor successor of an approved course", () => {
     expect((await checkVisitorSuccessor(course, SUCCESSOR, successor, "owner", [])).problems).toContain("stored-revision-differs");
   });
 
+  it("refuses a copy that cannot pass its audit before anything is written", async () => {
+    const world = await backend();
+    // The lecture's own title names the owner, which a visitor may never read.
+    await expect(prepareVisitorSuccessor(course, "owner", [], ["GOER synthetic set"])).rejects.toThrow(/did not pass its checks \(1\)\. Nothing was saved/);
+    expect(world.created.manifest).toBeUndefined();
+    expect(world.bucket.upload).not.toHaveBeenCalled();
+  });
+
   it("writes nothing on a backend that cannot release the copy", async () => {
     const world = await backend();
     world.backend.enabled = false;

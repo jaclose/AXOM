@@ -23,6 +23,7 @@ vi.mock("../../lib/academicLibrary/community", () => ({
 vi.mock("../../lib/academicLibrary/explanationReview", () => ({
   inspectStoredRevisionExplanations: (...args: unknown[]) => mocks.explanations(...args),
 }));
+vi.mock("./VisitorReleaseBatch", () => ({ VisitorReleaseBatch: ({ courses }: { courses: Array<{ module: string }> }) => <div data-testid="visitors">{courses.map(entry => entry.module).join(" ")}</div> }));
 vi.mock("../ui/primitives", () => ({
   GButton: ({ children, variant: _variant, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string }) =>
     <button type="button" {...props}>{children}</button>,
@@ -49,6 +50,22 @@ describe("your published courses", () => {
     }));
   });
   afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("offers the visitor release to a reviewer only, without community uploads", async () => {
+    const shared = { visibility: "shared" as const, review_status: "approved" as const };
+    mocks.list.mockResolvedValue([course(1, shared), course(2, { visibility: "shared" })]);
+    mocks.community.mockResolvedValue([{ id: id(2), current_revision_id: id(1002), submitted_at: "2026-11-30T00:00:00Z" }]);
+    const first = render(<AcademicCollectionManager onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /Show my courses/ }));
+    await screen.findByText("2 courses");
+    expect(screen.queryByTestId("visitors")).toBeNull();
+    first.unmount();
+    mocks.reviewer.mockResolvedValue(true);
+    render(<AcademicCollectionManager onChanged={vi.fn()} />);
+    await waitFor(() => expect(mocks.reviewer).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: /Show my courses/ }));
+    expect((await screen.findByTestId("visitors")).textContent).toBe("M1");
+  });
 
   it("reads every catalog page and lists only this account's courses by term and status", async () => {
     const first = Array.from({ length: 24 }, (_, index) => course(index + 1, index % 2 ? { owned: false, visibility: "shared", review_status: "approved" } : {}));

@@ -61,7 +61,9 @@ async function readRevision(client: SupabaseClient, revision: string, assertCurr
  * Derive the visitor copy of the course's current approved revision and the successor revision
  * that would carry it. Reads only; nothing is written until `uploadVisitorSuccessor`.
  */
-export async function prepareVisitorSuccessor(course: AcademicCourse, accountId: string, excludedSources: readonly string[] = []): Promise<VisitorSuccessor> {
+export async function prepareVisitorSuccessor(
+  course: AcademicCourse, accountId: string, excludedSources: readonly string[] = [], forbidden: readonly string[] = [],
+): Promise<VisitorSuccessor> {
   const operation = await accountOperationClient();
   if (operation.userId !== accountId) throw new Error("The signed-in account changed. Reopen this course.");
   await operation.assertCurrent();
@@ -83,6 +85,10 @@ export async function prepareVisitorSuccessor(course: AcademicCourse, accountId:
   const copy = await projectVisitorCopy(files.filter((file) => !file.path.startsWith(VISITOR_PREFIX)), { excludedSources });
   // With no question left, the projection is an empty catalog: never a copy worth registering.
   if (copy.report.visitors < 1) throw new Error("No question in this course may be offered to visitors, so there is nothing to copy.");
+  // Saving hides the course until its release, so a copy that cannot pass its audit is refused before any write.
+  const problems = await auditVisitorCopy({ accountFiles: files.filter((file) => !file.path.startsWith(VISITOR_PREFIX)), visitorFiles: copy.files,
+    excludedSources, forbidden: [...forbidden, accountId], imageBytes: "rows-only" });
+  if (problems.length) throw new Error(`The visitor copy did not pass its checks (${problems.length}). Nothing was saved.`);
   const manifest = [...rows, ...copy.files].map(entryOf).sort(byPath);
   const stored = JSON.stringify(manifest) === JSON.stringify(everyRow.map(entryOf).sort(byPath));
   if (manifest.length > 1500) throw new Error("This course is too large for a visitor copy. Split it first.");
