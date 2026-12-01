@@ -1,6 +1,7 @@
 import type { QuestionBankBook } from "../bookshelf/questionBankBooks";
 import { questionMappingStatus, type QuestionRecord } from "../questions";
-import { STORAGE_KEYS } from "../brand";
+import { activeQuizPresence, quizRecoveryOwner } from "../quizRecovery";
+import { useStore } from "../store";
 
 /** One handoff identity and size contract for curriculum and QBank. */
 export const COURSE_QUIZ_LAUNCH_KEY = "axom.courseQuizLaunch.v1";
@@ -30,18 +31,6 @@ export function courseQuizSelection(bank: QuestionBankBook, week?: number): Cour
  * Legacy single-key snapshots and this tab's per-run mirror have the same guard.
  * Full resume validity is checked by ExamRunner; this preflight must never
  * interpret an existing malformed record as permission to start a new run. */
-function savedQuizPresence(raw: string | null): "none" | "active" | "corrupt" {
-  if (raw === null) return "none";
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { return "corrupt"; }
-  if (value === null) return "none"; // Preserve the historical explicit null sentinel.
-  if (!value || typeof value !== "object" || Array.isArray(value)) return "corrupt";
-  const poolIds = (value as { poolIds?: unknown }).poolIds;
-  if (!Array.isArray(poolIds) || !poolIds.length
-    || poolIds.some(id => typeof id !== "string" || !id.trim())) return "corrupt";
-  return "active";
-}
-
 export function launchCourseQuiz(selection: CourseQuizLaunch): void {
   if (!selection.questionIds.length) throw new Error("No reviewed questions are available in this selection yet.");
   if (selection.questionIds.length > MAX_COURSE_QUIZ_QUESTIONS
@@ -55,26 +44,11 @@ export function launchCourseQuiz(selection: CourseQuizLaunch): void {
     || selection.setIds.some(id => typeof id !== "string" || !id.trim())) {
     throw new Error("The course practice selection is invalid or exceeds its supported question limit.");
   }
-  // A legacy mirror may be absent when a modern run was saved only under its
-  // per-tab run key (e.g. a quota failure during legacy-mirror persistence).
-  let legacyPresence: ReturnType<typeof savedQuizPresence>;
-  let scopedPresence: ReturnType<typeof savedQuizPresence> = "none";
-  try {
-    legacyPresence = savedQuizPresence(localStorage.getItem(STORAGE_KEYS.quizActiveSession));
-    const tabRunId = sessionStorage.getItem(`${STORAGE_KEYS.quizActiveSession}:run-id`);
-    if (tabRunId) {
-      scopedPresence = savedQuizPresence(localStorage.getItem(`${STORAGE_KEYS.quizActiveSession}:run:${tabRunId}`));
-    }
-  } catch {
-    // An unavailable storage API is not evidence that an unfinished run ended.
-    throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz.");
-  }
-  if (legacyPresence === "corrupt" || scopedPresence === "corrupt") {
-    throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz.");
-  }
-  if (legacyPresence === "active" || scopedPresence === "active") {
-    throw new Error("Resume or finish your current quiz in Question Bank before starting another.");
-  }
+  let presence: ReturnType<typeof activeQuizPresence>;
+  try { presence = activeQuizPresence(quizRecoveryOwner(useStore.getState().profile.userId)); }
+  catch { throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz."); }
+  if (presence === "corrupt") throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz.");
+  if (presence === "active") throw new Error("Resume or finish your current quiz in Question Bank before starting another.");
   sessionStorage.setItem(COURSE_QUIZ_LAUNCH_KEY, JSON.stringify(selection));
   const alreadyInQuestionBank = location.hash === "#questions";
   location.hash = "questions";

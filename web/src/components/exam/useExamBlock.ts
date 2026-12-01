@@ -6,7 +6,7 @@
 // renderer over what this returns, so none of them can record an answer, a
 // flag or a second differently from the others.
 // ===========================================================================
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { QuestionRecord } from "../../lib/questions";
 import { questionMappingStatus } from "../../lib/questions";
 import type { QuizAnswer } from "../../lib/quiz";
@@ -18,6 +18,9 @@ import {
 } from "../../lib/exam/engine";
 import { EXAM_PROFILES, matchesAnyChord, type ExamProfile } from "../../lib/exam/profiles";
 import { createTextAnnotationWithIntegrity, removeTextAnnotationById, type QuestionTextAnnotation } from "../../lib/questionAnnotations";
+import { getQuestionAttachmentScope, isQuestionAttachmentScopeCurrent, subscribeQuestionAttachmentScope } from "../../lib/questionAttachmentScope";
+import { getWorkspaceReplacementVersion, subscribeWorkspaceHydrationReceipt } from "../../lib/workspaceHydrationReceipt";
+import { quizRecoveryOwner } from "../../lib/quizRecovery";
 
 /** The key AXOM trusts for scoring: only a question whose answer mapping is confirmed has one. */
 export function trustedKey(question: QuestionRecord | undefined): string | undefined {
@@ -40,6 +43,8 @@ export interface ExamBlockOptions {
   resume?: SuspendedBlock;
   /** A finished block to read through: nothing can change and every result is shown. */
   review?: FinishedBlock;
+  /** Keep the mounted engine for explicit recovery after its owner changes. */
+  recoveryBlocked?: boolean;
   onFinish: (
     answers: QuizAnswer[],
     meta: { startedAt: string; endedAt: string; elapsedSeconds: number },
@@ -53,6 +58,8 @@ export type ExamFinishStatus = "idle" | "saving" | "error" | "complete";
 export type AnnotationTool = "highlight" | "erase" | null;
 
 export interface ExamBlockApi {
+  recoveryBlocked: boolean;
+  retainedRecovery: () => { snapshot: SuspendedBlock; questions: QuestionRecord[] };
   profile: ExamProfile;
   block: ExamBlock;
   pool: QuestionRecord[];
@@ -118,7 +125,23 @@ export interface ExamBlockApi {
   stemRef: RefObject<HTMLDivElement>;
 }
 
-export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume, review, onFinish, onSuspend }: ExamBlockOptions): ExamBlockApi {
+export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume, review, recoveryBlocked = false, onFinish, onSuspend }: ExamBlockOptions): ExamBlockApi {
+  const scope = useSyncExternalStore(subscribeQuestionAttachmentScope, getQuestionAttachmentScope);
+  const replacementVersion = useSyncExternalStore(subscribeWorkspaceHydrationReceipt, getWorkspaceReplacementVersion);
+  const profileUserId = useStore(s => s.profile.userId);
+  const context = useRef({ scope, replacementVersion, profileUserId, owner: quizRecoveryOwner(profileUserId) });
+  const originalPool = useRef(pool);
+  const blockedAt = useRef<number>();
+  if (recoveryBlocked || scope !== context.current.scope || replacementVersion !== context.current.replacementVersion
+    || (context.current.scope.accountId === undefined && profileUserId !== context.current.profileUserId)) {
+    blockedAt.current ??= Date.now();
+  }
+  const blocked = blockedAt.current !== undefined;
+  const ownsWorkspace = useCallback(() => blockedAt.current === undefined && !recoveryBlocked
+    && isQuestionAttachmentScopeCurrent(context.current.scope)
+    && getWorkspaceReplacementVersion() === context.current.replacementVersion
+    && (context.current.scope.accountId !== undefined || useStore.getState().profile.userId === context.current.profileUserId), [recoveryBlocked]);
+  if (blocked) pool = originalPool.current;
   const profile = EXAM_PROFILES[skin];
   const updateQuestion = useStore((s) => s.updateQuestion);
   const ids = useMemo(() => pool.map((question) => question.id), [pool]);
@@ -160,13 +183,14 @@ export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume
   const correctKey = trustedKey(question);
   const result = question ? shownResult(block, question.id, correctKey) : undefined;
   const revealed = result !== undefined;
-  const elapsed = blockElapsedSeconds(block, now);
+  const effectiveNow = blockedAt.current ?? now;
+  const elapsed = blockElapsedSeconds(block, effectiveNow);
   const remaining = timeLimitSeconds !== undefined && !reviewing ? Math.max(0, timeLimitSeconds - elapsed) : undefined;
   const lowTime = remaining !== undefined && remaining <= 300;
-  const finishLocked = !reviewing && (remaining === 0 || finishStatus !== "idle" || finished.current);
+  const finishLocked = blocked || (!reviewing && (remaining === 0 || finishStatus !== "idle" || finished.current));
   const interactionLocked = useCallback(() => (
-    finished.current || finishing.current || finishPayload.current !== undefined || remaining === 0
-  ), [remaining]);
+    !ownsWorkspace() || finished.current || finishing.current || finishPayload.current !== undefined || remaining === 0
+  ), [ownsWorkspace, remaining]);
 
   const setPrefs = useCallback((patch: Partial<ExamSimPrefs>) => setPrefsState((current) => {
     const next = { ...current, ...patch };
@@ -186,10 +210,10 @@ export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume
   }, []);
 
   useEffect(() => {
-    if (reviewing) return;
+    if (reviewing || blocked) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [reviewing]);
+  }, [reviewing, blocked]);
 
   // An item's time only runs while it can be seen (lib/exam/questionTime, rule 4).
   useEffect(() => {
@@ -208,7 +232,7 @@ export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume
   }, [index]);
 
   const finish = useCallback(async () => {
-    if (finished.current || finishing.current || reviewing) return;
+    if (!ownsWorkspace() || finished.current || finishing.current || reviewing) return;
     const at = Date.now();
     const payload = finishPayload.current ?? {
       answers: blockAnswers(block, at, correctKeyFor),
@@ -217,7 +241,7 @@ export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume
         endedAt: new Date(at).toISOString(),
         elapsedSeconds: blockElapsedSeconds(block, at),
       },
-      recovery: suspendBlock(block, at, { skin, timeLimitSeconds, runId }),
+      recovery: { ...suspendBlock(block, at, { skin, timeLimitSeconds, runId }), recoveryOwner: context.current.owner },
     };
     finishPayload.current = payload;
     finishing.current = true;
@@ -226,22 +250,23 @@ export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume
     try {
       const pending = onFinish(payload.answers, payload.meta, payload.recovery);
       if (pending && typeof pending.then === "function") await pending;
+      if (!ownsWorkspace()) return;
       finished.current = true;
       if (mounted.current) setFinishStatus("complete");
     } catch (error) {
-      if (mounted.current) {
+      if (mounted.current && ownsWorkspace()) {
         setFinishError(error instanceof Error ? error.message : "AXOM could not confirm the final save. Keep this window open and retry.");
         setFinishStatus("error");
       }
     } finally {
       finishing.current = false;
     }
-  }, [block, correctKeyFor, onFinish, reviewing, runId, skin, timeLimitSeconds]);
+  }, [block, correctKeyFor, onFinish, ownsWorkspace, reviewing, runId, skin, timeLimitSeconds]);
 
   const suspend = useCallback(() => {
     if (reviewing || interactionLocked()) return;
     try {
-      onSuspend(suspendBlock(block, Date.now(), { skin, timeLimitSeconds, runId }));
+      onSuspend({ ...suspendBlock(block, Date.now(), { skin, timeLimitSeconds, runId }), recoveryOwner: context.current.owner });
       finished.current = true;
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     } catch { /* The parent explains the failed save; the exam remains editable. */ }
@@ -249,12 +274,13 @@ export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume
 
   // Time is up: the block ends, exactly like the real thing.
   useEffect(() => {
+    if (blocked) return;
     if (remaining === 0 && finishStatus === "idle" && finishPayload.current === undefined) void finish();
     if (remaining !== undefined && remaining <= 300 && remaining > 0 && prefs.fiveMinuteAlert && !alerted.current && (timeLimitSeconds ?? 0) > 600) {
       alerted.current = true;
       setAlarm(true);
     }
-  }, [remaining, finish, finishStatus, prefs.fiveMinuteAlert, timeLimitSeconds]);
+  }, [blocked, remaining, finish, finishStatus, prefs.fiveMinuteAlert, timeLimitSeconds]);
 
   const requestEnd = useCallback(() => {
     if (reviewing || interactionLocked()) return;
@@ -377,8 +403,15 @@ export function useExamBlock({ skin, mode, pool, runId, timeLimitSeconds, resume
   }, [interactionLocked, mark, mode, next, pick, previous, profile.keys, question, reveal, revealed, reviewing, strike]);
 
   return {
+    recoveryBlocked: blocked,
+    retainedRecovery: () => ({
+      snapshot: finishPayload.current?.recovery ?? {
+        ...suspendBlock(block, blockedAt.current ?? Date.now(), { skin, timeLimitSeconds, runId }), recoveryOwner: context.current.owner,
+      },
+      questions: originalPool.current.map(question => ({ ...question, annotations: annotationsById[question.id] ?? question.annotations })),
+    }),
     profile, block, pool, reviewing, question, index, item, counts, entries, correctKey, revealed, result,
-    seconds: question ? itemSeconds(block, question.id, now) : 0,
+    seconds: question ? itemSeconds(block, question.id, effectiveNow) : 0,
     elapsedSeconds: elapsed, remaining, lowTime,
     alarm, dismissAlarm: () => setAlarm(false),
     go, next, previous, pick, strike, mark, reveal, setNotes,

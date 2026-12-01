@@ -2494,6 +2494,89 @@ describe("Journal notebook foundation", () => {
     expect(screen.getByText(/Every visible line is included in your page automatically/)).toBeTruthy();
   });
 
+  it("isolates an unsaved draft from same-identity replacement and keeps an explicit downloadable copy", async () => {
+    vi.useFakeTimers();
+    const previousAccount = useAccount.getState();
+    useAccount.setState({ phase: "signed-out", user: null });
+    const flush = vi.spyOn(localVault, "flushLocalVaultWrites").mockResolvedValue(undefined);
+    let exported: Blob | undefined;
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL(blob: Blob) { exported = blob; return "blob:previous-journal-draft"; }
+      static revokeObjectURL() {}
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    try {
+      render(<JournalPage />);
+      openTodayInFullPage();
+      fireEvent.change(screen.getByLabelText("Free writing"), { target: { value: "Keep my pre-restore draft separately." } });
+      const restored = { ...useStore.getState().journal[0], id: "restored-page", date: `${TODAY_KEY}T12:00:00`, today: "", freeWriting: "Restored workspace text." };
+      act(() => { useStore.getState().replaceAll({ ...useStore.getState(), journal: [restored] }); });
+      await act(async () => { vi.advanceTimersByTime(500); await Promise.resolve(); });
+      expect(flush).not.toHaveBeenCalled();
+      expect(useStore.getState().journal).toEqual([restored]);
+      fireEvent.click(screen.getByRole("button", { name: "Write full page" }));
+      expect((screen.getByLabelText("Free writing") as HTMLTextAreaElement).value).toBe(restored.freeWriting);
+      fireEvent.click(screen.getByRole("button", { name: "Download previous Journal draft" }));
+      vi.useRealTimers();
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(exported!);
+      });
+      expect(JSON.parse(text)[0].draft.freeWriting).toBe("Keep my pre-restore draft separately.");
+      expect(useStore.getState().journal).toEqual([restored]);
+    } finally { useAccount.setState(previousAccount); }
+  });
+
+  it.each(["Save", "Done for today", "leave"])("ignores late %s confirmation after same-identity replacement", async action => {
+    const previousAccount = useAccount.getState();
+    useAccount.setState({ phase: "signed-out", user: null });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const flush = vi.spyOn(localVault, "flushLocalVaultWrites").mockReturnValue(pending);
+    vi.spyOn(localVault, "assertVaultWrite").mockImplementation(() => undefined);
+    vi.spyOn(localVault, "assertVaultWritesSince").mockImplementation(() => undefined);
+    let leaveGuard: ((transition: () => void) => Promise<boolean>) | null = null;
+    const leave = vi.fn();
+    let leaving: Promise<boolean> | undefined;
+    try {
+      render(<JournalPage registerAppTransitionGuard={guard => { leaveGuard = guard; return () => {}; }} />);
+      openTodayInFullPage();
+      fireEvent.change(screen.getByLabelText("Free writing"), { target: { value: "Old draft awaiting durability." } });
+      if (action === "leave") act(() => { leaving = leaveGuard!(leave); });
+      else fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${action}$`) }));
+      await waitFor(() => expect(flush).toHaveBeenCalledTimes(1));
+      act(() => { useStore.getState().replaceAll({ ...useStore.getState(), journal: [] }); });
+      await act(async () => { release(); await pending; if (leaving) expect(await leaving).toBe(false); });
+      expect(leave).not.toHaveBeenCalled();
+      expect(useStore.getState().journal).toEqual([]);
+      expect(screen.queryByText("Day kept.")).toBeNull();
+      expect(screen.queryByText("Saved to this workspace")).toBeNull();
+      expect(screen.getByRole("button", { name: "Download previous Journal draft" })).toBeTruthy();
+    } finally { useAccount.setState(previousAccount); }
+  });
+
+  it("does not add an image read begun before same-identity replacement", async () => {
+    const previousAccount = useAccount.getState();
+    useAccount.setState({ phase: "signed-out", user: null });
+    let finishImage!: (image: JournalImageAttachment) => void;
+    const image = new Promise<JournalImageAttachment>(resolve => { finishImage = resolve; });
+    vi.spyOn(journalNotebook, "readJournalImage").mockReturnValue(image);
+    const flush = vi.spyOn(localVault, "flushLocalVaultWrites").mockResolvedValue(undefined);
+    try {
+      render(<JournalPage />);
+      openTodayInFullPage();
+      const input = screen.getByLabelText("Choose a journal image");
+      fireEvent.change(input, { target: { files: [new File(["test"], "test.png", { type: "image/png" })] } });
+      act(() => { useStore.getState().replaceAll({ ...useStore.getState(), journal: [] }); });
+      await act(async () => { finishImage(localImage); await image; });
+      expect(useStore.getState().journal).toEqual([]);
+      expect(flush).not.toHaveBeenCalled();
+      expect(screen.queryByAltText(localImage.name)).toBeNull();
+    } finally { useAccount.setState(previousAccount); }
+  });
+
   it("does not reuse another workspace's open private Journal draft or entry ID after a workspace switch", async () => {
     vi.spyOn(localVault, "flushLocalVaultWrites").mockResolvedValue(undefined);
     vi.spyOn(localVault, "assertVaultWrite").mockImplementation(() => undefined);
@@ -2867,6 +2950,9 @@ describe("Journal notebook foundation", () => {
       ?? within(screen.getByRole("region", { name: "Write at your desk" })).getByRole("textbox")) as HTMLTextAreaElement;
     expect(bEditor.value).toBe("");
     expect(useStore.getState().journal).toEqual([]);
+
+    // B's own replacement must not change the recovery epoch of A's draft.
+    act(() => { useStore.getState().replaceAll({ ...useStore.getState(), journal: bJournal }, "journal-deferred-B-account"); });
 
     act(() => {
       useAccount.setState({

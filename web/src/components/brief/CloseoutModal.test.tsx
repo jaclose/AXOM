@@ -8,11 +8,16 @@ import { useStore } from "../../lib/store";
 import type { JournalEntry } from "../../lib/types";
 import { useUi } from "../../lib/uiStore";
 import * as localVault from "../../lib/localVault";
+import * as presentation from "../../lib/communications/presentation";
+import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
+import { recordWorkspaceHydration, resetWorkspaceHydrationReceiptForTests } from "../../lib/workspaceHydrationReceipt";
 import { CloseoutModal } from "./CloseoutModal";
 
 const DAY = "2035-04-13";
 
 beforeEach(async () => {
+  resetQuestionAttachmentScopeForTests();
+  resetWorkspaceHydrationReceiptForTests();
   localStorage.clear();
   setCloseoutState();
   useUi.setState({ journalDay: null });
@@ -292,6 +297,170 @@ describe("CloseoutModal daily loop", () => {
     expect(screen.queryByText(/This closeout is stored on this device now/)).toBeNull();
     expect(screen.getByText(/Your latest changes are still in this form/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Not saved yet · Retry" })).toBeTruthy();
+  });
+
+  it.each([
+    { transition: "account change", afterCeiling: false, outcome: "resolve" },
+    { transition: "account change", afterCeiling: false, outcome: "reject" },
+    { transition: "account change", afterCeiling: true, outcome: "resolve" },
+    { transition: "account change", afterCeiling: true, outcome: "reject" },
+    { transition: "same-account restore", afterCeiling: false, outcome: "resolve" },
+    { transition: "same-account restore", afterCeiling: false, outcome: "reject" },
+    { transition: "same-account restore", afterCeiling: true, outcome: "resolve" },
+    { transition: "same-account restore", afterCeiling: true, outcome: "reject" },
+  ])("retains a prior draft after $transition ($outcome, after ceiling: $afterCeiling)", async ({ transition, afterCeiling, outcome }) => {
+    setQuestionAttachmentAccount("account-a");
+    let land!: () => void;
+    let fail!: (cause: Error) => void;
+    const flush = vi.spyOn(localVault, "flushLocalVaultWrites")
+      .mockReturnValue(new Promise<void>((resolve, reject) => { land = resolve; fail = reject; }));
+    vi.spyOn(localVault, "assertVaultWrite").mockImplementation(() => undefined);
+    vi.spyOn(localVault, "assertVaultWritesSince").mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const onClose = vi.fn();
+    render(<CloseoutModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "Account A private reflection" } });
+    fireEvent.click(screen.getByRole("button", { name: "Expand into full notebook" }));
+    if (afterCeiling) await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+
+    const next = { ...makeSeed(), activeDayKey: DAY, closeouts: [], journal: [] };
+    act(() => {
+      const nextAccount = transition === "account change" ? "account-b" : "account-a";
+      setQuestionAttachmentAccount(nextAccount);
+      useStore.getState().replaceAll(next, nextAccount);
+    });
+
+    expect(screen.getByRole("alert").textContent).toMatch(/account or workspace changed.*draft stays here to copy/i);
+    expect(screen.getByDisplayValue("Account A private reflection")).toHaveProperty("readOnly", true);
+    expect(screen.queryByRole("button", { name: "Saving…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not saved yet · Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close the day" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Expand into full notebook" })).toBeNull();
+    await act(async () => {
+      if (outcome === "resolve") land();
+      else fail(new Error("Account A late write failure"));
+    });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe("#dashboard");
+    expect(screen.queryByText(/This closeout is stored on this device now/)).toBeNull();
+    expect(screen.queryByText(/Account A late write failure/)).toBeNull();
+    expect(useStore.getState().closeouts).toHaveLength(0);
+    expect(useStore.getState().journal).toHaveLength(0);
+    expect(flush).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Close draft" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it.each(["same-account restore", "account round trip"] as const)("blocks saving the retained form after a %s", async (transition) => {
+    setQuestionAttachmentAccount("account-a");
+    recordWorkspaceHydration("account-a", useStore.getState().journal);
+    const flush = vi.spyOn(localVault, "flushLocalVaultWrites");
+    render(<CloseoutModal onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "Draft from the prior workspace" } });
+    const oldSaveButton = screen.getByRole("button", { name: "Close the day" });
+
+    act(() => {
+      if (transition === "same-account restore") {
+        useStore.getState().replaceAll({ ...makeSeed(), activeDayKey: DAY, closeouts: [], journal: [] }, "account-a");
+      } else {
+        setQuestionAttachmentAccount("account-b");
+        setQuestionAttachmentAccount("account-a");
+      }
+      fireEvent.click(oldSaveButton);
+    });
+
+    expect(screen.getByRole("alert").textContent).toMatch(/account or workspace changed/i);
+    expect(screen.getByDisplayValue("Draft from the prior workspace")).toHaveProperty("readOnly", true);
+    expect(screen.queryByRole("button", { name: "Close the day" })).toBeNull();
+    expect(useStore.getState().closeouts).toHaveLength(0);
+    expect(flush).not.toHaveBeenCalled();
+  });
+
+  it("downloads only the original day and retained inputs after the workspace changes", async () => {
+    const download = vi.spyOn(presentation, "downloadBlob").mockImplementation(() => undefined);
+    const onClose = vi.fn();
+    setQuestionAttachmentAccount("account-a");
+    render(<CloseoutModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText("What went well?"), { target: { value: "  Original draft\nKeep its spacing.  " } });
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "A small win" } });
+    fireEvent.change(screen.getByLabelText("What got in the way?"), { target: { value: "An interruption" } });
+    fireEvent.change(screen.getByLabelText("One unfinished loop"), { target: { value: "Review one chapter" } });
+    fireEvent.change(screen.getByLabelText("What matters tomorrow?"), { target: { value: "Start with the review" } });
+    fireEvent.change(screen.getByLabelText("Energy now (0–100)"), { target: { value: "73" } });
+    fireEvent.click(screen.getByText("Planning details"));
+    fireEvent.click(screen.getByRole("button", { name: "Higher" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    act(() => {
+      setQuestionAttachmentAccount("account-b");
+      const next = makeSeed();
+      useStore.getState().replaceAll({ ...next, activeDayKey: "2035-04-14",
+        profile: { ...next.profile, name: "Account B private profile" },
+        journal: [{ id: "b-journal", date: "2035-04-14T09:00:00", today: "Account B private writing", tomorrow: "", blockers: "", energy: "", rating: "" }],
+      }, "account-b");
+    });
+    const before = useStore.getState();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download draft copy" }));
+
+    expect(download).toHaveBeenCalledOnce();
+    const [blob, filename] = download.mock.calls[0];
+    expect(filename).toBe(`axom-closeout-draft-${DAY}.json`);
+    expect(blob.type).toBe("application/json");
+    const raw = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+    expect(JSON.parse(raw)).toEqual({
+      format: "axom-closeout-draft", version: 1, dayKey: DAY,
+      draft: { completedSummary: "  Original draft\nKeep its spacing.  ", remainingSummary: "Review one chapter",
+        blocker: "An interruption", oneWin: "A small win", energyNow: "73", tomorrowFirstTask: "Start with the review",
+        energyVsMorning: "higher", tomorrowMode: "auto", addToJournal: true },
+    });
+    expect(raw).not.toContain("Account B");
+    expect(useStore.getState()).toBe(before);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toMatch(/only this closeout form, not a complete workspace backup/);
+    expect(screen.getByDisplayValue("A small win")).toHaveProperty("readOnly", true);
+  });
+
+  it("retains the draft and close control when its copy cannot be downloaded", () => {
+    vi.spyOn(presentation, "downloadBlob").mockImplementation(() => { throw new Error("Synthetic download refusal"); });
+    const onClose = vi.fn();
+    render(<CloseoutModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "Keep this draft open" } });
+    act(() => { setQuestionAttachmentAccount("account-b"); });
+
+    fireEvent.click(screen.getByRole("button", { name: "Download draft copy" }));
+
+    expect(screen.getByText(/draft copy could not be downloaded/).getAttribute("role")).toBe("alert");
+    expect(screen.getByDisplayValue("Keep this draft open")).toHaveProperty("readOnly", true);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close draft" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an ordinary journal edit in the same workspace eligible for closeout", async () => {
+    setQuestionAttachmentAccount("account-a");
+    recordWorkspaceHydration("account-a", useStore.getState().journal);
+    const onClose = vi.fn();
+    render(<CloseoutModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText("One win"), { target: { value: "A valid same-workspace draft" } });
+
+    act(() => {
+      useStore.getState().addJournal({
+        date: `${DAY}T09:00:00`, today: "An ordinary journal edit", tomorrow: "", blockers: "", energy: "Medium", rating: "Useful",
+      });
+    });
+    expect(screen.queryByText(/account or workspace changed/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close the day" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(useStore.getState().closeouts[0].oneWin).toBe("A valid same-workspace draft");
+    expect(useStore.getState().journal[0].today).toBe("An ordinary journal edit");
   });
 
   it("keeps an opted-in closeout and journal form open when their atomic snapshot is not durable", async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { quizRecoveryOwner } from "../../lib/quizRecovery";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createHash, webcrypto } from "node:crypto";
@@ -17,7 +18,7 @@ const mocked = vi.hoisted(() => ({
   saveQuizBlock: vi.fn(),
   media: new Map<string, unknown>(),
 }));
-vi.mock("../../lib/store", () => ({ useStore: (selector?: (state: typeof mocked.store) => unknown) => selector ? selector(mocked.store) : mocked.store }));
+vi.mock("../../lib/store", () => ({ useStore: Object.assign((selector?: (state: typeof mocked.store) => unknown) => selector ? selector(mocked.store) : mocked.store, { getState: () => mocked.store }) }));
 vi.mock("../../lib/questionAttachments", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/questionAttachments")>()),
   getQuestionAttachmentBlob: vi.fn(async (key: string) => mocked.media.get(key)),
@@ -104,7 +105,7 @@ beforeEach(() => {
   mocked.media.clear();
   mocked.store = {
     questions: [source], questionSets: [], documents: [], quizSessions: [], quizBlocks: [], tracker: [],
-    profile: { name: "Synthetic exam taker" },
+    profile: { name: "Synthetic exam taker", userId: "media-profile" },
     recordQuestionAttempt: mocked.recordQuestionAttempt, commitQuizRun: mocked.commitQuizRun,
     saveQuizSession: mocked.saveQuizSession, saveQuizBlock: mocked.saveQuizBlock,
     updateQuestion: vi.fn(), addQuestionSet: vi.fn(), bulkAddTrackerItems: vi.fn(),
@@ -144,27 +145,29 @@ describe("ExamRunner clinical media integrity at session entry", () => {
   it("does not discard suspended ExamSoft answers because their required figure is missing", async () => {
     const { writeSuspendedBlock, readSuspendedBlock } = await import("../../lib/examSim");
     const now = new Date().toISOString();
+    const recoveryOwner = quizRecoveryOwner("media-profile");
     writeSuspendedBlock({
       version: 1, skin: "examsoft", mode: "exam", poolIds: [source.id], index: 0,
       items: { [source.id]: { answerKey: "B", marked: true, struck: [], seconds: 3, visited: true } },
       elapsedMs: 3_000, timeLimitSeconds: 120, notes: "Preserve me",
       startedAt: now, suspendedAt: now,
-    });
+    }, recoveryOwner);
     const user = userEvent.setup();
     render(<ExamRunner mode="exam" onClose={vi.fn()} />);
     await user.click(screen.getByRole("button", { name: "Resume" }));
     expect(await screen.findByText("Essential clinical figures are not ready")).toBeTruthy();
-    expect(readSuspendedBlock()?.items[source.id]).toMatchObject({ answerKey: "B", marked: true });
+    expect(readSuspendedBlock(recoveryOwner)?.items[source.id]).toMatchObject({ answerKey: "B", marked: true });
     expect(screen.queryByRole("dialog", { name: /ExamSoft.*simulation/ })).toBeNull();
 
     await installFigure();
     await user.click(screen.getByRole("button", { name: "Retry required figures" }));
     expect(await screen.findByRole("dialog", { name: /ExamSoft.*simulation/ })).toBeTruthy();
-    expect(readSuspendedBlock()?.items[source.id]).toMatchObject({ answerKey: "B", marked: true });
+    expect(readSuspendedBlock(recoveryOwner)?.items[source.id]).toMatchObject({ answerKey: "B", marked: true });
   });
 
   it("withholds a restored native session while its source figure is absent, without rewriting the saved answers", async () => {
     const snapshot = {
+      recoveryOwner: quizRecoveryOwner("media-profile"),
       mode: "exam", runId: "clinical-figure-recovery", poolIds: [source.id], index: 0,
       answers: [], picked: "B", revealed: false, startedAt: new Date().toISOString(),
       timed: false, filters: { count: 1, status: "all", ordered: true },
@@ -214,6 +217,7 @@ describe("Round 4 recovery causes and hydrated React media dependencies", () => 
 
   it("uses the newly hydrated original question pool for validation, then resumes identical selected answers exactly once", async () => {
     const snapshot = {
+      recoveryOwner: quizRecoveryOwner("media-profile"),
       mode: "exam", runId: "late-hydrated-clinical-figure", poolIds: [source.id], index: 0,
       answers: [], picked: "B", revealed: false, startedAt: new Date().toISOString(),
       timed: false, filters: { count: 1, status: "all", ordered: true },

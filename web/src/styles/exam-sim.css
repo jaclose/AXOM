@@ -48,6 +48,11 @@ body.exam-sim-active .rest-overlay { display: none !important; }
 .exam-sim button { font: inherit; color: inherit; }
 .exam-sim .sim-flag { color: var(--sim-flag); }
 
+.sim-recovery { width: 100%; max-width: 680px; margin: auto; padding: 24px; overflow-y: auto; }
+.sim-recovery-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.exam-sim .sim-recovery-actions .sim-bottom-btn { min-height: 44px; border-color: var(--sim-accent); background: var(--sim-bg); color: var(--sim-text); }
+.exam-sim .sim-recovery-actions .sim-bottom-btn:first-child { background: var(--sim-text); color: var(--sim-bg); border-color: var(--sim-text); }
+
 /* --- top bar --------------------------------------------------------------- */
 .exam-sim-top {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px;

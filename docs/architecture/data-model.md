@@ -99,6 +99,27 @@ confirmation belongs to the exact submitted answer/draft revision: an older
 completion cannot mark newer edits saved. Quick closeout stays mounted when its
 optimistic record removes the reminder card.
 
+`workspaceHydrationReceipt.ts` maintains a separate in-memory replacement generation.
+Replacing a workspace or explicitly selecting ownership advances it; ordinary Journal
+edits carry the hydration receipt without changing workspace identity. Closeout,
+Journal and exam callbacks capture this generation and the account scope, then check
+both again at mutation and completion. Replaced Closeout and exam views retain their
+original inputs for explicit download. Journal preserves superseded drafts in a
+private per-account, per-replacement in-tab cache, never automatically applying them
+to the replacement notebook. These retained text copies exclude binary attachments
+and do not establish a complete workspace backup.
+
+`quizRecovery.ts` and `examSim.ts` bind active and suspended recovery records to the
+authenticated account owner, or to the local profile for an unlinked device. A
+signed-in profile rename keeps the same owner. Additive owner/run keys preserve
+existing Noctyrium identifiers and legacy bytes. Write success requires the normal
+reader to select the exact new snapshot, even when one browser storage tier fails.
+Foreign, corrupt and unassigned records are never overwritten to claim success.
+Legacy records without verified ownership, and earlier local-profile copies, have
+an explicit raw download path; this release does not automatically adopt or import
+them. A mounted simulator also guards its direct flag, note and annotation writes,
+pauses timing after replacement, and keeps the original question text for recovery.
+
 Portable recovery verifies the raw workspace with the restore reader and checks
 image declarations against exact binary size, MIME and identity. ZIP originals
 retain their checksum verification. Incomplete and incompatible copies remain

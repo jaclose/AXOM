@@ -1,3 +1,4 @@
+import { quizRecoveryOwner, sameQuizRecoveryOwner, readUnownedQuizRecovery, readActiveQuiz } from "../lib/quizRecovery";
 import { clearCourseQuizLaunch, COURSE_QUIZ_LAUNCH_EVENT } from "../lib/course-engine/quizLaunch";
 import { inspectCourseLaunch } from "../lib/exam/courseLaunchGuard";
 // ===========================================================================
@@ -23,11 +24,11 @@ import { questionPracticeReadiness } from "../lib/questionFilters";
 import { hasMainExplanation } from "../lib/questionExplanationCoverage";
 import { inspectMissingQuestionRecovery, type MissingQuestionRecovery } from "../lib/questionRecovery";
 import type { QuestionSet, SourceDocument } from "../lib/library";
-import { GlassCard, PanelHeader, EmptyState, GButton } from "../components/ui/primitives";
+import { GlassCard, PanelHeader, EmptyState, GButton, GhostButton } from "../components/ui/primitives";
 import { ImportPanel, parseStoredDocument, type ImportSeed } from "../components/questions/ImportPanel";
 import { ExamRunner } from "../components/questions/ExamRunner";
 import { ExamRunnerMediaNotice } from "../components/questions/ExamRunnerMediaNotice";
-import { EXAM_SKINS, blockCounts, readSuspendedBlock } from "../lib/examSim";
+import { EXAM_SKINS, blockCounts, readSuspendedBlock, readUnownedSuspendedRecovery } from "../lib/examSim";
 import { PerformancePanel } from "../components/questions/PerformancePanel";
 import { AnalysisPanel } from "../components/questions/AnalysisPanel";
 import { QuestionDetailModal } from "../components/questions/QuestionDetailModal";
@@ -48,7 +49,6 @@ import { pushToast } from "../lib/toast";
 import { ModuleTour, type ModuleTourStep } from "../components/shell/ModuleTour";
 import { TechnicalDetails } from "../components/shell/TechnicalDetails";
 import { ICON_SIZE } from "../lib/iconSize";
-import { STORAGE_KEYS } from "../lib/brand";
 import { TeachingCoveragePanel } from "../components/questions/TeachingCoveragePanel";
 import { summarizePrivateReviewBacklog } from "../lib/privateLibrary/reviewBacklog";
 
@@ -150,6 +150,8 @@ export function QuestionWorkspacePage() {
     clearCourseQuizLaunch();
     setHandoffVersion((version) => version + 1);
   }, [courseLaunch]);
+  const unownedRecovery = readUnownedQuizRecovery(quizRecoveryOwner(s.profile?.userId));
+  const unownedSimulation = readUnownedSuspendedRecovery(quizRecoveryOwner(s.profile?.userId));
   const questionSets = s.questionSets ?? NO_SETS;
   const allDocuments = s.documents ?? NO_DOCUMENTS;
   const documents = useMemo(() => allDocuments.filter(doc => !["axom-private-library-catalog", "axom-private-bank-review", COMMUNITY_REFERENCE_TYPE].includes(doc.fileType)), [allDocuments]);
@@ -164,7 +166,7 @@ export function QuestionWorkspacePage() {
   const [runner, setRunner] = useState<RunnerLaunch | null>(() => {
     if (courseLaunch) return { mode: "tutor", retakeIds: courseLaunch.questionIds, presetFilters: { setIds: courseLaunch.setIds }, fromCourse: true };
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.quizActiveSession) ?? "null") as { mode?: QuizMode; poolIds?: string[] } | null;
+      const saved = readActiveQuiz(quizRecoveryOwner(s.profile?.userId));
       return saved?.mode && saved.poolIds?.length ? { mode: saved.mode } : null;
     } catch { return null; }
   });
@@ -178,7 +180,10 @@ export function QuestionWorkspacePage() {
   const [coach, setCoach] = useState<{ diagnosis: string; suggestedBlock: string } | null>(null);
   const [coachBusy, setCoachBusy] = useState(false);
   const [moduleTourOpen, setModuleTourOpen] = useState(false);
-  const [suspendedSim, setSuspendedSim] = useState(() => readSuspendedBlock());
+  const [suspendedSimRecord, setSuspendedSim] = useState(() => readSuspendedBlock(quizRecoveryOwner(s.profile?.userId)));
+  const suspendedSim = sameQuizRecoveryOwner(suspendedSimRecord?.recoveryOwner, quizRecoveryOwner(s.profile?.userId))
+    ? suspendedSimRecord : undefined;
+  useEffect(() => { setSuspendedSim(readSuspendedBlock(quizRecoveryOwner(s.profile?.userId))); }, [accountId, s.profile?.userId]);
   const entryRef = useRef<HTMLDivElement>(null);
   const provider = useMemo(() => resolveActiveProvider(), []);
 
@@ -197,7 +202,7 @@ export function QuestionWorkspacePage() {
   function returnToCourseTracker() {
     setRunner(null);
     setCourseLaunch(null);
-    setSuspendedSim(readSuspendedBlock());
+    setSuspendedSim(readSuspendedBlock(quizRecoveryOwner(s.profile?.userId)));
     location.hash = "tracker";
   }
 
@@ -485,6 +490,14 @@ export function QuestionWorkspacePage() {
         </section>
       )}
 
+      {unownedRecovery && <div className="sub" role="status">
+        An earlier block could not be assigned to this workspace. Its answers are kept for recovery.
+        <GhostButton onClick={() => setRunner({ mode: unownedRecovery.snapshot.mode })}>Review earlier block recovery</GhostButton>
+      </div>}
+      {unownedSimulation && <div className="sub" role="status">
+        An earlier simulation could not be assigned to this workspace. Its answers are kept for recovery.
+        <GhostButton onClick={() => setRunner({ mode: unownedSimulation.snapshot.mode, simulate: true })}>Review earlier simulation recovery</GhostButton>
+      </div>}
       <div className="qb-segment" role="tablist" aria-label="Question Bank sections">
         {visibleTabs.map(([id, label], index) => (
           <button
@@ -780,7 +793,7 @@ export function QuestionWorkspacePage() {
           blockId={runner.blockId}
           simulate={runner.simulate}
           onReturnToCourse={runner.fromCourse ? returnToCourseTracker : undefined}
-          onClose={() => { setRunner(null); setCourseLaunch(null); setSuspendedSim(readSuspendedBlock()); }}
+          onClose={() => { setRunner(null); setCourseLaunch(null); setSuspendedSim(readSuspendedBlock(quizRecoveryOwner(s.profile?.userId))); }}
         />
       )}
       {moduleTourOpen && (

@@ -7,10 +7,13 @@ import { QuestionViewControls, QuestionViewFrame, useQuestionView } from "./Ques
 // flagging, end-of-block review). Results persist as QuizSession records and
 // every answer is recorded on the question for spaced retry.
 // ===========================================================================
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { BookOpenCheck, Check, ChevronLeft, Download, Flag, ListPlus, Play, WandSparkles, Sparkles, Minus, RotateCcw, Timer, X } from "lucide-react";
 import { useStore } from "../../lib/store";
 import { STORAGE_KEYS } from "../../lib/brand";
+import { quizRecoveryOwner, readUnownedQuizRecovery, readActiveQuiz, writeActiveQuiz, readActiveQuizRun, clearActiveQuiz, clearActiveQuizIfUnchanged, type ActiveQuizSnapshot } from "../../lib/quizRecovery";
+import { getQuestionAttachmentScope, isQuestionAttachmentScopeCurrent, subscribeQuestionAttachmentScope } from "../../lib/questionAttachmentScope";
+import { getWorkspaceReplacementVersion, subscribeWorkspaceHydrationReceipt } from "../../lib/workspaceHydrationReceipt";
 import {
   buildQuizPool, missedQuestionIds, quizPoolCounts, quizSubjectCounts, scoreSession,
   type QuizAnswer, type QuizFilters, type QuizMode, type QuizPoolStatus, type QuizSession,
@@ -57,7 +60,7 @@ import {
 import { isVaultWriteTimeout, withSaveCeiling } from "../../lib/saveCeiling";
 import { exportSavedWorkCopy } from "../../lib/backup";
 import {
-  BLOCK_PRESETS, EXAM_SKINS, blockCounts, clearSuspendedBlock, formatClock, readSuspendedBlock, writeSuspendedBlock,
+  BLOCK_PRESETS, EXAM_SKINS, blockCounts, clearSuspendedBlock, formatClock, readSuspendedBlock, readUnownedSuspendedRecovery, writeSuspendedBlock,
   type BlockPreset, type ExamSkin, type SuspendedBlock,
 } from "../../lib/examSim";
 import { examReducer, itemState, startBlock, type ExamAction, type ExamBlock } from "../../lib/exam/engine";
@@ -83,95 +86,6 @@ function readInterface(): ExamInterface {
 }
 /** Every preset runs at the USMLE pace of 90 seconds per item. */
 const SECONDS_PER_ITEM = 90;
-interface ActiveQuizSnapshot {
-  mode: QuizMode; poolIds: string[]; index: number; answers: QuizAnswer[];
-  picked?: string; revealed: boolean; startedAt: string; timed: boolean; filters: QuizFilters;
-  /** Absent on a snapshot written before runs carried an id. */
-  runId?: string;
-  certainty?: AnswerCertainty;
-}
-
-const ACTIVE_QUIZ_RUN_ID_KEY = `${STORAGE_KEYS.quizActiveSession}:run-id`;
-const ACTIVE_QUIZ_RUN_PREFIX = `${STORAGE_KEYS.quizActiveSession}:run:`;
-
-function parseActiveQuiz(raw: string | null): ActiveQuizSnapshot | undefined {
-  try {
-    const value = JSON.parse(raw ?? "null") as ActiveQuizSnapshot | null;
-    if (!value || (value.mode !== "tutor" && value.mode !== "exam")
-      || !Array.isArray(value.poolIds) || !value.poolIds.length
-      || value.poolIds.some((id) => typeof id !== "string" || !id)
-      || new Set(value.poolIds).size !== value.poolIds.length
-      || !Array.isArray(value.answers) || !value.filters || typeof value.filters !== "object"
-      || (value.runId !== undefined && (typeof value.runId !== "string" || !value.runId))
-      || typeof value.startedAt !== "string" || !Number.isFinite(Date.parse(value.startedAt))) return undefined;
-    return value;
-  } catch { return undefined; }
-}
-
-function activeQuizRunKey(runId: string): string {
-  return `${ACTIVE_QUIZ_RUN_PREFIX}${runId}`;
-}
-
-function rememberedQuizRunId(): string | undefined {
-  try {
-    const value = sessionStorage.getItem(ACTIVE_QUIZ_RUN_ID_KEY);
-    return value || undefined;
-  } catch { return undefined; }
-}
-
-function rememberQuizRun(runId: string): boolean {
-  try {
-    sessionStorage.setItem(ACTIVE_QUIZ_RUN_ID_KEY, runId);
-    return sessionStorage.getItem(ACTIVE_QUIZ_RUN_ID_KEY) === runId;
-  } catch { return false; }
-}
-
-/** Prefer this tab's run mirror, then accept the original single-key snapshot
- * written by older AXOM builds. New writes retain both forms. */
-function readActiveQuiz(): ActiveQuizSnapshot | undefined {
-  try {
-    const remembered = rememberedQuizRunId();
-    const scoped = remembered ? parseActiveQuiz(localStorage.getItem(activeQuizRunKey(remembered))) : undefined;
-    if (scoped) return scoped;
-    const legacy = parseActiveQuiz(localStorage.getItem(STORAGE_KEYS.quizActiveSession));
-    if (legacy?.runId) rememberQuizRun(legacy.runId);
-    return legacy;
-  } catch { return undefined; }
-}
-
-function sameLegacyQuizRun(left: ActiveQuizSnapshot, right: ActiveQuizSnapshot): boolean {
-  return left.mode === right.mode && left.startedAt === right.startedAt
-    && left.poolIds.length === right.poolIds.length
-    && left.poolIds.every((id, index) => id === right.poolIds[index]);
-}
-
-function writeActiveQuiz(snapshot: ActiveQuizSnapshot): boolean {
-  const serialized = JSON.stringify(snapshot);
-  let scopedSaved = false;
-  let pointerSaved = false;
-  if (snapshot.runId) {
-    pointerSaved = rememberQuizRun(snapshot.runId);
-    try {
-      const runKey = activeQuizRunKey(snapshot.runId);
-      localStorage.setItem(runKey, serialized);
-      scopedSaved = localStorage.getItem(runKey) === serialized;
-    } catch { /* retain the legacy path below */ }
-  }
-  let legacySaved = false;
-  try {
-    const legacyRaw = localStorage.getItem(STORAGE_KEYS.quizActiveSession);
-    const legacy = parseActiveQuiz(legacyRaw);
-    const mayOwnLegacy = legacyRaw === null || legacy?.runId === snapshot.runId
-      || Boolean(legacy && !legacy.runId && sameLegacyQuizRun(legacy, snapshot));
-    if (mayOwnLegacy) {
-      localStorage.setItem(STORAGE_KEYS.quizActiveSession, serialized);
-      legacySaved = localStorage.getItem(STORAGE_KEYS.quizActiveSession) === serialized;
-    }
-  } catch { /* the run mirror may still be recoverable */ }
-  if (!snapshot.runId) return legacySaved;
-  return legacySaved || (scopedSaved && pointerSaved);
-}
-
 function questionClaims(questions: readonly QuestionRecord[]): Map<string, QuestionRecord[]> {
   const claims = new Map<string, QuestionRecord[]>();
   for (const question of questions) {
@@ -180,49 +94,6 @@ function questionClaims(questions: readonly QuestionRecord[]): Map<string, Quest
     else claims.set(question.id, [question]);
   }
   return claims;
-}
-
-function anotherActiveQuiz(excludingKey: string): ActiveQuizSnapshot | undefined {
-  try {
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
-      if (!key || key === excludingKey || !key.startsWith(ACTIVE_QUIZ_RUN_PREFIX)) continue;
-      const candidate = parseActiveQuiz(localStorage.getItem(key));
-      if (candidate) return candidate;
-    }
-  } catch { /* no replacement is available */ }
-  return undefined;
-}
-
-function readActiveQuizRun(runId: string): string | null {
-  try { return localStorage.getItem(activeQuizRunKey(runId)); } catch { return null; }
-}
-
-/** After an unconfirmed exit, remove the recovery copy only once the save has
- * landed, and only if nothing (such as a resumed run) has rewritten it since. */
-function clearActiveQuizIfUnchanged(runId: string, expected: string | null): void {
-  if (readActiveQuizRun(runId) === expected) clearActiveQuiz(runId);
-}
-
-/** Remove only this run. If another tab has a different run, keep its legacy
- * mirror discoverable for older routes and older AXOM builds. */
-function clearActiveQuiz(runId: string): void {
-  const runKey = activeQuizRunKey(runId);
-  try { localStorage.removeItem(runKey); } catch { /* best effort after the durable workspace save */ }
-  try {
-    if (sessionStorage.getItem(ACTIVE_QUIZ_RUN_ID_KEY) === runId) sessionStorage.removeItem(ACTIVE_QUIZ_RUN_ID_KEY);
-  } catch { /* optional per-tab pointer */ }
-  try {
-    const legacyRaw = localStorage.getItem(STORAGE_KEYS.quizActiveSession);
-    const legacy = parseActiveQuiz(legacyRaw);
-    // A pre-run-id snapshot may belong to an older tab. Without an exact
-    // identity match, deleting it would trade one successful save for another
-    // learner's unrecoverable work.
-    if (legacyRaw !== null && legacy?.runId !== runId) return;
-    const replacement = anotherActiveQuiz(runKey);
-    if (replacement) localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify(replacement));
-    else localStorage.removeItem(STORAGE_KEYS.quizActiveSession);
-  } catch { /* best effort after the durable workspace save */ }
 }
 
 /** Keep an explicit study request intact: a partially downloaded set must
@@ -321,11 +192,24 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   onReturnToCourse?: () => void;
 }) {
   const s = useStore();
+  const attachmentScope = useSyncExternalStore(subscribeQuestionAttachmentScope, getQuestionAttachmentScope);
+  const replacementVersion = useSyncExternalStore(subscribeWorkspaceHydrationReceipt, getWorkspaceReplacementVersion);
+  const workspaceContext = useRef({ scope: attachmentScope, replacementVersion, profileUserId: s.profile?.userId });
+  const workspaceIsCurrent = useCallback(() => isQuestionAttachmentScopeCurrent(workspaceContext.current.scope)
+    && getWorkspaceReplacementVersion() === workspaceContext.current.replacementVersion
+    && (workspaceContext.current.scope.accountId !== undefined
+      || useStore.getState().profile?.userId === workspaceContext.current.profileUserId), []);
+  const workspaceChanged = attachmentScope !== workspaceContext.current.scope
+    || replacementVersion !== workspaceContext.current.replacementVersion
+    || (workspaceContext.current.scope.accountId === undefined && s.profile?.userId !== workspaceContext.current.profileUserId);
+  const [recoveryCopyNote, setRecoveryCopyNote] = useState<string>();
   const questions = s.questions ?? EMPTY_QUESTIONS;
   const community = useMemo(() => communityReviewStatus(s.documents ?? [], accountId), [s.documents, accountId]);
   const questionsById = useMemo(() => new Map(questions.map((question) => [question.id, question])), [questions]);
   const questionSets = s.questionSets ?? [];
-  const restored = useMemo(() => readActiveQuiz(), []);
+  const recoveryOwner = useRef(quizRecoveryOwner(s.profile?.userId));
+  const restored = useMemo(() => readActiveQuiz(recoveryOwner.current), []);
+  const [unownedRecovery] = useState(() => readUnownedQuizRecovery(recoveryOwner.current));
   const requestedRetakeIds = useMemo(() => [...new Set((retakeIds ?? []).filter((id) => typeof id === "string" && id))], [retakeIds]);
   // A resumed block keeps the mode it was started in, whichever button reopened it.
   const [mode, setMode] = useState<QuizMode>(restored?.mode ?? initialMode);
@@ -357,7 +241,8 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     return simulate && stored === "axom" ? "nbme" : stored;
   });
   const [presetId, setPresetId] = useState<BlockPreset["id"]>("usmle-2026");
-  const [suspended, setSuspended] = useState<SuspendedBlock | undefined>(() => readSuspendedBlock());
+  const [suspended, setSuspended] = useState<SuspendedBlock | undefined>(() => readSuspendedBlock(recoveryOwner.current));
+  const [unownedSimulation] = useState(() => readUnownedSuspendedRecovery(recoveryOwner.current));
   const [simRun, setSimRun] = useState<{ runId: string; skin: ExamSkin; pool: QuestionRecord[]; timeLimitSeconds?: number; resume?: SuspendedBlock } | null>(null);
 
   // --- run state
@@ -489,7 +374,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   /** Answer changes invalidate a receipt immediately, before an older save can
    * settle. Navigation and display preferences do not change saved answers. */
   const act = useCallback((action: ExamAction): ExamBlock => {
-    if (finalizingRef.current) return blockRef.current;
+    if (!workspaceIsCurrent() || finalizingRef.current) return blockRef.current;
     const next = examReducer(blockRef.current, action);
     if (next !== blockRef.current) {
       if (action.type === "pick" || action.type === "mark" || action.type === "reveal") invalidateFinalSave();
@@ -497,7 +382,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       setBlock(next);
     }
     return next;
-  }, [invalidateFinalSave]);
+  }, [invalidateFinalSave, workspaceIsCurrent]);
 
   // --- Q2a player toolkit: reading scale (persisted device pref), calculator,
   // and scroll-to-top on advance. Strike-outs live in the block, per question.
@@ -573,7 +458,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   // loaded every saved question. Reconstruct the original block atomically;
   // never truncate it to the IDs that happened to arrive first.
   useEffect(() => {
-    if (!restored || !restorePending) return;
+    if (!workspaceIsCurrent() || !restored || !restorePending) return;
     const recovered = completeRestoredPool(restored, questions);
     if (!recovered) return;
     const ids = recovered.map((item) => item.id);
@@ -593,12 +478,12 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     setStartedAt(restored.startedAt);
     setNowTick(Date.now());
     setRestorePending(false);
-  }, [restored, restorePending, questions, runId]);
+  }, [restored, restorePending, questions, runId, workspaceIsCurrent]);
 
   // An explicit retake is a fixed list too. Wait for all of its questions
   // rather than starting a shortened review because the vault hydrated late.
   useEffect(() => {
-    if (restored || !retakePending) return;
+    if (!workspaceIsCurrent() || restored || !retakePending) return;
     const ready = completeRequestedPool(requestedRetakeIds, questions);
     if (!ready) return;
     const now = Date.now();
@@ -613,10 +498,10 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     setLocalAnnotations(annotations);
     localAnnotationsRef.current = annotations;
     setRetakePending(false);
-  }, [initialMode, questions, requestedRetakeIds, restored, retakePending]);
+  }, [initialMode, questions, requestedRetakeIds, restored, retakePending, workspaceIsCurrent]);
 
   useEffect(() => {
-    if (stage !== "running" || pool.length === 0 || restorePending || retakePending || !mediaReady) return;
+    if (!workspaceIsCurrent() || stage !== "running" || pool.length === 0 || restorePending || retakePending || !mediaReady) return;
     const filters: QuizFilters = { count, status, categories: categories.length ? categories : undefined, examTypes: examType ? [examType] : undefined, setIds: setIds.length ? setIds : undefined, questionIds, ordered: ordered || undefined };
     // The snapshot keeps the shape it had before the engine: answered or flagged questions, and the pick on screen.
     const at = Date.now();
@@ -629,7 +514,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       return saved.answerKey || saved.flagged ? [saved] : [];
     });
     const snapshot: ActiveQuizSnapshot = { mode, poolIds: pool.map((item) => item.id), index, answers, picked, revealed, startedAt, timed, filters, runId, certainty };
-    recoveryAvailableRef.current = writeActiveQuiz(snapshot);
+    recoveryAvailableRef.current = writeActiveQuiz(snapshot, recoveryOwner.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block, categories, certainties, checked, count, examType, mode, ordered, pool, restorePending, retakePending, mediaReady, runId, setIds, questionIds, stage, startedAt, status, timed]);
 
@@ -638,7 +523,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   // answer the workspace never received. Write only what is missing, so a
   // classification saved for an earlier question is never replaced.
   useEffect(() => {
-    if (!restored?.runId || restored.mode !== "tutor" || restorePending || !mediaReady || restoredTutorReplayRef.current) return;
+    if (!workspaceIsCurrent() || !restored?.runId || restored.mode !== "tutor" || restorePending || !mediaReady || restoredTutorReplayRef.current) return;
     restoredTutorReplayRef.current = true;
     const missing = restored.answers.filter((answer) => (
       answer.answerKey && !savedRunAttempt(questions, answer.questionId, restored.runId!)
@@ -774,6 +659,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function saveAsBlock() {
+    if (!workspaceIsCurrent()) return;
     const title = prompt("Name this block (it appears in Block Builder):", "");
     if (!title?.trim()) return;
     const id = crypto.randomUUID();
@@ -804,6 +690,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function begin() {
+    if (!workspaceIsCurrent()) return;
     const filters = currentFilters();
     const built = buildQuizPool(questions, filters, questionSets);
     if (built.length === 0) {
@@ -820,12 +707,13 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function startBuiltBlock(built: QuestionRecord[]) {
+    if (!workspaceIsCurrent()) return;
     if (examInterface !== "axom") {
       if (suspended && !confirm("Starting a new block discards your suspended block. Continue?")) return;
-      if (suspended?.runId) clearSuspendedBlock(suspended.runId);
-      else writeSuspendedBlock(null);
+      if (suspended?.runId) clearSuspendedBlock(suspended.runId, recoveryOwner.current);
+      else writeSuspendedBlock(null, recoveryOwner.current);
       setSuspended(undefined);
-      clearActiveQuiz(runId);
+      clearActiveQuiz(runId, recoveryOwner.current);
       setSimRun({ runId, skin: examInterface, pool: built, timeLimitSeconds: timed ? built.length * SECONDS_PER_ITEM : undefined });
       if (runBlockId) {
         const savedBlock = (s.quizBlocks ?? []).find((block) => block.id === runBlockId);
@@ -876,6 +764,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function submitTutor() {
+    if (!workspaceIsCurrent()) return;
     if (finalizingRef.current || !picked || !question || revealed) return;
     // Checking the answer seals the question: reading the explanation is not time spent answering.
     const record = answerIn(act({ type: "reveal", now: Date.now() }), question.id, Date.now());
@@ -887,6 +776,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
 
   /** The reason for a miss and the confidence afterwards are saved as they are chosen. */
   function classifyTutorAttempt(patch: { errorType?: QuestionErrorType | ""; confidence?: 1 | 2 | 3 | 4 | 5 }) {
+    if (!workspaceIsCurrent()) return;
     if (finalizingRef.current) return;
     const review = {
       errorType: patch.errorType !== undefined ? patch.errorType : errorType,
@@ -947,6 +837,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
    * copy, and a save that lands later turns the label into "Saved".
    */
   async function confirmFinalWorkspaceWrite(write: () => void, onDurable: () => void, action: "finish" | "exit"): Promise<void> {
+    if (!workspaceIsCurrent()) return;
     if (finalizingRef.current) return;
     finalizingRef.current = true;
     setFinalizing(true);
@@ -958,7 +849,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     finalAttemptRunRef.current = runId;
     const generation = ++finalGenerationRef.current;
     const answerRevision = answerRevisionRef.current;
-    const current = () => mountedRef.current && currentRunRef.current === runId
+    const current = () => workspaceIsCurrent() && mountedRef.current && currentRunRef.current === runId
       && finalGenerationRef.current === generation && answerRevisionRef.current === answerRevision;
     const checkpoint = getVaultWriteCheckpoint();
     let durable: Promise<void> | undefined;
@@ -968,6 +859,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       // started, then reject any failed write coalesced after the checkpoint.
       write();
       durable = flushLocalVaultWrites().then(() => {
+        if (!workspaceIsCurrent()) throw new Error("The workspace changed before this save was confirmed.");
         assertVaultWrite(checkpoint + 1);
         assertVaultWritesSince(checkpoint);
       });
@@ -1018,6 +910,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
 
   /** Retry the finish or exit whose save is not confirmed. */
   function retryFinalSave() {
+    if (!workspaceIsCurrent()) return;
     if (lastFinalActionRef.current === "exit") void leaveBlock();
     else void finishBlock();
   }
@@ -1028,6 +921,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
 
   /** A copy from memory: it does not depend on the storage that did not confirm. */
   function downloadWorkCopy() {
+    if (!workspaceIsCurrent()) return;
     try {
       exportSavedWorkCopy(s);
       setLeavePrompt((current) => current && { ...current, copyNote: "A copy of your work was downloaded. Images and source files are not included. Keep this window open until saving succeeds; this copy may need recovery help." });
@@ -1039,15 +933,17 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   /** Leave without a confirmed save. The recovery copy stays so the block can
    * be resumed after a reload; it is removed only if the save lands later. */
   function exitAnyway() {
+    if (!workspaceIsCurrent()) return;
     const durable = leavePrompt?.durable;
     const id = runId;
-    const recovery = readActiveQuizRun(id);
+    const recovery = readActiveQuizRun(id, recoveryOwner.current);
     setLeavePrompt(null);
-    void durable?.then(() => clearActiveQuizIfUnchanged(id, recovery), () => { /* keep the recovery copy */ });
+    void durable?.then(() => { if (workspaceIsCurrent()) clearActiveQuizIfUnchanged(id, recovery, recoveryOwner.current); }, () => { /* keep the recovery copy */ });
     onClose();
   }
 
   async function finishBlock() {
+    if (!workspaceIsCurrent()) return;
     if (finalizingRef.current) return;
     const result = runSession(blockRef.current);
     // Exam mode records attempts at the END so nothing leaks mid-block. They go
@@ -1065,7 +961,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
         s.saveQuizSession(result);
       }
     }, () => {
-      clearActiveQuiz(runId);
+      clearActiveQuiz(runId, recoveryOwner.current);
       setSession(result);
       setStage("results");
     }, "finish");
@@ -1095,6 +991,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
    * unanswered questions are discarded; an exam block used to discard the lot.
    */
   async function leaveBlock() {
+    if (!workspaceIsCurrent()) return;
     if (finalizingRef.current) return;
     if (!confirm("Leave this block? Answered questions are saved. Unanswered ones are not scored.")) return;
     const left = runSession(blockRef.current, true);
@@ -1108,16 +1005,17 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
           session: left,
         });
       }, () => {
-        clearActiveQuiz(runId);
+        clearActiveQuiz(runId, recoveryOwner.current);
         onClose();
       }, "exit");
       return;
     }
-    clearActiveQuiz(runId);
+    clearActiveQuiz(runId, recoveryOwner.current);
     onClose();
   }
 
   function resumeSuspended() {
+    if (!workspaceIsCurrent()) return;
     if (!suspended) return;
     const ready = completeRequestedPool(suspended.poolIds, questions);
     if (!ready) {
@@ -1135,14 +1033,14 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     }
     const resumed = { ...suspended, runId: suspended.runId ?? crypto.randomUUID() };
     try {
-      writeSuspendedBlock(resumed);
+      writeSuspendedBlock(resumed, recoveryOwner.current);
       setSuspended(resumed);
     } catch (error) {
       pushToast({ title: "Exam is still suspended", body: error instanceof Error ? error.message : "Could not prepare recovery for this exam.", tone: "warn" });
       return;
     }
     const continueSuspended = () => media.verify(ready, () => {
-      if (!readSuspendedBlock()) return;
+      if (!workspaceIsCurrent() || !readSuspendedBlock(recoveryOwner.current)) return;
       setMode(resumed.mode);
       setSimRun({ runId: resumed.runId!, skin: resumed.skin, pool: ready, timeLimitSeconds: resumed.timeLimitSeconds, resume: resumed });
       setStage("sim");
@@ -1152,9 +1050,10 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function discardSuspended() {
+    if (!workspaceIsCurrent()) return;
     if (!confirm("Discard the suspended block? Its answers will not be scored.")) return;
-    if (suspended?.runId) clearSuspendedBlock(suspended.runId);
-    else writeSuspendedBlock(null);
+    if (suspended?.runId) clearSuspendedBlock(suspended.runId, recoveryOwner.current);
+    else writeSuspendedBlock(null, recoveryOwner.current);
     setSuspended(undefined);
   }
 
@@ -1163,10 +1062,11 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     meta: { startedAt: string; endedAt: string; elapsedSeconds: number },
     recovery: SuspendedBlock,
   ): Promise<void> {
+    if (!workspaceIsCurrent()) throw new Error("The workspace changed. This exam cannot be saved here.");
     if (!simRun) throw new Error("This exam run is no longer open.");
     const durableRecovery = { ...recovery, runId: simRun.runId };
     try {
-      writeSuspendedBlock(durableRecovery);
+      writeSuspendedBlock(durableRecovery, recoveryOwner.current);
       setSuspended(durableRecovery);
     } catch {
       throw new Error("AXOM could not create a browser recovery copy. Keep this exam window open and retry. No score was saved.");
@@ -1200,6 +1100,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       });
       // Saving never blocks studying (D13): the exam waits five seconds at most.
       await withSaveCeiling(flushLocalVaultWrites());
+      if (!workspaceIsCurrent()) throw new Error("The workspace changed before this exam save was confirmed.");
       // commitQuizRun is one synchronous Zustand set(), which schedules the
       // next single local-vault adapter write before any await can interleave.
       assertVaultWrite(checkpoint + 1);
@@ -1208,7 +1109,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
       const detail = error instanceof Error ? error.message : "The local workspace write could not be confirmed.";
       throw new Error(`AXOM could not confirm the final save. Your exam recovery is still on this device. Retry save. ${detail}`, { cause: error });
     }
-    clearSuspendedBlock(simRun.runId);
+    clearSuspendedBlock(simRun.runId, recoveryOwner.current);
     setSuspended(undefined);
     setPool(simRun.pool);
     setSession(result);
@@ -1217,8 +1118,9 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function suspendSimulation(block: SuspendedBlock) {
+    if (!workspaceIsCurrent()) throw new Error("The workspace changed. This exam cannot be saved here.");
     try {
-      writeSuspendedBlock(block);
+      writeSuspendedBlock(block, recoveryOwner.current);
     } catch (error) {
       pushToast({ title: "Exam is still open", body: error instanceof Error ? error.message : "Could not save the exam. Try again.", tone: "warn" });
       throw error;
@@ -1234,6 +1136,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function toggleFlag() {
+    if (!workspaceIsCurrent()) return;
     if (finalizingRef.current || !question) return;
     const flagged = itemState(act({ type: "mark" }), question.id).marked;
     // A flag belongs to the question, so it is there in the bank after the block.
@@ -1241,6 +1144,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function makeRepairCard(q: QuestionRecord) {
+    if (!workspaceIsCurrent()) return;
     const correctKey = trustedSessionKey(poolById.get(q.id) ?? q, questionsById.get(q.id));
     if (!correctKey) {
       pushToast({ title: "Review answer before creating a card", body: "This answer changed or needs evidence review. No repair card was created.", tone: "warn" });
@@ -1266,6 +1170,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function createMissedReviewSet(questionIds: string[]) {
+    if (!workspaceIsCurrent()) return;
     if (!questionIds.length || reviewSetCreated) return;
     const createdAt = new Date().toISOString();
     // A block drawn from one set keeps that set's place in the course, so the
@@ -1291,6 +1196,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function addMissedTopicsToTracker(questionIds: string[]) {
+    if (!workspaceIsCurrent()) return;
     if (!questionIds.length || trackerReviewAdded) return;
     const topics = [...new Set(questionIds.flatMap((id) => {
       const item = questions.find((candidate) => candidate.id === id);
@@ -1307,6 +1213,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   async function runAi(kind: "simple" | "why-wrong" | "hook") {
+    if (!workspaceIsCurrent()) return;
     if (!provider || !question) return;
     const reliableKey = trustedSessionKey(question, questionsById.get(question.id));
     if (!reliableKey) {
@@ -1331,6 +1238,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function flagExtractionIssue(kind: "answer" | "explanation") {
+    if (!workspaceIsCurrent()) return;
     if (!question) return;
     const warning = kind === "answer"
       ? "User marked the mapped answer as wrong."
@@ -1352,7 +1260,64 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     pushToast({ title: "Added to mapping review", body: warning, tone: "warn" });
   }
 
+  function downloadUnownedBlock() {
+    if (!workspaceIsCurrent() || !unownedRecovery) return;
+    try {
+      const url = URL.createObjectURL(new Blob([unownedRecovery.raw], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "axom-unassigned-block-recovery.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      setRecoveryCopyNote("Downloaded the earlier block's saved answers and question IDs. This is a recovery copy only; restoring it may need help. The original copy is unchanged.");
+    } catch { setRecoveryCopyNote("The copy could not be downloaded. The original recovery bytes are unchanged."); }
+  }
+
+  function downloadEarlierSimulation() {
+    if (!workspaceIsCurrent() || !unownedSimulation) return;
+    try {
+      const url = URL.createObjectURL(new Blob([unownedSimulation.raw], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "axom-earlier-simulation-recovery.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      setRecoveryCopyNote("Downloaded the earlier simulation's saved answers and question IDs. Restoring this copy may need help. The original copy is unchanged.");
+    } catch { setRecoveryCopyNote("The copy could not be downloaded. The original recovery bytes are unchanged."); }
+  }
+
+  function downloadRetainedBlock() {
+    try {
+      const recovery = {
+        format: "axom-quiz-block-recovery", version: 1, exportedAt: new Date().toISOString(),
+        owner: recoveryOwner.current,
+        runId, mode, startedAt, timed, filters: currentFilters(),
+        block: blockRef.current, checked, certainties, questions: pool,
+        ...(simRun ? { simulation: { ...simRun, recovery: suspended } } : {}),
+      };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(recovery, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `axom-block-recovery-${runId}.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      setRecoveryCopyNote("Downloaded this block's answers and question text. Images and source files are not included; this copy may need recovery help.");
+    } catch {
+      setRecoveryCopyNote("The copy could not be downloaded. Keep this block open.");
+    }
+  }
+
   // ------------------------------------------------------------------ render
+
+  // A simulation owns unsuspended answers inside its child reducer. Keep that
+  // same child and its original pool mounted so its recovery view can retain them.
+  const retainsSimulation = stage === "sim" && simRun !== null;
+  if (workspaceChanged && !retainsSimulation) return <Modal title="This block belongs to an earlier workspace" onClose={onClose}
+    footer={<><GButton variant="primary" style={{ minHeight: 44 }} onClick={downloadRetainedBlock}>Download block recovery</GButton><GButton style={{ minHeight: 44 }} onClick={onClose}>Close block</GButton></>}>
+    <p role="alert">The account or workspace changed. This block cannot save answers or a result here. Its retained answers remain available to download from this window.</p>
+    <p>Download this block's retained answers before closing if you need recovery help. The current workspace is not included.</p>
+    {recoveryCopyNote && <p role="status">{recoveryCopyNote}</p>}
+  </Modal>;
 
   if (stage === "setup") {
     const availableQuestions = buildQuizPool(questions, { ...currentFilters(), count: questions.length, ordered: true }, questionSets);
@@ -1371,6 +1336,20 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     return <Modal title={mode === "exam" ? "Set up an exam block" : "Set up a tutor block"} onClose={onClose}
       footer={<><GhostButton disabled={!canStart} onClick={saveAsBlock}>Save as block</GhostButton>
         <GButton variant="primary" disabled={!canStart || media.state.phase !== "idle"} onClick={begin}><Play size={ICON_SIZE.body} /> Start {mode} block</GButton></>}>
+        {unownedRecovery && <div role="status" className="sub">
+          <p>{unownedRecovery.reason === "local-profile"
+            ? "An earlier block was saved under another device profile. Its original copy is kept."
+            : "An earlier block was kept, but its account was not recorded."} It will not be applied to this workspace.</p>
+          <GhostButton onClick={downloadUnownedBlock}>Download earlier block</GhostButton>
+          {recoveryCopyNote && <p>{recoveryCopyNote}</p>}
+        </div>}
+        {unownedSimulation && <div role="status" className="sub">
+          <p>{unownedSimulation.reason === "local-profile"
+            ? "An earlier simulation was saved under another device profile."
+            : "An earlier simulation has no recorded account."} It will not be applied to this workspace.</p>
+          <GhostButton onClick={downloadEarlierSimulation}>Download earlier simulation</GhostButton>
+          {recoveryCopyNote && <p>{recoveryCopyNote}</p>}
+        </div>}
         <ExamRunnerMediaNotice state={media.state} onRetry={retryMediaStartRef.current ?? undefined} />
         <CommunityPracticeNotice count={availableQuestions.filter(question => community.questionIds.has(question.id)).length} pending={community.pending} possible />
         {suspended && (
@@ -1506,8 +1485,10 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
         runId={simRun.runId}
         timeLimitSeconds={simRun.timeLimitSeconds}
         resume={simRun.resume}
+        recoveryBlocked={workspaceChanged}
         onFinish={finishSimulation}
         onSuspend={suspendSimulation}
+        onClose={onClose}
       />
     );
   }
@@ -1714,7 +1695,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     selection = annotationSelection,
     tone: QuestionAnnotationTone = annotationTool?.kind === "highlight" ? annotationTool.tone : "yellow",
   ) {
-    if (!selection) return;
+    if (!workspaceIsCurrent() || !selection) return;
     const sourceText = selection.target === "stem" ? question.stem
       : selection.target === "option" ? question.options.find((option) => option.key === selection.optionKey)?.text ?? ""
       : question.explanation ?? "";
@@ -1756,6 +1737,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function clearAnnotations() {
+    if (!workspaceIsCurrent()) return;
     if (!annotations.length) return;
     if (annotations.length > 1 && !confirm(`Clear all ${annotations.length} highlights from this question?`)) return;
     localAnnotationsRef.current = [];
@@ -1767,6 +1749,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   function deleteAnnotation(annotationId: string) {
+    if (!workspaceIsCurrent()) return;
     const next = removeTextAnnotationById(localAnnotationsRef.current, annotationId);
     if (next.length === localAnnotationsRef.current.length) return;
     localAnnotationsRef.current = next;
@@ -1950,7 +1933,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
             question={question}
             pickedKey={picked}
             onRepairCard={!isCorrect ? () => makeRepairCard(question) : undefined}
-            onAddReview={() => s.updateQuestion(question.id, { marked: true })}
+            onAddReview={() => { if (workspaceIsCurrent()) s.updateQuestion(question.id, { marked: true }); }}
             onMarkExplanationWrong={() => flagExtractionIssue("explanation")}
             onMarkAnswerWrong={() => flagExtractionIssue("answer")}
             onEditMapping={() => setEditingMapping((value) => !value)}
@@ -1973,6 +1956,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
           {editingMapping && (
             <SelectField label="Repair correct-answer mapping" value={question.correctKey ?? ""}
               onChange={(event) => {
+                if (!workspaceIsCurrent()) return;
                 s.updateQuestion(question.id, {
                   correctKey: event.target.value || undefined,
                   needsReview: !event.target.value,
@@ -1997,6 +1981,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
             siblings={sourceSiblings}
             provider={provider}
             onChange={(analyses) => {
+              if (!workspaceIsCurrent()) return;
               setPool((current) => current.map((item) => item.id === question.id ? { ...item, analyses } : item));
               s.updateQuestion(question.id, { analyses });
             }}
@@ -2039,6 +2024,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
             questionId={question.id}
             attachments={(question.attachments ?? []).filter((attachment) => !attachment.role)}
             onChange={(noteImages) => {
+              if (!workspaceIsCurrent()) return;
               // The question's own exhibits stay with the stem; this panel manages note images only.
               const next = [...(question.attachments ?? []).filter((attachment) => attachment.role), ...noteImages];
               const value = next.length ? next : undefined;
@@ -2067,6 +2053,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
         questionId={question.id}
         note={question.notes}
         onSaveNote={(notesValue) => {
+          if (!workspaceIsCurrent()) return;
           const trimmed = notesValue.trim() || undefined;
           setPool((current) => current.map((item) => item.id === question.id ? { ...item, notes: trimmed } : item));
           s.updateQuestion(question.id, { notes: trimmed });

@@ -9,6 +9,9 @@ import { ExamRunner } from "./ExamRunner";
 import { createTextAnnotation } from "../../lib/questionAnnotations";
 import { STORAGE_KEYS } from "../../lib/brand";
 import { QuestionImageViewer } from "./QuestionImageViewer";
+import { quizRecoveryOwner } from "../../lib/quizRecovery";
+import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
+import { recordWorkspaceHydration, carryWorkspaceHydrationForJournalEdit } from "../../lib/workspaceHydrationReceipt";
 
 const mocked = vi.hoisted(() => ({
   store: {} as Record<string, unknown>,
@@ -25,7 +28,7 @@ const mocked = vi.hoisted(() => ({
   vaultAssertWritesSince: vi.fn(),
 }));
 
-vi.mock("../../lib/store", () => ({ useStore: () => mocked.store }));
+vi.mock("../../lib/store", () => ({ useStore: Object.assign(() => mocked.store, { getState: () => mocked.store }) }));
 vi.mock("../../lib/localVault", () => ({
   getVaultWriteCheckpoint: mocked.vaultCheckpoint,
   flushLocalVaultWrites: mocked.vaultFlush,
@@ -80,6 +83,7 @@ const savedBlock: QuizBlock = {
 
 function setStore() {
   mocked.store = {
+    profile: { userId: "quiz-profile" },
     questions: [question],
     questionSets: [questionSet],
     quizBlocks: [savedBlock],
@@ -107,6 +111,7 @@ const memoryLocalStorage = {
 };
 
 beforeEach(() => {
+  resetQuestionAttachmentScopeForTests();
   vi.stubGlobal("localStorage", memoryLocalStorage);
   localStorage.clear();
   sessionStorage.clear();
@@ -124,6 +129,11 @@ afterEach(() => {
   sessionStorage.clear();
   vi.unstubAllGlobals();
 });
+
+function seedActiveQuiz(snapshot: object, key: string = STORAGE_KEYS.quizActiveSession) {
+  Object.assign(snapshot, { recoveryOwner: quizRecoveryOwner("quiz-profile") });
+  localStorage.setItem(key, JSON.stringify(snapshot));
+}
 
 /** The attempts an exam block saved, in the one commit that carries its result. */
 function committedAttempts(): Array<{ questionId: string; attempt: Omit<QuestionAttempt, "at"> }> {
@@ -160,11 +170,11 @@ describe("ExamRunner saved blocks and selection semantics", () => {
 
   it("restores an active question, picked answer, and position after refresh", () => {
     setStore();
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify({
+    seedActiveQuiz({
       mode: "tutor", poolIds: [question.id], index: 0, answers: [], picked: "A",
       revealed: false, startedAt: "2026-07-10T01:00:00.000Z", timed: false,
       filters: { count: 1, status: "all", ordered: true },
-    }));
+    });
     render(<ExamRunner mode="tutor" onClose={() => {}} />);
     expect(screen.getByText(question.stem)).toBeTruthy();
     expect(screen.getByRole("button", { name: /A\. Alpha/i }).getAttribute("aria-pressed")).toBe("true");
@@ -936,7 +946,8 @@ describe("ExamRunner keeps what was answered", () => {
     await user.click(screen.getByRole("button", { name: "B. Beta" }));
 
     const snapshot = JSON.parse(localStorage.getItem(STORAGE_KEYS.quizActiveSession)!);
-    expect(Object.keys(snapshot).sort()).toEqual(["answers", "filters", "index", "mode", "picked", "poolIds", "revealed", "runId", "startedAt", "timed"]);
+    expect(Object.keys(snapshot).sort()).toEqual(["answers", "filters", "index", "mode", "picked", "poolIds", "recoveryOwner", "revealed", "runId", "startedAt", "timed"]);
+    expect(snapshot.recoveryOwner).toEqual(quizRecoveryOwner("quiz-profile"));
     expect(snapshot).toMatchObject({ mode: "exam", poolIds: [question.id, second.id], index: 1, picked: "B", revealed: false });
     expect(snapshot.answers).toEqual([
       { questionId: question.id, answerKey: "A", correct: false, flagged: false, seconds: expect.any(Number), certainty: "sure" },
@@ -946,11 +957,11 @@ describe("ExamRunner keeps what was answered", () => {
 
   it("resumes a block in the mode it was started in, whichever button reopened it", () => {
     setStore();
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify({
+    seedActiveQuiz({
       mode: "exam", runId: "run-restored", poolIds: [question.id], index: 0, answers: [],
       revealed: false, startedAt: "2026-07-10T01:00:00.000Z", timed: false,
       filters: { count: 1, status: "all", ordered: true },
-    }));
+    });
     render(<ExamRunner mode="tutor" onClose={() => {}} />);
 
     expect(screen.getByRole("heading", { name: /Exam · 1 of 1/ })).toBeTruthy();
@@ -964,7 +975,7 @@ describe("ExamRunner keeps what was answered", () => {
     };
     setStore();
     mocked.store = { ...mocked.store, questions: [savedAlready, second] };
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify({
+    seedActiveQuiz({
       mode: "tutor", runId: "run-restored", poolIds: [savedAlready.id, second.id], index: 1,
       answers: [
         { questionId: savedAlready.id, answerKey: "A", correct: false, flagged: false, seconds: 12 },
@@ -972,7 +983,7 @@ describe("ExamRunner keeps what was answered", () => {
       ],
       picked: "B", revealed: true, startedAt: "2026-07-10T01:00:00.000Z", timed: false,
       filters: { count: 2, status: "all", ordered: true },
-    }));
+    });
     render(<ExamRunner mode="tutor" onClose={() => {}} />);
 
     // The first answer is on disk with its error type, so it is left alone.
@@ -985,12 +996,12 @@ describe("ExamRunner keeps what was answered", () => {
 
   it("does not re-save anything when resuming a block saved before runs had an id", () => {
     setStore();
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify({
+    seedActiveQuiz({
       mode: "tutor", poolIds: [question.id], index: 0,
       answers: [{ questionId: question.id, answerKey: "A", correct: false, flagged: false }],
       picked: "A", revealed: true, startedAt: "2026-07-10T01:00:00.000Z", timed: false,
       filters: { count: 1, status: "all", ordered: true },
-    }));
+    });
     render(<ExamRunner mode="tutor" onClose={() => {}} />);
 
     expect(mocked.commitQuizRun).not.toHaveBeenCalled();
@@ -1359,8 +1370,8 @@ describe("ExamRunner durable finalization", () => {
       filters: { count: 1, status: "all", ordered: true },
     };
     const other = { ...current, runId: "run-other", picked: "A", answers: [] };
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify(current));
-    localStorage.setItem(`${STORAGE_KEYS.quizActiveSession}:run:${other.runId}`, JSON.stringify(other));
+    seedActiveQuiz(current);
+    seedActiveQuiz(other, `${STORAGE_KEYS.quizActiveSession}:run:${other.runId}`);
     const user = userEvent.setup();
     render(<ExamRunner mode="exam" onClose={vi.fn()} />);
 
@@ -1385,8 +1396,8 @@ describe("ExamRunner durable finalization", () => {
       startedAt: "2026-07-10T02:00:00.000Z",
     };
     sessionStorage.setItem(`${STORAGE_KEYS.quizActiveSession}:run-id`, current.runId);
-    localStorage.setItem(`${STORAGE_KEYS.quizActiveSession}:run:${current.runId}`, JSON.stringify(current));
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify(legacy));
+    seedActiveQuiz(current, `${STORAGE_KEYS.quizActiveSession}:run:${current.runId}`);
+    seedActiveQuiz(legacy);
     const user = userEvent.setup();
     render(<ExamRunner mode="exam" onClose={vi.fn()} />);
 
@@ -1449,7 +1460,7 @@ describe("ExamRunner atomic session recovery", () => {
       picked: "A", revealed: false, startedAt: now, timed: true,
       filters: { count: 2, status: "all", ordered: true },
     };
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify(pendingSnapshot));
+    seedActiveQuiz(pendingSnapshot);
     mocked.store = { ...mocked.store, questions: [] };
     const onClose = vi.fn();
     const { rerender } = render(<ExamRunner mode="tutor" onClose={onClose} />);
@@ -1489,7 +1500,7 @@ describe("ExamRunner atomic session recovery", () => {
       answers: [], picked: "B", revealed: false, startedAt: new Date().toISOString(),
       timed: false, filters: { count: 1, status: "all", ordered: true },
     };
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify(snapshot));
+    seedActiveQuiz(snapshot);
     mocked.store = { ...mocked.store, questions: [awaiting] };
     const { rerender } = render(<ExamRunner mode="tutor" onClose={vi.fn()} />);
     expect(screen.getByText("0 of 1 questions are ready on this device")).toBeTruthy();
@@ -1548,7 +1559,7 @@ describe("Late tutor recovery and extended option shortcuts", () => {
       picked: undefined, revealed: false, startedAt: new Date().toISOString(), timed: false,
       filters: { count: 2, status: "all", ordered: true },
     };
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify(snapshot));
+    seedActiveQuiz(snapshot);
     mocked.store = { ...mocked.store, questions: [] };
     const { rerender } = render(<ExamRunner mode="tutor" onClose={vi.fn()} />);
     expect(screen.getByRole("dialog", { name: "Recover your saved question block" })).toBeTruthy();
@@ -1657,4 +1668,147 @@ describe("Sparse snapshot safety on large QBank blocks", () => {
     ]);
     expect(mocked.commitQuizRun).not.toHaveBeenCalled();
   });
+});
+
+describe("quiz workspace ownership", () => {
+  it.each(["account", "account round trip", "workspace replacement"] as const)("does not confirm or retry an old final save after %s", async change => {
+    setStore();
+    setQuestionAttachmentAccount("A");
+    let land!: () => void;
+    mocked.vaultFlush.mockReturnValue(new Promise<void>(resolve => { land = resolve; }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "B. Beta" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    const recovery = localStorage.getItem(STORAGE_KEYS.quizActiveSession);
+    const staleRetry = screen.getByRole("button", { name: "Not saved yet · Retry" });
+    act(() => {
+      mocked.store = { ...mocked.store, profile: { userId: "replacement-profile" }, questions: [{ ...question, stem: "B private question" }] };
+      if (change === "workspace replacement") recordWorkspaceHydration("A", []);
+      else {
+        setQuestionAttachmentAccount("B");
+        if (change === "account round trip") setQuestionAttachmentAccount("A");
+      }
+      fireEvent.click(staleRetry);
+    });
+    expect(screen.getByRole("dialog", { name: "This block belongs to an earlier workspace" })).toBeTruthy();
+    await act(async () => { land(); });
+    expect(mocked.commitQuizRun).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Block results")).toBeNull();
+    expect(screen.queryByText(/This block is stored on this device now/)).toBeNull();
+    expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBe(recovery);
+    expect(backup.exportSavedWorkCopy).not.toHaveBeenCalled();
+  });
+
+  it("blocks a tutor answer before a queued account-switch render can save it", () => {
+    setStore();
+    setQuestionAttachmentAccount("A");
+    render(<ExamRunner mode="tutor" retakeIds={[question.id]} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "B. Beta" }));
+    const check = screen.getByRole("button", { name: "Check answer" });
+    act(() => { setQuestionAttachmentAccount("B"); fireEvent.click(check); });
+    expect(mocked.recordQuestionAttempt).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "This block belongs to an earlier workspace" })).toBeTruthy();
+  });
+
+  it("keeps the same quiz usable through an ordinary journal edit", async () => {
+    setStore();
+    setQuestionAttachmentAccount("A");
+    const journal: Parameters<typeof recordWorkspaceHydration>[1] = [];
+    recordWorkspaceHydration("A", journal);
+    render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+    act(() => { carryWorkspaceHydrationForJournalEdit(journal, []); });
+    fireEvent.click(screen.getByRole("button", { name: "B. Beta" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await waitFor(() => expect(screen.getByText("Block results")).toBeTruthy());
+    expect(mocked.commitQuizRun).toHaveBeenCalledOnce();
+  });
+
+  it("offers preserved unowned upgrade recovery without automatically replaying its answers", () => {
+    setStore();
+    const raw = JSON.stringify({ mode: "tutor", runId: "upgrade-run", poolIds: [question.id], index: 0,
+      answers: [{ questionId: question.id, answerKey: "B", flagged: false, seconds: 1 }], picked: "B", revealed: true,
+      startedAt: "2026-11-30T10:00:00Z", timed: false, filters: { count: 1, status: "all" } });
+    localValues.set(STORAGE_KEYS.quizActiveSession, raw);
+    render(<ExamRunner mode="tutor" onClose={vi.fn()} />);
+    expect(screen.getByRole("dialog", { name: "Set up a tutor block" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download earlier block" })).toBeTruthy();
+    expect(mocked.commitQuizRun).not.toHaveBeenCalled();
+    expect(mocked.recordQuestionAttempt).not.toHaveBeenCalled();
+    expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBe(raw);
+  });
+});
+
+describe("quiz recovery downloads", () => {
+  function captureDownloads() {
+    const blobs: Blob[] = [];
+    class DownloadURL extends URL {
+      static createObjectURL(value: Blob | MediaSource) { if (value instanceof Blob) blobs.push(value); return "blob:quiz-recovery"; }
+      static revokeObjectURL() {}
+    }
+    vi.stubGlobal("URL", DownloadURL);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    return { blobs, click };
+  }
+  function textOf(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+  }
+
+  it("downloads only retained A block data after B becomes the active workspace", async () => {
+    setStore();
+    setQuestionAttachmentAccount("A");
+    const { blobs, click } = captureDownloads();
+    try {
+      render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "B. Beta" }));
+      act(() => {
+        mocked.store = { ...mocked.store, profile: { userId: "B-profile" }, questions: [{ ...question, stem: "B private question" }] };
+        setQuestionAttachmentAccount("B");
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Download block recovery" }));
+      expect(blobs).toHaveLength(1);
+      const raw = await textOf(blobs[0]);
+      const copy = JSON.parse(raw);
+      expect(copy.owner).toEqual({ accountOwner: "account:A", profileUserId: "quiz-profile" });
+      expect(copy.questions[0].stem).toBe(question.stem);
+      expect(raw).toContain('"answerKey": "B"');
+      expect(raw).not.toContain("B private question");
+      expect(raw).not.toContain("B-profile");
+      expect(backup.exportSavedWorkCopy).not.toHaveBeenCalled();
+      expect(mocked.commitQuizRun).not.toHaveBeenCalled();
+    } finally { click.mockRestore(); }
+  });
+
+  it("downloads exact unowned upgrade bytes without claiming or changing them", async () => {
+    setStore();
+    const raw = JSON.stringify({ mode: "exam", runId: "upgrade", poolIds: [question.id], index: 0,
+      answers: [], picked: "A", revealed: false, startedAt: "2026-11-30T10:00:00Z", timed: false, filters: { count: 1, status: "all" } });
+    localValues.set(STORAGE_KEYS.quizActiveSession, raw);
+    const { blobs, click } = captureDownloads();
+    try {
+      render(<ExamRunner mode="exam" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Download earlier block" }));
+      expect(await textOf(blobs[0])).toBe(raw);
+      expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBe(raw);
+      expect(mocked.commitQuizRun).not.toHaveBeenCalled();
+    } finally { click.mockRestore(); }
+  });
+});
+
+it("keeps an authenticated block usable after a normal display-name rename", async () => {
+  setStore();
+  setQuestionAttachmentAccount("A");
+  const view = render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+  mocked.store = { ...mocked.store, profile: { userId: "renamed-profile" } };
+  view.rerender(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "B. Beta" }));
+  fireEvent.click(screen.getByRole("button", { name: "Submit & finish" }));
+  await waitFor(() => expect(screen.getByText("Block results")).toBeTruthy());
+  expect(mocked.commitQuizRun).toHaveBeenCalledOnce();
 });

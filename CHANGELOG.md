@@ -6,6 +6,8 @@
 - **Quick closeout**: keep the dialog and reflection open through save failures, with the save status and retry controls visible on small screens.
 - **Portable backups**: validate workspace records and media before describing an export as complete. Incomplete exports and emergency work copies preserve the last complete-backup date and cannot authorize a recovery refresh.
 - **Restore protection**: check archive contents, account ownership and attachment integrity before applying a backup, retaining recovery evidence when a restore cannot finish safely.
+- **Workspace changes**: pause open closeouts and exams when the account or workspace is replaced. Keep their original drafts available to download, and separate older Journal drafts from restored pages so late saves cannot overwrite them.
+- **Quiz recovery**: bind new active and suspended blocks to their owner, including after a signed-in profile rename. Older copies without a verified owner remain available as exact downloads rather than being silently opened in another workspace.
 
 ## 0.0.3-prebeta — 2026-11-02 (Study spaces and clearer control)
 

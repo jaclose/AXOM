@@ -6,11 +6,17 @@ import type { QuestionRecord } from "../questions";
 import type { QuestionSet } from "../library";
 import { COURSE_QUIZ_LAUNCH_EVENT, COURSE_QUIZ_LAUNCH_KEY, MAX_COURSE_QUIZ_QUESTIONS, clearCourseQuizLaunch, courseQuizSelection, launchCourseQuiz, readCourseQuizLaunch } from "./quizLaunch";
 
+import { activeQuizOwnerKey, activeQuizRunKey, quizRecoveryOwner, writeActiveQuiz, type ActiveQuizSnapshot } from "../quizRecovery";
+import { resetQuestionAttachmentScopeForTests } from "../questionAttachmentScope";
+vi.mock("../store", () => ({ useStore: { getState: () => ({ profile: { userId: "course-profile" } }) } }));
+const owner = () => quizRecoveryOwner("course-profile")!;
+const recovery = (): ActiveQuizSnapshot => ({ runId: "run-42", mode: "tutor", poolIds: ["one"], answers: [], filters: { count: 1, status: "all" }, index: 0, revealed: false, timed: false, startedAt: "2026-11-06T23:00:00.000Z" });
 const q = (id: string, week: number): QuestionRecord => ({ id, source: "imported", stem: "Synthetic source question", options: [{ key: "A", text: "First" }, { key: "B", text: "Second" }], correctKey: "A", status: "unseen", module: "SAMPLE", week, tags: [], attempts: [], createdAt: "2026-01-01", updatedAt: "2026-01-01" });
 const questions = [q("one", 1), q("two", 2)];
 const sets: QuestionSet[] = questions.map(question => ({ id: `set-${question.id}`, title: question.id, questionIds: [question.id], sourceDocumentIds: [], createdAt: "2026-01-01", tags: [], aiEnhanced: false, parserWarnings: [], scope: { module: "SAMPLE", week: question.week, term: "Term 1" } }));
 const bank = () => buildQuestionBankBooks({ terms: [], courses: [], questions, sets })[0];
 beforeEach(() => {
+  resetQuestionAttachmentScopeForTests();
   const storage = () => {
     const values = new Map<string, string>();
     return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key), clear: () => values.clear() };
@@ -78,7 +84,7 @@ describe("course to canonical quiz handoff", () => {
   });
 
   it("does not replace an unfinished quiz or admit removed questions", () => {
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, JSON.stringify({ poolIds: ["active"] }));
+    writeActiveQuiz(recovery(), owner());
     expect(() => launchCourseQuiz(courseQuizSelection(bank()))).toThrow("Resume or finish");
     localStorage.clear();
     launchCourseQuiz(courseQuizSelection(bank()));
@@ -124,9 +130,9 @@ describe("course to canonical quiz handoff", () => {
     const selection = { term: "Term 1", module: "SAMPLE", questionIds: ["one"], setIds: [] };
     const startHash = location.hash;
     for (const raw of ["{}", "[]", "0", '"unreadable"', '{"poolIds":[]}', '{"poolIds":"one"}', '{"poolIds":[1]}']) {
-      localStorage.setItem(STORAGE_KEYS.quizActiveSession, raw);
+      localStorage.setItem(activeQuizOwnerKey(owner()), raw);
       expect(() => launchCourseQuiz(selection)).toThrow(/saved Question Bank session cannot be read/);
-      expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBe(raw);
+      expect(localStorage.getItem(activeQuizOwnerKey(owner()))).toBe(raw);
       expect(sessionStorage.getItem(COURSE_QUIZ_LAUNCH_KEY)).toBeNull();
       expect(location.hash).toBe(startHash);
     }
@@ -147,10 +153,11 @@ describe("course to canonical quiz handoff", () => {
   it("protects a tab-scoped unfinished quiz when the legacy mirror is missing", () => {
     const selection = { term: "Term 1", module: "SAMPLE", questionIds: ["one"], setIds: [] };
     const startHash = location.hash;
-    const key = `${STORAGE_KEYS.quizActiveSession}:run:run-42`;
-    sessionStorage.setItem(`${STORAGE_KEYS.quizActiveSession}:run-id`, "run-42");
-    const recoverable = JSON.stringify({ mode: "tutor", poolIds: ["one"], answers: [], filters: {}, startedAt: "2026-11-06T23:00:00.000Z" });
-    localStorage.setItem(key, recoverable);
+    const key = activeQuizRunKey("run-42", owner());
+    writeActiveQuiz(recovery(), owner());
+    const recoverable = localStorage.getItem(key);
+    localStorage.removeItem(STORAGE_KEYS.quizActiveSession);
+    localStorage.removeItem(activeQuizOwnerKey(owner()));
     expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBeNull();
     expect(() => launchCourseQuiz(selection)).toThrow(/Resume or finish/);
     expect(localStorage.getItem(key)).toBe(recoverable);
@@ -164,10 +171,10 @@ describe("course to canonical quiz handoff", () => {
 
   it("does not overwrite an unreadable saved quiz or navigate away from recovery", () => {
     const currentHash = location.hash;
-    localStorage.setItem(STORAGE_KEYS.quizActiveSession, "{damaged session");
+    localStorage.setItem(activeQuizOwnerKey(owner()), "{damaged session");
     const selection = { term: "Term 1", module: "SAMPLE", questionIds: ["one"], setIds: [] };
     expect(() => launchCourseQuiz(selection)).toThrow(/saved Question Bank session cannot be read/);
-    expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBe("{damaged session");
+    expect(localStorage.getItem(activeQuizOwnerKey(owner()))).toBe("{damaged session");
     expect(sessionStorage.getItem(COURSE_QUIZ_LAUNCH_KEY)).toBeNull();
     expect(location.hash).toBe(currentHash);
   });

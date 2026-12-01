@@ -5,14 +5,23 @@ import { getQuestionAttachmentScope, type QuestionAttachmentScope } from "./ques
  * Ordinary journal edits and profile changes can never mint this receipt. */
 let receipt: { accountId: string; journal: JournalEntry[]; scope: QuestionAttachmentScope } | undefined;
 let version = 0;
+let replacementVersion = 0;
 const listeners = new Set<() => void>();
 
-export function recordWorkspaceHydration(accountId: string | undefined, journal: JournalEntry[]): void {
+function updateReceipt(accountId: string | undefined, journal: JournalEntry[]): void {
   receipt = accountId ? { accountId, journal, scope: getQuestionAttachmentScope() } : undefined;
   version += 1;
   for (const listener of listeners) listener();
 }
 
+/** Replacement or explicit ownership selection changes workspace identity,
+ * even when the account and serialized bytes stay the same. */
+export function recordWorkspaceHydration(accountId: string | undefined, journal: JournalEntry[]): void {
+  replacementVersion += 1;
+  updateReceipt(accountId, journal);
+}
+
+export const getWorkspaceReplacementVersion = (): number => replacementVersion;
 export const workspaceHydrationReceiptVersion = (): number => version;
 export function subscribeWorkspaceHydrationReceipt(listener: () => void): () => void {
   listeners.add(listener);
@@ -28,6 +37,14 @@ export function hasWorkspaceHydrationReceipt(accountId: string | null, journal: 
  * workspace or an account transition. This does not mint an initial receipt. */
 export function carryWorkspaceHydrationForJournalEdit(previous: JournalEntry[], next: JournalEntry[]): void {
   if (receipt && hasWorkspaceHydrationReceipt(receipt.accountId, previous)) {
-    recordWorkspaceHydration(receipt.accountId, next);
+    updateReceipt(receipt.accountId, next);
   }
+}
+
+/** Test isolation for the module-local workspace identity and provenance. */
+export function resetWorkspaceHydrationReceiptForTests(): void {
+  receipt = undefined;
+  version = 0;
+  replacementVersion = 0;
+  for (const listener of listeners) listener();
 }

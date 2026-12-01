@@ -129,6 +129,11 @@ for (const variant of [VARIANTS[0], VARIANTS[3]]) {
     expect(kept).toBe("Kept while storage is silent");
     if (PROOF_DIR) await page.screenshot({ path: `${PROOF_DIR}/after-closeout-${variant.name}-kept.png` });
 
+    await closeout.getByRole("button", { name: "Not saved yet · Retry" }).click();
+    await expect(closeout.getByRole("button", { name: "Saving…" })).toBeVisible();
+    await expect(closeout.getByRole("button", { name: "Not saved yet · Retry" })).toBeEnabled({ timeout: 6_500 });
+    await expect(closeout.getByLabel("One win")).toHaveValue("Kept while storage is silent");
+
     // The stalled IndexedDB write is abandoned and the browser-storage
     // fallback takes the closeout ("retried in the background").
     await expect.poll(() => page.evaluate((key) => {
@@ -143,9 +148,9 @@ for (const variant of [VARIANTS[0], VARIANTS[3]]) {
     await page.reload({ waitUntil: "networkidle" });
     const reloaded = await page.evaluate(async () => {
       const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ useStore: { getState: () => { closeouts?: Array<{ oneWin?: string }> } } }> }).__AXOM_DEV__;
-      return dev.useStore.getState().closeouts?.[0]?.oneWin;
+      return dev.useStore.getState().closeouts?.map(closeout => closeout.oneWin);
     });
-    expect(reloaded).toBe("Kept while storage is silent");
+    expect(reloaded).toEqual(["Kept while storage is silent"]);
     expect(errors).toEqual([]);
   });
 }

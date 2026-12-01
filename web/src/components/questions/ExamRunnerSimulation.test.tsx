@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuestionRecord } from "../../lib/questions";
 import { makeSeed } from "../../lib/seed";
 import { useStore } from "../../lib/store";
-import { readSuspendedBlock, writeSuspendedBlock } from "../../lib/examSim";
+import { EXAM_SIM_SUSPENDED_KEY, readSuspendedBlock, writeSuspendedBlock, type SuspendedBlock } from "../../lib/examSim";
+import { quizRecoveryOwner } from "../../lib/quizRecovery";
+import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
 import * as localVault from "../../lib/localVault";
 import { ExamRunner } from "./ExamRunner";
 
@@ -18,7 +20,11 @@ function q(id: string): QuestionRecord {
   };
 }
 
+const owner = () => quizRecoveryOwner(useStore.getState().profile.userId);
+
 beforeEach(() => {
+  resetQuestionAttachmentScopeForTests();
+  sessionStorage.clear();
   localStorage.clear();
   useStore.setState({ ...makeSeed(), questions: [q("q1"), q("q2")], quizSessions: [] });
 });
@@ -69,7 +75,7 @@ describe("ExamRunner simulation", () => {
     fireEvent.click(screen.getAllByRole("radio", { name: "A. Alpha" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Save & exit" }));
     expect(onClose).toHaveBeenCalled();
-    expect(readSuspendedBlock()).toMatchObject({ skin: "nbme" });
+    expect(readSuspendedBlock(owner())).toMatchObject({ skin: "nbme" });
     unmount();
     render(<ExamRunner mode="exam" onClose={vi.fn()} />);
     expect(screen.getByText(/Suspended block · USMLE \/ NBME/)).toBeTruthy();
@@ -90,7 +96,7 @@ describe("ExamRunner simulation", () => {
 
     const warning = await screen.findByRole("alert");
     expect(warning.textContent).toMatch(/recovery is still on this device/i);
-    const recovery = readSuspendedBlock();
+    const recovery = readSuspendedBlock(owner());
     expect(recovery?.runId).toEqual(expect.any(String));
     expect(useStore.getState().quizSessions).toHaveLength(1);
     expect(useStore.getState().questions.flatMap((item) => item.attempts)).toHaveLength(1);
@@ -100,7 +106,7 @@ describe("ExamRunner simulation", () => {
     expect(useStore.getState().quizSessions).toHaveLength(1);
     expect(useStore.getState().quizSessions[0].id).toBe(recovery?.runId);
     expect(useStore.getState().questions.flatMap((item) => item.attempts)).toHaveLength(1);
-    expect(readSuspendedBlock()).toBeUndefined();
+    expect(readSuspendedBlock(owner())).toBeUndefined();
     flush.mockRestore();
   });
 });
@@ -111,14 +117,14 @@ describe("Suspended exam source recovery", () => {
     writeSuspendedBlock({
       version: 1, runId: "duplicate-resume", skin: "nbme", mode: "exam", poolIds: ["q1"], index: 0,
       items: {}, elapsedMs: 0, notes: "", startedAt: now, suspendedAt: now,
-    });
+    }, owner());
     useStore.setState({ questions: [q("q1"), { ...q("q1"), needsReview: true }] });
     render(<ExamRunner mode="exam" onClose={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(screen.getByText(/Suspended block · USMLE \/ NBME/)).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: /simulation/ })).toBeNull();
-    expect(readSuspendedBlock()?.runId).toBe("duplicate-resume");
+    expect(readSuspendedBlock(owner())?.runId).toBe("duplicate-resume");
   });
 
   it("keeps a suspended block intact until all trusted question records are available", async () => {
@@ -131,15 +137,15 @@ describe("Suspended exam source recovery", () => {
       },
       elapsedMs: 45_000, timeLimitSeconds: 180, notes: "Preserve my notes",
       startedAt: now, suspendedAt: now,
-    });
+    }, owner());
     useStore.setState({ questions: [q("q1")] });
     const onClose = vi.fn();
     render(<ExamRunner mode="exam" onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(screen.getByText(/Suspended block · USMLE \/ NBME/)).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: /NBME .* simulation/ })).toBeNull();
-    expect(readSuspendedBlock()?.poolIds).toEqual(["q1", "q2"]);
-    expect(readSuspendedBlock()?.items.q1).toMatchObject({ answerKey: "B", marked: true });
+    expect(readSuspendedBlock(owner())?.poolIds).toEqual(["q1", "q2"]);
+    expect(readSuspendedBlock(owner())?.items.q1).toMatchObject({ answerKey: "B", marked: true });
     expect(onClose).not.toHaveBeenCalled();
 
     await act(async () => { await useStore.setState({ questions: [q("q1"), q("q2")] }); });
@@ -194,5 +200,119 @@ describe("Six-choice simulation keyboard", () => {
     expect(mark.getAttribute("aria-pressed")).toBe("true");
     fireEvent.keyDown(window, { key: "F", code: "KeyF", shiftKey: true });
     expect(within(sim).getByRole("radio", { name: "F. Foxtrot (struck out)" }).getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+
+describe("Suspended simulation ownership at entry", () => {
+  const retained = (): SuspendedBlock => ({ version: 1, runId: "owned-simulation", skin: "nbme", mode: "exam",
+    poolIds: ["q1"], index: 0, items: { q1: { answerKey: "A", marked: true, struck: [], seconds: 7, visited: true } },
+    elapsedMs: 7_000, notes: "Retained simulation notes", startedAt: "2026-11-30T10:00:00Z", suspendedAt: "2026-11-30T10:01:00Z" });
+
+  it("does not offer another account's simulation even when question and profile IDs match", () => {
+    setQuestionAttachmentAccount("A");
+    writeSuspendedBlock(retained(), owner());
+    const raw = localStorage.getItem(EXAM_SIM_SUSPENDED_KEY);
+    setQuestionAttachmentAccount("B");
+    render(<ExamRunner mode="exam" simulate onClose={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download earlier simulation" })).toBeNull();
+    expect(screen.queryByText("Retained simulation notes")).toBeNull();
+    expect(localStorage.getItem(EXAM_SIM_SUSPENDED_KEY)).toBe(raw);
+    expect(useStore.getState().quizSessions).toHaveLength(0);
+  });
+
+  it("offers unowned upgrade simulation recovery without resuming or discarding it", () => {
+    const raw = JSON.stringify(retained());
+    localStorage.setItem(EXAM_SIM_SUSPENDED_KEY, raw);
+    render(<ExamRunner mode="exam" simulate onClose={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Download earlier simulation" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+    expect(localStorage.getItem(EXAM_SIM_SUSPENDED_KEY)).toBe(raw);
+    expect(useStore.getState().quizSessions).toHaveLength(0);
+  });
+});
+
+describe("Live simulation recovery across workspace changes", () => {
+  function captureDownloads() {
+    const blobs: Blob[] = [];
+    class DownloadURL extends URL {
+      static createObjectURL(value: Blob | MediaSource) { if (value instanceof Blob) blobs.push(value); return "blob:exam-recovery"; }
+      static revokeObjectURL() {}
+    }
+    vi.stubGlobal("URL", DownloadURL);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    return { blobs, click };
+  }
+  function textOf(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+  }
+
+  for (const boundary of ["account switch", "same-profile replacement"] as const) {
+    it(`retains unsuspended answers and original question text after ${boundary}`, async () => {
+      setQuestionAttachmentAccount("A");
+      useStore.setState({ questions: [{ ...q("shared"), stem: "Original A question" }] });
+      const onClose = vi.fn();
+      const { blobs, click } = captureDownloads();
+      try {
+        render(<ExamRunner mode="exam" onClose={onClose} />);
+        fireEvent.click(screen.getByRole("radio", { name: /UWorld-style/ }));
+        fireEvent.click(screen.getByRole("button", { name: /Start exam block/ }));
+        fireEvent.click(screen.getByRole("radio", { name: "A. Alpha" }));
+        expect(readSuspendedBlock(owner())).toBeUndefined();
+        act(() => {
+          if (boundary === "account switch") setQuestionAttachmentAccount("B");
+          const state = useStore.getState();
+          state.replaceAll({ ...state, questions: [{ ...q("shared"), stem: "New workspace private question" }], quizSessions: [] }, boundary === "account switch" ? "B" : "A");
+        });
+        const retained = screen.getByRole("dialog", { name: "Exam retained for recovery" });
+        expect(within(retained).getByText("This exam belongs to an earlier workspace")).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Save & exit" })).toBeNull();
+        fireEvent.click(within(retained).getByRole("button", { name: "Download retained exam" }));
+        expect(blobs).toHaveLength(1);
+        const raw = await textOf(blobs[0]);
+        const copy = JSON.parse(raw);
+        expect(copy).toMatchObject({ format: "axom-exam-recovery", version: 1,
+          snapshot: { recoveryOwner: { accountOwner: "account:A" }, items: { shared: { answerKey: "A" } } },
+          questions: [{ id: "shared", stem: "Original A question" }] });
+        expect(raw).not.toContain("New workspace private question");
+        expect(useStore.getState().quizSessions).toHaveLength(0);
+        expect(useStore.getState().questions[0].attempts).toHaveLength(0);
+        fireEvent.click(within(retained).getByRole("button", { name: "Close exam" }));
+        expect(onClose).toHaveBeenCalledTimes(1);
+      } finally { click.mockRestore(); vi.unstubAllGlobals(); }
+    });
+  }
+
+  it("keeps the retained child after a pending final save resolves in a replacement workspace", async () => {
+    let resolveWrite!: () => void;
+    const flush = vi.spyOn(localVault, "flushLocalVaultWrites").mockImplementation(() => new Promise<void>(resolve => { resolveWrite = resolve; }));
+    useStore.setState({ questions: [q("shared")] });
+    try {
+      render(<ExamRunner mode="exam" onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("radio", { name: /UWorld-style/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Start exam block/ }));
+      fireEvent.click(screen.getByRole("radio", { name: "B. Beta" }));
+      fireEvent.click(screen.getByRole("button", { name: "End Block" }));
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "End Block" }));
+      expect(flush).toHaveBeenCalledTimes(1);
+      act(() => {
+        const state = useStore.getState();
+        state.replaceAll({ ...state, questions: [q("shared")], quizSessions: [] });
+      });
+      await act(async () => { resolveWrite(); await Promise.resolve(); });
+      expect(screen.getByRole("dialog", { name: "Exam retained for recovery" })).toBeTruthy();
+      expect(screen.queryByText("Block results")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
+      expect(useStore.getState().quizSessions).toHaveLength(0);
+      expect(useStore.getState().questions[0].attempts).toHaveLength(0);
+      expect(readSuspendedBlock(owner())?.items.shared).toMatchObject({ answerKey: "B" });
+    } finally { flush.mockRestore(); }
   });
 });

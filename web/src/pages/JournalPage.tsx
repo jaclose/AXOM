@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useStore } from "../lib/store";
 import { userIdFromName } from "../lib/userIdentity";
-import { hasWorkspaceHydrationReceipt, subscribeWorkspaceHydrationReceipt, workspaceHydrationReceiptVersion } from "../lib/workspaceHydrationReceipt";
+import { getWorkspaceReplacementVersion, hasWorkspaceHydrationReceipt, subscribeWorkspaceHydrationReceipt, workspaceHydrationReceiptVersion } from "../lib/workspaceHydrationReceipt";
 import { useUi } from "../lib/uiStore";
 import { useAccount } from "../lib/account/accountStore";
 import * as localVault from "../lib/localVault";
@@ -273,22 +273,27 @@ export function JournalPage({ registerAppTransitionGuard, hasAccountWorkspaceRec
   // The profile userId is name-derived, not the authenticated account identity.
   const accountId = useAccount((state) => state.phase === "signed-in" ? state.user?.id ?? null : null);
   const workspaceReady = accountId === null || Boolean(hasAccountWorkspaceReceipt?.(accountId, s.journal));
+  const replacementVersion = getWorkspaceReplacementVersion();
   const sessionDraftsRef = useRef(new Map<string, JournalSessionDraft>());
+  const draftEpochsRef = useRef(new Map<string | null, number>());
   const feedbackSessionDraftsRef = useRef(new Map<string, JournalExperienceFeedbackInput>());
   const writerIdentityRef = useRef({
-    profile: s.profile, journal: s.journal, accountId, epoch: 0, workspaceEpoch: 0,
+    profile: s.profile, journal: s.journal, accountId, epoch: 0, workspaceEpoch: 0, replacementVersion,
     pendingJournal: workspaceReady ? null : s.journal as JournalEntry[] | null,
   });
   const previousWriter = writerIdentityRef.current;
   if (previousWriter.accountId !== accountId) {
     previousWriter.epoch += 1;
+    previousWriter.workspaceEpoch = draftEpochsRef.current.get(accountId) ?? 0;
     // Auth can arrive before the next account's notebook. Do not mount a new
     // editor or library against the previous account's still-loaded pages.
     previousWriter.pendingJournal = workspaceReady ? null : s.journal;
-  } else if (!previousWriter.pendingJournal && previousWriter.profile.userId !== s.profile.userId
-    && !isNameOnlyJournalRename(previousWriter.profile, s.profile, previousWriter.journal === s.journal)) {
+  } else if (!previousWriter.pendingJournal && (previousWriter.replacementVersion !== replacementVersion
+    || (previousWriter.profile.userId !== s.profile.userId
+      && !isNameOnlyJournalRename(previousWriter.profile, s.profile, previousWriter.journal === s.journal)))) {
     previousWriter.epoch += 1;
     previousWriter.workspaceEpoch += 1;
+    draftEpochsRef.current.set(accountId, previousWriter.workspaceEpoch);
   }
   if (previousWriter.pendingJournal && workspaceReady) {
     previousWriter.pendingJournal = null;
@@ -296,12 +301,19 @@ export function JournalPage({ registerAppTransitionGuard, hasAccountWorkspaceRec
   previousWriter.profile = s.profile;
   previousWriter.journal = s.journal;
   previousWriter.accountId = accountId;
+  previousWriter.replacementVersion = replacementVersion;
   const journalDay = useUi((state) => state.journalDay);
   const clearJournalDay = useUi((state) => state.clearJournalDay);
   const reducedMotion = useReducedMotion();
   const [selectedDay, setSelectedDay] = useState(s.activeDayKey || dayKey());
   // Private in-tab recovery only, never shared store, localStorage or cloud.
   const sessionDraftKey = `${accountId ?? "local"}:${previousWriter.workspaceEpoch}:${selectedDay}`;
+  // Retain superseded drafts for explicit download, never automatic recovery
+  // into a replacement workspace. Account handoffs keep their own draft epoch.
+  const previousDrafts = [...sessionDraftsRef.current.entries()]
+    .filter(([key]) => key.startsWith(`${accountId ?? "local"}:`)
+      && !key.startsWith(`${accountId ?? "local"}:${previousWriter.workspaceEpoch}:`))
+    .map(([key, snapshot]) => ({ key, ...snapshot }));
   const preserveSessionDraft = useCallback((snapshot: JournalSessionDraft) => {
     sessionDraftsRef.current.set(sessionDraftKey, snapshot);
   }, [sessionDraftKey]);
@@ -430,6 +442,9 @@ export function JournalPage({ registerAppTransitionGuard, hasAccountWorkspaceRec
           <p>Write freely. Choose a prompt when it helps. Saved locally first.</p>
         </div>
         <div className="journal-header-actions">
+          {previousDrafts.length > 0 && <GButton size="sm" onClick={() => downloadBlob(
+            "axom-previous-journal-drafts.json", new Blob([JSON.stringify(previousDrafts, null, 2)], { type: "application/json" }),
+          )}><Download size={ICON_SIZE.body} /> Download previous Journal draft</GButton>}
           <GButton size="sm" onClick={() => setFeedbackOpen(true)}>Feedback</GButton>
           <span className="journal-credit-chip" aria-label={`${credits} ${STUDY_CURRENCY_NAME} available`}><span aria-hidden="true">A</span><strong>{credits}</strong><small>{STUDY_CURRENCY_SHORT}</small></span>
           <GButton size="sm" onClick={() => setCustomizing(true)}><Palette size={ICON_SIZE.body} /> Personalize</GButton>
@@ -454,6 +469,7 @@ export function JournalPage({ registerAppTransitionGuard, hasAccountWorkspaceRec
           key={`${writerIdentityRef.current.epoch}:${selectedDay}`}
           workspaceId={s.profile.userId}
           ownerAccountId={accountId}
+          workspaceReplacementVersion={replacementVersion}
           recoveredDraft={sessionDraftsRef.current.get(sessionDraftKey)}
           onPreserveDraft={preserveSessionDraft}
           onDraftSaved={clearSessionDraft}
@@ -679,10 +695,11 @@ interface JournalSessionDraft {
 }
 
 function JournalWritingPage({
-  workspaceId, ownerAccountId, recoveredDraft, onPreserveDraft, onDraftSaved, day, today, preferences, sceneWeather, weatherPaused, onNextWeather, onToggleWeather, direction, startZoomed, onNavigate, onClose, onCompleted, registerTransitionGuard,
+  workspaceId, ownerAccountId, workspaceReplacementVersion, recoveredDraft, onPreserveDraft, onDraftSaved, day, today, preferences, sceneWeather, weatherPaused, onNextWeather, onToggleWeather, direction, startZoomed, onNavigate, onClose, onCompleted, registerTransitionGuard,
 }: {
   workspaceId: string;
   ownerAccountId: string | null;
+  workspaceReplacementVersion: number;
   recoveredDraft?: JournalSessionDraft;
   onPreserveDraft: (snapshot: JournalSessionDraft) => void;
   onDraftSaved: () => void;
@@ -883,8 +900,9 @@ function JournalWritingPage({
   const ownsWorkspace = useCallback(() => {
     const account = useAccount.getState();
     const liveOwner = account.phase === "signed-in" ? account.user?.id ?? null : null;
-    return liveOwner === ownerAccountId && useStore.getState().profile.userId === workspaceId;
-  }, [ownerAccountId, workspaceId]);
+    return liveOwner === ownerAccountId && useStore.getState().profile.userId === workspaceId
+      && getWorkspaceReplacementVersion() === workspaceReplacementVersion;
+  }, [ownerAccountId, workspaceId, workspaceReplacementVersion]);
 
   /** The open draft as a journal record; assigns the entry ID on first use. */
   const buildDraftRecord = useCallback((status?: "draft" | "complete") => {
@@ -923,7 +941,7 @@ function JournalWritingPage({
    * waiting for device storage. Device storage, backups and the account copy
    * then pick it up like any other change. False when it may not be written. */
   const commitOpenDraftToWorkspace = useCallback((): boolean => {
-    if (!ownsWorkspace()) return false;
+    if (!mountedRef.current || !ownsWorkspace()) return false;
     if (!hasNotebookContent(draftRef.current) && !entryIdRef.current) return true;
     const { id, payload } = buildDraftRecord();
     const store = useStore.getState();
@@ -948,6 +966,7 @@ function JournalWritingPage({
       setSaveError("");
     }
     const confirmed = (): JournalPersistResult => {
+      if (!mountedRef.current || !ownsWorkspace()) return "aborted";
       if (draftVersion !== draftVersionRef.current) return "superseded";
       dirtyRef.current = false;
       if (mountedRef.current) {
@@ -959,6 +978,7 @@ function JournalWritingPage({
       return "saved";
     };
     const refused = (cause: unknown, inWorkspace: boolean): JournalPersistResult => {
+      if (!mountedRef.current || !ownsWorkspace()) return "aborted";
       if (draftVersion !== draftVersionRef.current) return "superseded";
       dirtyRef.current = true;
       // A later ordinary Save can fail after pagehide saved this same version.
@@ -986,8 +1006,9 @@ function JournalWritingPage({
       if (await settleWithinCeiling(durable, JOURNAL_SAVE_WAIT_MS) === "late") {
         // Never hold "Saving…": the page is in the open workspace and in this
         // tab's recovery copy. Say so, and let the write land or fail later.
-        if (draftVersion === draftVersionRef.current && mountedRef.current) setSaveState("pending");
         void durable.then(confirmed, (cause: unknown) => refused(cause, true));
+        if (!mountedRef.current || !ownsWorkspace()) return "aborted";
+        if (draftVersion === draftVersionRef.current) setSaveState("pending");
         return "unconfirmed";
       }
       return confirmed();
@@ -1030,6 +1051,7 @@ function JournalWritingPage({
     transition: () => void,
     { leavingJournal = false }: { leavingJournal?: boolean } = {},
   ): Promise<boolean> => {
+    if (!mountedRef.current || !ownsWorkspace()) return false;
     const pendingRef = leavingJournal ? leavePendingRef : transitionPendingRef;
     if (pendingRef.current) return false;
     pendingRef.current = true;
@@ -1039,7 +1061,7 @@ function JournalWritingPage({
       // A later image selection may have joined while an earlier read was
       // pending. Drain the entire read chain before persisting or navigating.
       while (attachmentReadRef.current) await attachmentReadRef.current;
-      if (!mountedRef.current) return false;
+      if (!mountedRef.current || !ownsWorkspace()) return false;
       // Done may have marked the draft complete before a queued image rejected.
       // Never write that optimistic status while its failure is unacknowledged.
       if (attachmentErrorRef.current && draftRef.current.notebookStatus === "complete") return false;
@@ -1058,14 +1080,14 @@ function JournalWritingPage({
       // storage (a full disk) or stops answering used to hold the learner
       // here, so no other screen would open.
       const deadline = Date.now() + JOURNAL_SAVE_WAIT_MS;
-      while (mountedRef.current) {
+      while (mountedRef.current && ownsWorkspace()) {
         if (attachmentErrorRef.current && draftRef.current.notebookStatus === "complete") return false;
         // Still persist valid writing/images after an image failed, but do not
         // navigate away and hide its warning. The save receipt is for the
         // accepted page content, never the rejected image.
         const result = await Promise.race([persist(), journalDelay(Math.max(0, deadline - Date.now()))]);
         if (result === "superseded" && Date.now() < deadline) continue;
-        if (result === "failed" || result === "aborted" || !mountedRef.current) return false;
+        if (result === "failed" || result === "aborted" || !mountedRef.current || !ownsWorkspace()) return false;
         if (attachmentErrorRef.current) return false;
         if (result !== "saved" && result !== "no-change") {
           // Not confirmed on this device: "unconfirmed" (the page is already in
@@ -1084,7 +1106,7 @@ function JournalWritingPage({
       pendingRef.current = false;
       if (!leavingJournal && mountedRef.current) setTransitionSaving(false);
     }
-  }, [cancelScheduledSave, commitOpenDraftToWorkspace, persist]);
+  }, [cancelScheduledSave, commitOpenDraftToWorkspace, ownsWorkspace, persist]);
 
   const requestLifecycleTextSave = useCallback(() => {
     if (!mountedRef.current || !dirtyRef.current) return;
@@ -1136,6 +1158,7 @@ function JournalWritingPage({
   }, [cancelScheduledSave, requestLifecycleTextSave]);
 
   function setDraft(update: (current: JournalDraft) => JournalDraft) {
+    if (!mountedRef.current || !ownsWorkspace()) return;
     const next = update(draftRef.current);
     setDeskTouched(true);
     draftRef.current = next;
@@ -1218,7 +1241,7 @@ function JournalWritingPage({
   async function completeToday() {
     // Another page transition, including an earlier Done, already owns this
     // save gate. Never change the completion status behind its back.
-    if (transitionPendingRef.current || attachmentReadRef.current || attachmentErrorRef.current) return;
+    if (!mountedRef.current || !ownsWorkspace() || transitionPendingRef.current || attachmentReadRef.current || attachmentErrorRef.current) return;
     cancelScheduledSave();
     const current = draftRef.current;
     if (!hasNotebookContent(current) && !entryIdRef.current) {
@@ -1237,7 +1260,7 @@ function JournalWritingPage({
     // A late edit can supersede the first flush. Keep Done pending until the
     // latest in-memory draft passes the same exact-write gate as navigation.
     const completed = await requestDurableTransition(() => onCompleted(day));
-    if (!completed && mountedRef.current && current.notebookStatus !== "complete") {
+    if (!completed && mountedRef.current && ownsWorkspace() && current.notebookStatus !== "complete") {
       // A failed Done must not turn a later ordinary Save/autosave into a
       // silent completion. Keep all later writing and its original entry ID.
       const latest = draftRef.current;

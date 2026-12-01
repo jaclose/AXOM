@@ -3,7 +3,7 @@
 // much as possible from today's data so the user mostly confirms, not writes.
 // Saving updates tomorrow's Command Brief (first task + mode preference).
 // ===========================================================================
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { mergeCloseoutIntoJournal } from "../../lib/closeoutJournal";
 import type { NotebookJournalEntry } from "../../lib/journalNotebook";
 import { useStore } from "../../lib/store";
@@ -22,14 +22,26 @@ import {
   getVaultWriteCheckpoint,
 } from "../../lib/localVault";
 import { settleWithinCeiling } from "../../lib/saveCeiling";
+import { getQuestionAttachmentScope, isQuestionAttachmentScopeCurrent, subscribeQuestionAttachmentScope } from "../../lib/questionAttachmentScope";
+import { getWorkspaceReplacementVersion, subscribeWorkspaceHydrationReceipt } from "../../lib/workspaceHydrationReceipt";
+import { downloadBlob } from "../../lib/communications/presentation";
 
 const MODES: Array<"auto" | BriefMode> = ["auto", "maintain", "catch-up", "recovery", "sprint", "exam-week"];
 
 export function CloseoutModal({ onClose }: { onClose: () => void }) {
-  const s = useStore();
-  const existing = closeoutForDay(s.closeouts ?? [], s.activeDayKey);
-
-  const today = s.activeDayKey;
+  const liveState = useStore();
+  const activeScope = useSyncExternalStore(subscribeQuestionAttachmentScope, getQuestionAttachmentScope, getQuestionAttachmentScope);
+  const replacementVersion = useSyncExternalStore(subscribeWorkspaceHydrationReceipt, getWorkspaceReplacementVersion, getWorkspaceReplacementVersion);
+  const [origin] = useState(() => ({
+    scope: activeScope, replacementVersion, day: liveState.activeDayKey, state: liveState,
+  }));
+  const scopeChanged = activeScope !== origin.scope || replacementVersion !== origin.replacementVersion
+    || liveState.activeDayKey !== origin.day;
+  // Retain the original context with the draft instead of mixing another
+  // workspace's summary into a form that can no longer be saved there.
+  const s = scopeChanged ? origin.state : liveState;
+  const existing = closeoutForDay(s.closeouts ?? [], origin.day);
+  const today = origin.day;
   const doneToday = s.tasks.filter((t) => t.done && t.completedAt?.slice(0, 10) === today).map((t) => t.title);
   const sessionsToday = (s.sessions ?? []).filter((x) => x.dayKey === today && x.status === "completed");
   const openCount = s.tasks.filter((t) => !t.done && !t.archived).length;
@@ -55,6 +67,7 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
   const [savePending, setSavePending] = useState(false);
   const [lateSaved, setLateSaved] = useState(false);
   const [draftChanged, setDraftChanged] = useState(false);
+  const [draftCopyNotice, setDraftCopyNotice] = useState<{ failed: boolean; text: string } | null>(null);
   const draftRevisionRef = useRef(0);
   const lastOpenNotebookRef = useRef(false);
   const generationRef = useRef(0);
@@ -73,12 +86,35 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
     update();
   }
 
+  function originIsCurrent() {
+    return isQuestionAttachmentScopeCurrent(origin.scope)
+      && getWorkspaceReplacementVersion() === origin.replacementVersion
+      && useStore.getState().activeDayKey === origin.day;
+  }
+
+  function downloadDraftCopy() {
+    try {
+      // Export the retained inputs verbatim, never either workspace snapshot.
+      const copy = { format: "axom-closeout-draft", version: 1, dayKey: origin.day, draft: {
+        completedSummary: completed, remainingSummary: remaining, blocker, oneWin,
+        energyNow, tomorrowFirstTask: firstTask, energyVsMorning: energy ?? null,
+        tomorrowMode: mode, addToJournal,
+      } };
+      downloadBlob(new Blob([JSON.stringify(copy, null, 2)], { type: "application/json" }), `axom-closeout-draft-${origin.day}.json`);
+      setDraftCopyNotice({ failed: false, text: "Draft copy downloaded. It contains only this closeout form, not a complete workspace backup." });
+    } catch {
+      setDraftCopyNotice({ failed: true, text: "The draft copy could not be downloaded. Keep this form open and copy any text you need." });
+    }
+  }
+
   async function save(openNotebook = false) {
-    if (saving) return;
+    // Use live identity getters as well as disabled controls: account and
+    // restore boundaries can run before React has painted their new state.
+    if (saving || !originIsCurrent()) return;
     const generation = ++generationRef.current;
     const revision = draftRevisionRef.current;
     const current = () => mountedRef.current && generationRef.current === generation
-      && draftRevisionRef.current === revision;
+      && draftRevisionRef.current === revision && originIsCurrent();
     lastOpenNotebookRef.current = openNotebook;
     setSaving(true);
     setSaveError("");
@@ -152,8 +188,17 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
     <Modal
       title="Daily closeout"
       className="closeout-modal"
-      onClose={() => { if (!saving) onClose(); }}
-      footer={<>
+      onClose={() => { if (!saving || scopeChanged) onClose(); }}
+      footer={scopeChanged ? <>
+        <p className="form-warning closeout-save-state" role="alert">
+          Your account or workspace changed. This draft stays here to copy, but cannot be saved into the current workspace. Download a draft copy or copy any text you need, then close it and reopen closeout.
+        </p>
+        {draftCopyNotice && <p className="form-warning closeout-save-state" role={draftCopyNotice.failed ? "alert" : "status"}>{draftCopyNotice.text}</p>}
+        <div className="closeout-save-actions">
+          <GButton onClick={downloadDraftCopy}>Download draft copy</GButton>
+          <GButton onClick={onClose}>Close draft</GButton>
+        </div>
+      </> : <>
         {saveError && <p className="form-warning danger closeout-save-state" role="alert">{saveError}</p>}
         {savePending && <div className="form-warning closeout-save-state" role="status">
           <b>Not saved yet.</b> Your closeout is kept here while AXOM keeps trying to store it on this device.{" "}
@@ -178,12 +223,12 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
         <span>{glance.focusedMinutes.value} focused min · {glance.questions.trustedAttempts} questions · {glance.cards.reviewed} cards</span>
         <span>{glance.tasks.completed.length} tasks completed · {glance.unfinishedItems.length} open loops</span>
       </section>
-      <TextAreaField label="What went well?" rows={2} value={completed} onChange={(e) => changeDraft(() => setCompleted(e.target.value))} />
-      <Field label="One win" value={oneWin} onChange={(e) => changeDraft(() => setOneWin(e.target.value))} placeholder="the moment worth keeping" />
-      <Field label="What got in the way?" value={blocker} onChange={(e) => changeDraft(() => setBlocker(e.target.value))} placeholder="one sentence is enough" />
-      <Field label="One unfinished loop" value={remaining} onChange={(e) => changeDraft(() => setRemaining(e.target.value))} placeholder="e.g. finish the final lecture" />
-      <Field label="What matters tomorrow?" value={firstTask} onChange={(e) => changeDraft(() => setFirstTask(e.target.value))} placeholder="Up next can put this on top" />
-      <Field label="Energy now (0–100)" type="number" min="0" max="100" value={energyNow} onChange={(e) => changeDraft(() => setEnergyNow(e.target.value))} />
+      <TextAreaField label="What went well?" rows={2} readOnly={scopeChanged} value={completed} onChange={(e) => changeDraft(() => setCompleted(e.target.value))} />
+      <Field label="One win" readOnly={scopeChanged} value={oneWin} onChange={(e) => changeDraft(() => setOneWin(e.target.value))} placeholder="the moment worth keeping" />
+      <Field label="What got in the way?" readOnly={scopeChanged} value={blocker} onChange={(e) => changeDraft(() => setBlocker(e.target.value))} placeholder="one sentence is enough" />
+      <Field label="One unfinished loop" readOnly={scopeChanged} value={remaining} onChange={(e) => changeDraft(() => setRemaining(e.target.value))} placeholder="e.g. finish the final lecture" />
+      <Field label="What matters tomorrow?" readOnly={scopeChanged} value={firstTask} onChange={(e) => changeDraft(() => setFirstTask(e.target.value))} placeholder="Up next can put this on top" />
+      <Field label="Energy now (0–100)" type="number" min="0" max="100" readOnly={scopeChanged} value={energyNow} onChange={(e) => changeDraft(() => setEnergyNow(e.target.value))} />
 
       <details className="closeout-advanced">
         <summary>Planning details</summary>
@@ -191,7 +236,7 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
         <span className="field-label">Energy vs this morning</span>
         <div className="row">
           {(["lower", "same", "higher"] as const).map((v) => (
-            <button key={v} className={`filter-pill ${energy === v ? "on" : ""}`} onClick={() => changeDraft(() => setEnergy(v))}>
+            <button key={v} disabled={scopeChanged} className={`filter-pill ${energy === v ? "on" : ""}`} onClick={() => changeDraft(() => setEnergy(v))}>
               {v[0].toUpperCase() + v.slice(1)}
             </button>
           ))}
@@ -202,7 +247,7 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
         <span className="field-label">Tomorrow's mode</span>
         <div className="row" style={{ flexWrap: "wrap" }}>
           {MODES.map((m) => (
-            <button key={m} className={`filter-pill ${mode === m ? "on" : ""}`} onClick={() => changeDraft(() => setMode(m))}>
+            <button key={m} disabled={scopeChanged} className={`filter-pill ${mode === m ? "on" : ""}`} onClick={() => changeDraft(() => setMode(m))}>
               {m === "auto" ? "Auto-decide" : MODE_LABEL[m]}
             </button>
           ))}
@@ -211,7 +256,7 @@ export function CloseoutModal({ onClose }: { onClose: () => void }) {
       </details>
 
       <label className="sub closeout-journal-option row gap8">
-        <input type="checkbox" checked={addToJournal} onChange={(event) => changeDraft(() => setAddToJournal(event.target.checked))} />
+        <input type="checkbox" disabled={scopeChanged} checked={addToJournal} onChange={(event) => changeDraft(() => setAddToJournal(event.target.checked))} />
         <span>
           {existingJournal
             ? "Add this closeout to today’s journal. Your existing writing stays unchanged; AXOM only fills empty closeout fields and adds new wins or unfinished loops."

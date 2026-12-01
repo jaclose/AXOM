@@ -5,6 +5,7 @@ import type { QuestionRecord } from "../../lib/questions";
 import { makeSeed } from "../../lib/seed";
 import { useStore } from "../../lib/store";
 import { ExamSimulator } from "./ExamSimulator";
+import { resetQuestionAttachmentScopeForTests } from "../../lib/questionAttachmentScope";
 
 function q(id: string, correctKey = "B"): QuestionRecord {
   return {
@@ -18,11 +19,41 @@ const pool = [q("q1"), q("q2"), q("q3")];
 
 beforeEach(() => {
   localStorage.clear();
+  resetQuestionAttachmentScopeForTests();
   useStore.setState({ ...makeSeed(), questions: pool });
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("ExamSimulator", () => {
+  it("keeps unsuspended child answers and notes downloadable while the parent blocks recovery", async () => {
+    const finish = vi.fn(), suspend = vi.fn(), close = vi.fn();
+    const props = { skin: "uworld" as const, mode: "exam" as const, pool, runId: "held-simulator", onFinish: finish, onSuspend: suspend, onClose: close };
+    const { rerender } = render(<ExamSimulator {...props} />);
+    fireEvent.click(screen.getByRole("radio", { name: "B. Beta" }));
+    fireEvent.click(screen.getByRole("button", { name: "Notes" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Block notes" }), { target: { value: "Exact notes from the mounted simulator." } });
+    rerender(<ExamSimulator {...props} pool={[{ ...pool[0], stem: "Foreign replacement text" }]} recoveryBlocked />);
+    expect(screen.getByRole("dialog", { name: "Exam retained for recovery" })).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    fireEvent.keyDown(window, { key: "a" });
+    let downloaded: Blob | undefined;
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL(blob: Blob) { downloaded = blob; return "blob:retained-exam"; }
+      static revokeObjectURL() {}
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Download retained exam" }));
+    const raw = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsText(downloaded!);
+    });
+    const copy = JSON.parse(raw);
+    expect(copy).toMatchObject({ format: "axom-exam-recovery", snapshot: { runId: "held-simulator", notes: "Exact notes from the mounted simulator.", items: { q1: { answerKey: "B" } } } });
+    expect(copy.questions.map((entry: QuestionRecord) => entry.stem)).toEqual(pool.map(entry => entry.stem));
+    expect(finish).not.toHaveBeenCalled(); expect(suspend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close exam" }));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("shows the related diagram after tutor reveal while keeping the community warning", () => {
     const tagged = {
       ...q("rhinovirus"), stem: "A patient has runny nose and sneezing.",

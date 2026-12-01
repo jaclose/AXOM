@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw, Trophy } from "lucide-react";
 import { useAccount } from "../../lib/account/accountStore";
 import { useStore } from "../../lib/store";
-import { STORAGE_KEYS } from "../../lib/brand";
+import { quizRecoveryOwner, readActiveQuiz } from "../../lib/quizRecovery";
 import { academicAccountScope } from "../../lib/academicLibrary/accountScope";
 import { challengeStandings, joinChallenge, listDailyChallenges, matchChallengeQuestions, type DailyChallenge, type DailyStandings } from "../../lib/academicLibrary/challenges";
 import { observeChallengeRun, prepareChallengeRun, readChallengeRun, verifyChallengeRun, type ChallengeRunIntent } from "../../lib/academicLibrary/challengeRun";
@@ -80,7 +80,7 @@ function DailyBoard({ accountId }: { accountId: string }) {
   function resume() {
     if (!run || !challenge) return;
     try {
-      const active = JSON.parse(localStorage.getItem(STORAGE_KEYS.quizActiveSession) ?? "null") as { runId?: string } | null;
+      const active = readActiveQuiz(quizRecoveryOwner(useStore.getState().profile.userId));
       if (active?.runId && active.runId !== run.sessionId) throw new Error("Resume or finish your other quiz in Question Bank first.");
       if (run.revisionId !== challenge.revisionId) throw new Error("This challenge revision changed. Your personal results remain saved.");
       matchChallengeQuestions(challenge,useStore.getState().questions);
@@ -100,7 +100,7 @@ function DailyBoard({ accountId }: { accountId: string }) {
     const scope=academicAccountScope(accountId);
     setBusy(true); setError("");
     try {
-      const active=JSON.parse(localStorage.getItem(STORAGE_KEYS.quizActiveSession) ?? "null") as { poolIds?: unknown[] } | null;
+      const active=readActiveQuiz(quizRecoveryOwner(useStore.getState().profile.userId));
       if (active?.poolIds?.length) throw new Error("Resume or finish your current quiz in Question Bank first.");
       const mapping=matchChallengeQuestions(challenge,useStore.getState().questions);
       // Recheck participation online at the start; the server also checks it

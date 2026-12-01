@@ -42,6 +42,7 @@ export interface ExamSimulatorProps {
   resume?: SuspendedBlock;
   /** A finished block to read through in the same interface: read-only, results shown. */
   review?: FinishedBlock;
+  recoveryBlocked?: boolean;
   onFinish: (
     answers: QuizAnswer[],
     meta: { startedAt: string; endedAt: string; elapsedSeconds: number },
@@ -54,7 +55,29 @@ export interface ExamSimulatorProps {
 
 export function ExamSimulator(props: ExamSimulatorProps) {
   const exam = useExamBlock(props);
+  const [recoveryMessage, setRecoveryMessage] = useState("");
   const title = props.title ?? "AXOM practice block";
+  if (exam.recoveryBlocked) return createPortal(
+    <div className={`exam-sim skin-${props.skin} theme-${exam.prefs.theme}`} role="dialog" aria-modal="true" aria-label="Exam retained for recovery">
+      <section className="sim-recovery">
+        <h1>This exam belongs to an earlier workspace</h1>
+        <p role="alert">The account or workspace changed. This exam is paused and cannot change the current workspace.</p>
+        <p>Download the retained answers, notes and question text before closing. Images and source files are not included.</p>
+        <div className="sim-recovery-actions"><button type="button" className="sim-bottom-btn" onClick={() => {
+          try {
+            const copy = { format: "axom-exam-recovery", version: 1, ...exam.retainedRecovery() };
+            const url = URL.createObjectURL(new Blob([JSON.stringify(copy, null, 2)], { type: "application/json" }));
+            const link = document.createElement("a"); link.href = url; link.download = "axom-exam-recovery.json"; link.click();
+            window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+            setRecoveryMessage("Downloaded the retained exam copy.");
+          } catch { setRecoveryMessage("The download did not finish. Keep this exam open and try again."); }
+        }}>Download retained exam</button>
+        {props.onClose && <button type="button" className="sim-bottom-btn" onClick={props.onClose}>Close exam</button>}
+        </div>
+        {recoveryMessage && <p role="status">{recoveryMessage}</p>}
+      </section>
+    </div>, document.body,
+  );
   // An exam takes the whole screen. Rendered at the document root, because inside
   // AXOM's page frame "fixed" is measured from the frame and the exam sat inset.
   return createPortal(

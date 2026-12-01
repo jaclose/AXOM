@@ -16,6 +16,8 @@
 // ===========================================================================
 import type { QuizAnswer } from "./quiz";
 import { ANNOTATION_TONES, type QuestionAnnotationTone } from "./questionAnnotations";
+import { getQuestionAttachmentScope } from "./questionAttachmentScope";
+import { quizRecoveryOwnerSuffix, sameQuizRecoveryOwner, type QuizRecoveryOwner } from "./quizRecovery";
 
 export type ExamSkin = "uworld" | "nbme" | "examsoft";
 
@@ -130,6 +132,7 @@ export interface SuspendedBlock {
   notes: string;
   startedAt: string;
   suspendedAt: string;
+  recoveryOwner?: QuizRecoveryOwner;
 }
 
 function parseSuspendedBlock(raw: string | null): SuspendedBlock | undefined {
@@ -145,17 +148,21 @@ function parseSuspendedBlock(raw: string | null): SuspendedBlock | undefined {
   }
 }
 
-function suspendedRunKey(runId: string): string {
-  return `${EXAM_SIM_RUN_PREFIX}${runId}`;
+export function suspendedBlockOwnerKey(owner: QuizRecoveryOwner): string {
+  return `${EXAM_SIM_SUSPENDED_KEY}:owner:${quizRecoveryOwnerSuffix(owner)}`;
 }
-
-function rememberSuspendedRun(runId: string): boolean {
-  try {
-    sessionStorage.setItem(EXAM_SIM_RUN_ID_KEY, runId);
-    return sessionStorage.getItem(EXAM_SIM_RUN_ID_KEY) === runId;
-  } catch {
-    return false;
-  }
+export function suspendedBlockRunKey(runId: string, owner: QuizRecoveryOwner): string {
+  return `${EXAM_SIM_RUN_PREFIX}${quizRecoveryOwnerSuffix(owner)}:${encodeURIComponent(runId)}`;
+}
+function suspendedPointerKey(owner: QuizRecoveryOwner): string {
+  return `${EXAM_SIM_RUN_ID_KEY}:${quizRecoveryOwnerSuffix(owner)}`;
+}
+function sessionPointer(key: string): string | null {
+  try { return sessionStorage.getItem(key); } catch { return null; }
+}
+function ownedSuspendedBlock(raw: string | null, owner: QuizRecoveryOwner): SuspendedBlock | undefined {
+  const value = parseSuspendedBlock(raw);
+  return sameQuizRecoveryOwner(value?.recoveryOwner, owner) ? value : undefined;
 }
 
 function sameLegacySuspendedRun(left: SuspendedBlock, right: SuspendedBlock): boolean {
@@ -164,73 +171,76 @@ function sameLegacySuspendedRun(left: SuspendedBlock, right: SuspendedBlock): bo
     && left.poolIds.every((id, index) => id === right.poolIds[index]);
 }
 
-function anotherSuspendedBlock(excludingKey: string): SuspendedBlock | undefined {
+function anotherSuspendedBlock(runId: string, owner: QuizRecoveryOwner): SuspendedBlock | undefined {
   try {
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index);
-      if (!key || key === excludingKey || !key.startsWith(EXAM_SIM_RUN_PREFIX)) continue;
-      const candidate = parseSuspendedBlock(localStorage.getItem(key));
-      if (candidate) return candidate;
+      if (!key?.startsWith(EXAM_SIM_RUN_PREFIX)) continue;
+      const candidate = ownedSuspendedBlock(localStorage.getItem(key), owner);
+      if (candidate && candidate.runId !== runId) return candidate;
     }
   } catch { /* no replacement is available */ }
   return undefined;
 }
 
-export function readSuspendedBlock(): SuspendedBlock | undefined {
+export function readSuspendedBlock(owner: QuizRecoveryOwner | undefined): SuspendedBlock | undefined {
+  if (!owner || owner.accountOwner !== getQuestionAttachmentScope().owner) return undefined;
   try {
-    const remembered = sessionStorage.getItem(EXAM_SIM_RUN_ID_KEY);
-    const scoped = remembered ? parseSuspendedBlock(localStorage.getItem(suspendedRunKey(remembered))) : undefined;
-    if (scoped) return scoped;
-    const legacy = parseSuspendedBlock(localStorage.getItem(EXAM_SIM_SUSPENDED_KEY));
-    if (legacy?.runId) rememberSuspendedRun(legacy.runId);
-    return legacy;
+    const remembered = sessionPointer(suspendedPointerKey(owner));
+    const priorPointer = sessionPointer(EXAM_SIM_RUN_ID_KEY);
+    const keys = [
+      ...(remembered ? [suspendedBlockRunKey(remembered, owner)] : []), suspendedBlockOwnerKey(owner),
+      ...(priorPointer ? [`${EXAM_SIM_RUN_PREFIX}${priorPointer}`] : []), EXAM_SIM_SUSPENDED_KEY,
+    ];
+    for (const key of keys) {
+      const current = ownedSuspendedBlock(localStorage.getItem(key), owner);
+      if (current) return current;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
 }
 
-export function writeSuspendedBlock(block: SuspendedBlock | null): void {
+export function writeSuspendedBlock(block: SuspendedBlock | null, owner: QuizRecoveryOwner | undefined): void {
   if (!block) {
-    try {
-      const remembered = sessionStorage.getItem(EXAM_SIM_RUN_ID_KEY);
-      if (remembered) localStorage.removeItem(suspendedRunKey(remembered));
-      sessionStorage.removeItem(EXAM_SIM_RUN_ID_KEY);
-      localStorage.removeItem(EXAM_SIM_SUSPENDED_KEY);
-    } catch { /* explicit legacy cleanup remains best effort */ }
+    const current = readSuspendedBlock(owner);
+    if (current?.runId) clearSuspendedBlock(current.runId, owner);
+    // A copy without a run identity cannot be safely retired by inference.
     return;
   }
 
-  const serialized = JSON.stringify(block);
   try {
-    if (!block.runId) {
-      localStorage.setItem(EXAM_SIM_SUSPENDED_KEY, serialized);
-      if (localStorage.getItem(EXAM_SIM_SUSPENDED_KEY) === serialized) return;
-      throw new Error("The browser did not retain the suspended exam.");
+    if (!owner || owner.accountOwner !== getQuestionAttachmentScope().owner
+      || (block.recoveryOwner && !sameQuizRecoveryOwner(block.recoveryOwner, owner))) throw new Error("Exam owner changed");
+    const serialized = JSON.stringify({ ...block, recoveryOwner: owner });
+    const retain = (key: string): boolean => {
+      try {
+        const raw = localStorage.getItem(key);
+        const previous = ownedSuspendedBlock(raw, owner);
+        const sameRun = previous && (previous.runId ? previous.runId === block.runId : sameLegacySuspendedRun(previous, block));
+        // Neither a matching question set nor a matching run id grants
+        // ownership over a foreign, unknown, or unreadable recovery copy.
+        if (raw !== null && !sameRun) return false;
+        localStorage.setItem(key, serialized);
+        return localStorage.getItem(key) === serialized;
+      } catch { return false; }
+    };
+    const ownerSaved = retain(suspendedBlockOwnerKey(owner));
+    let runSaved = false, pointerSaved = false;
+    if (block.runId) {
+      runSaved = retain(suspendedBlockRunKey(block.runId, owner));
+      try {
+        const key = suspendedPointerKey(owner);
+        sessionStorage.setItem(key, block.runId);
+        pointerSaved = sessionStorage.getItem(key) === block.runId;
+      } catch { /* The readable owner mirror does not require session storage. */ }
     }
-
-    const pointerSaved = rememberSuspendedRun(block.runId);
-    const runKey = suspendedRunKey(block.runId);
-    let scopedSaved = false;
-    try {
-      localStorage.setItem(runKey, serialized);
-      scopedSaved = localStorage.getItem(runKey) === serialized;
-    } catch { /* the legacy key may still retain this run */ }
-
-    let legacySaved = false;
-    try {
-      const legacyRaw = localStorage.getItem(EXAM_SIM_SUSPENDED_KEY);
-      const legacy = parseSuspendedBlock(legacyRaw);
-      // Upgrade the same pre-run-id snapshot, but never overwrite a different
-      // valid suspended exam merely because this tab finalized later.
-      const mayOwnLegacy = legacyRaw === null || legacy?.runId === block.runId
-        || Boolean(legacy && !legacy.runId && sameLegacySuspendedRun(legacy, block));
-      if (mayOwnLegacy) {
-        localStorage.setItem(EXAM_SIM_SUSPENDED_KEY, serialized);
-        legacySaved = localStorage.getItem(EXAM_SIM_SUSPENDED_KEY) === serialized;
-      }
-    } catch { /* the per-run mirror may still be exact and discoverable */ }
-
-    if (legacySaved || (scopedSaved && pointerSaved)) return;
+    const legacySaved = retain(EXAM_SIM_SUSPENDED_KEY);
+    // A retained mirror is not a usable receipt if an older head or pointer
+    // still wins normal recovery. Preserve every copy, but keep this exam open.
+    if ((ownerSaved || legacySaved || (runSaved && pointerSaved))
+      && JSON.stringify(readSuspendedBlock(owner)) === serialized) return;
     throw new Error("The browser did not retain the suspended exam.");
   } catch {
     throw new Error("Your exam could not be saved. Keep this window open and try again, or finish the block to save your answers.");
@@ -239,22 +249,47 @@ export function writeSuspendedBlock(block: SuspendedBlock | null): void {
 
 /** Clear only the run whose durable workspace save was confirmed. A legacy
  * snapshot with no id, or a different tab's id, is deliberately preserved. */
-export function clearSuspendedBlock(runId: string): void {
-  const runKey = suspendedRunKey(runId);
-  try { localStorage.removeItem(runKey); } catch { /* best effort after the durable save */ }
+export function clearSuspendedBlock(runId: string, owner: QuizRecoveryOwner | undefined): void {
+  if (!owner || owner.accountOwner !== getQuestionAttachmentScope().owner) return;
   try {
-    if (sessionStorage.getItem(EXAM_SIM_RUN_ID_KEY) === runId) sessionStorage.removeItem(EXAM_SIM_RUN_ID_KEY);
-  } catch { /* optional per-tab pointer */ }
-  try {
-    const legacyRaw = localStorage.getItem(EXAM_SIM_SUSPENDED_KEY);
-    if (legacyRaw !== null) {
-      const legacy = parseSuspendedBlock(legacyRaw);
-      if (!legacy || legacy.runId !== runId) return;
+    for (const key of [suspendedBlockRunKey(runId, owner), `${EXAM_SIM_RUN_PREFIX}${runId}`]) {
+      if (ownedSuspendedBlock(localStorage.getItem(key), owner)?.runId === runId) localStorage.removeItem(key);
     }
-    const replacement = anotherSuspendedBlock(runKey);
-    if (replacement) localStorage.setItem(EXAM_SIM_SUSPENDED_KEY, JSON.stringify(replacement));
-    else localStorage.removeItem(EXAM_SIM_SUSPENDED_KEY);
-  } catch { /* best effort after the durable save */ }
+    try {
+      const key = suspendedPointerKey(owner);
+      if (sessionPointer(key) === runId) sessionStorage.removeItem(key);
+    } catch { /* Optional tab pointer cannot prevent retiring owned mirrors. */ }
+    const replacement = anotherSuspendedBlock(runId, owner);
+    for (const key of [suspendedBlockOwnerKey(owner), EXAM_SIM_SUSPENDED_KEY]) {
+      if (ownedSuspendedBlock(localStorage.getItem(key), owner)?.runId !== runId) continue;
+      if (replacement) localStorage.setItem(key, JSON.stringify(replacement));
+      else localStorage.removeItem(key);
+    }
+  } catch { /* Preserve bytes whenever storage or ownership is uncertain. */ }
+}
+
+/** Upgrade and previous local-profile copies are download-only. Never infer
+ * ownership from shared question identities or the currently signed-in user. */
+export function readUnownedSuspendedRecovery(owner?: QuizRecoveryOwner): {
+  raw: string; snapshot: SuspendedBlock; reason: "unassigned" | "local-profile";
+} | undefined {
+  try {
+    const keys = [EXAM_SIM_SUSPENDED_KEY];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(EXAM_SIM_RUN_PREFIX)
+        || (owner?.accountOwner === "device" && key?.startsWith(`${EXAM_SIM_SUSPENDED_KEY}:owner:device:`))) keys.push(key);
+    }
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      const snapshot = parseSuspendedBlock(raw);
+      if (!raw || !snapshot) continue;
+      if (snapshot.recoveryOwner === undefined) return { raw, snapshot, reason: "unassigned" };
+      if (owner?.accountOwner === "device" && snapshot.recoveryOwner.accountOwner === "device"
+        && !sameQuizRecoveryOwner(snapshot.recoveryOwner, owner)) return { raw, snapshot, reason: "local-profile" };
+    }
+  } catch { /* Unreadable bytes remain untouched. */ }
+  return undefined;
 }
 
 export interface ExamSimPrefs {
