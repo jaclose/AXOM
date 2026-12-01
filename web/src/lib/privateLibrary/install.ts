@@ -363,7 +363,12 @@ export interface LibraryInstallation {
   questionIds: string[];
   setIds: string[];
 }
-export interface LibraryInstallScope { key: string; assertCurrent: () => void }
+export interface LibraryInstallScope {
+  key: string;
+  assertCurrent: () => void;
+  /** Isolate a projected copy's review documents without changing source or question identities. */
+  reviewNamespace?: string;
+}
 /** Only the authenticated academic reader supplies this reconciliation. A
  * local ZIP still uses the conservative, learner-owned review merge. */
 export interface LibrarySourceUpdate {
@@ -380,19 +385,20 @@ export interface LibraryInstallOptions {
   reconcileSource?: (bank: PreparedBank, catalog: PrivateLibraryCatalog,
     source: PrivateLibraryCatalog["sources"][number], storedReview?: SourceDocument, reviewId?: string) => Promise<LibrarySourceUpdate | undefined>;
 }
-let installing: { read: LibraryReader; key?: string; options: LibraryInstallOptions; cacheOriginals: boolean; promise: Promise<LibraryInstallation> } | undefined;
+let installing: { read: LibraryReader; key?: string; reviewNamespace?: string; options: LibraryInstallOptions; cacheOriginals: boolean; promise: Promise<LibraryInstallation> } | undefined;
 /** Same canonical import as file review. Each completed source is durable; retry repairs missing media. */
 export function installPrivateLibrary(read: LibraryReader, progress: (message: string) => void = () => {}, scope?: LibraryInstallScope, options: LibraryInstallOptions = {}): Promise<LibraryInstallation> {
   const cacheOriginals = options.cacheOriginals !== false;
   if (installing) return installing.read === read && installing.key === scope?.key && installing.cacheOriginals === cacheOriginals
+    && installing.reviewNamespace === scope?.reviewNamespace
     && installing.options.reconcileSource === options.reconcileSource ? installing.promise
     : Promise.reject(new Error("Another library download is being saved. Wait for it to finish, then retry."));
-  const promise = install(read, progress, scope?.assertCurrent ?? (() => {}), cacheOriginals, options.reconcileSource).finally(() => { installing = undefined; });
-  installing = { read, key: scope?.key, options, cacheOriginals, promise };
+  const promise = install(read, progress, scope?.assertCurrent ?? (() => {}), cacheOriginals, options.reconcileSource, scope?.reviewNamespace).finally(() => { installing = undefined; });
+  installing = { read, key: scope?.key, reviewNamespace: scope?.reviewNamespace, options, cacheOriginals, promise };
   return promise;
 }
 async function install(read: LibraryReader, progress: (message: string) => void, assertCurrent: () => void, cacheOriginals: boolean,
-  reconcileSource?: LibraryInstallOptions["reconcileSource"]): Promise<LibraryInstallation> {
+  reconcileSource?: LibraryInstallOptions["reconcileSource"], reviewNamespace?: string): Promise<LibraryInstallation> {
   const currentStore = () => {
     assertCurrent();
     // Keep the original action identities: the canonical importer uses them to
@@ -472,13 +478,14 @@ async function install(read: LibraryReader, progress: (message: string) => void,
       const reviews = new Map(currentStore().documents.map(document => [document.id, document]));
       for (const [id, document] of pendingDocuments) reviews.set(id, document);
       const legacyId = `private-review-${source.checksum}`;
-      const scopedId = bankReviewDocumentId(source.checksum, bankId);
-      const legacy = reviews.get(legacyId);
+      const scopedId = `${reviewNamespace ? `${reviewNamespace}:` : ""}${bankReviewDocumentId(source.checksum, bankId)}`;
+      // A visitor subset must never merge with or replace the full private review.
+      const legacy = reviewNamespace ? undefined : reviews.get(legacyId);
       const scoped = reviews.get(scopedId);
       const matchingLegacy = legacy && readPreparedBank(JSON.parse(legacy.rawText)).pkg.manifest.bank.id === bankId ? legacy : undefined;
       if (matchingLegacy && scoped) throw new Error("Two saved reviews claim this bank. Keep both copies and reconcile them before reinstalling.");
       const storedReview = scoped ?? matchingLegacy;
-      const reviewId = storedReview?.id ?? (legacy ? scopedId : legacyId);
+      const reviewId = storedReview?.id ?? (reviewNamespace || legacy ? scopedId : legacyId);
       report("checking saved source review");
       const sourceUpdate = await reconcileSource?.(incomingBank, catalog, source, storedReview, reviewId);
       const bank = sourceUpdate?.bank ?? (storedReview
