@@ -117,6 +117,10 @@ async function assertPreviewPinsAndReleases(page: Page) {
   await surface.evaluate(element => { element.scrollTop = 0; });
 }
 for (const width of [1440, 390]) test(`communications, privacy and Pulse at ${width}px`, async ({ page }) => {
+  // This journey covers three pages, full-page screenshots and three 1080x1350
+  // image exports. Allow artifact work on shared graphics without relaxing the
+  // individual UI assertions or the save-path response ceilings.
+  test.setTimeout(120_000);
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   const errors: string[] = []; page.on("pageerror", e => errors.push(e.message)); page.on("console", msg => { if (["error", "warning"].includes(msg.type())) errors.push(msg.text()); });
   await setup(page);

@@ -20,6 +20,7 @@ type CloseoutWindow = Window & {
   __AXOM_DEV__: Promise<Dev>;
   __closeoutReplacement?: NoctyriumState;
   __closeoutHeldCompletions?: number;
+  __closeoutDiagnostics?: Array<Record<string, unknown>>;
   __releaseCloseoutCompletion?: () => void;
 };
 
@@ -29,6 +30,11 @@ const viewports = [
 ] as const;
 
 test.use({ serviceWorkers: "block" });
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus || page.isClosed()) return;
+  const events = await page.evaluate(() => (window as CloseoutWindow).__closeoutDiagnostics ?? []);
+  await testInfo.attach("closeout-save-events", { body: JSON.stringify(events, null, 2), contentType: "application/json" });
+});
 
 for (const viewport of viewports) for (const transition of ["account-change", "same-profile-restore"] as const) {
   test(`Closeout retains a pending draft across ${transition} at ${viewport.width}px`, async ({ page, baseURL }, testInfo) => {
@@ -139,12 +145,42 @@ async function prepare(page: Page, baseURL: string, viewport: (typeof viewports)
 }
 
 async function holdNextSaveReceipt(page: Page) {
-  return page.evaluate(async () => {
+  return page.evaluate(async oneWin => {
     const target = window as CloseoutWindow;
     const dev = await target.__AXOM_DEV__;
     await dev.flushVault();
     target.__closeoutReplacement = JSON.parse(JSON.stringify(dev.useStore.getState())) as NoctyriumState;
     const descriptor = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, "oncomplete")!;
+    const nativePut = IDBObjectStore.prototype.put;
+    const transactions = new WeakMap<IDBTransaction, { keys: string[]; hasCloseout: boolean }>();
+    const events = target.__closeoutDiagnostics = [] as Array<Record<string, unknown>>;
+    const record = (event: Record<string, unknown>) => {
+      const state = dev.useStore.getState();
+      events.push({ at: performance.now(), day: state.activeDayKey, profile: state.profile.userId, route: location.hash, ...event });
+    };
+    for (const type of ["mousedown", "click"]) document.addEventListener(type, event => {
+      record({ type, button: (event.target as Element)?.closest?.("button")?.textContent });
+    }, true);
+    let dialogVisible = true;
+    const observer = new MutationObserver(() => {
+      const visible = [...document.querySelectorAll('[role="dialog"]')].some(dialog => dialog.textContent?.includes("Daily closeout"));
+      if (visible !== dialogVisible) { dialogVisible = visible; record({ type: "dialog", visible }); }
+    });
+    observer.observe(document.body, { subtree: true, childList: true });
+    IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+      if (this.name === "state") {
+        const receipt = transactions.get(this.transaction) ?? { keys: [], hasCloseout: false };
+        receipt.keys.push(String(key));
+        if (typeof value === "string") {
+          try {
+            const snapshot = JSON.parse(value) as { state?: { closeouts?: Array<{ oneWin?: string }> } };
+            receipt.hasCloseout ||= snapshot.state?.closeouts?.some(closeout => closeout.oneWin === oneWin) ?? false;
+          } catch { /* A non-workspace state value does not identify this save. */ }
+        }
+        transactions.set(this.transaction, receipt);
+      }
+      return nativePut.call(this, value, key);
+    };
     const completions: Array<() => void> = [];
     let held = false;
     Object.defineProperty(IDBTransaction.prototype, "oncomplete", {
@@ -153,8 +189,13 @@ async function holdNextSaveReceipt(page: Page) {
         if (!listener || held || this.mode !== "readwrite" || !this.objectStoreNames.contains("state")) {
           descriptor.set!.call(this, listener); return;
         }
-        held = true;
         descriptor.set!.call(this, (event: Event) => {
+          const receipt = transactions.get(this);
+          record({ type: "transaction", ...receipt });
+          // A scheduled profile/clock write may race the button. Hold only the
+          // real transaction containing this exact submitted closeout.
+          if (held || !receipt?.hasCloseout) { listener.call(this, event); return; }
+          held = true;
           completions.push(() => listener.call(this, event));
           target.__closeoutHeldCompletions = completions.length;
         });
@@ -162,11 +203,12 @@ async function holdNextSaveReceipt(page: Page) {
     });
     target.__releaseCloseoutCompletion = () => {
       Object.defineProperty(IDBTransaction.prototype, "oncomplete", descriptor);
+      IDBObjectStore.prototype.put = nativePut;
       for (const complete of completions.splice(0)) complete();
       target.__closeoutHeldCompletions = 0;
     };
     return dev.useStore.getState().activeDayKey;
-  });
+  }, WIN);
 }
 
 function collectIssues(page: Page) {
