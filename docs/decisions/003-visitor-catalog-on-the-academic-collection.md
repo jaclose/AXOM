@@ -8,6 +8,8 @@ authority: canonical
 **Status:** decided 2026-11-14 on branch `claude/public-catalog-20261113`, base
 `9f6b381f`. Built and tested locally. Not applied to the hosted database and not
 released; see [academic collection](../features/academic-library.md#visitors-without-an-account).
+[Decision 005](005-visitors-practice-from-a-released-copy.md) supersedes its account rule for
+the questions and figures of a released copy.
 
 **Context:** Visitors without an account must be able to browse the reviewed course
 catalog. Two academic stores exist in the hosted schema. The release catalog

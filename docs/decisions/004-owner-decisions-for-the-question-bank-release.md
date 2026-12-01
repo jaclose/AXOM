@@ -59,8 +59,8 @@ superseded passages are listed at the end.
 - Decision 003 gives visitors catalog metadata and plan text only; questions,
   images and source files stay behind accounts. Decision 1 needs visitors to
   practice, so the offered revision's questions and figures need a visitor read
-  path bound to that exact revision and to decision 10. It is not built yet, and it
-  is the next server change for the release.
+  path bound to that exact revision and to decision 10:
+  [decision 005](005-visitors-practice-from-a-released-copy.md).
 - Decision 13 is implemented with a vault stall budget and interface ceilings. In
   the Journal, a page turn whose save is not confirmed in time stays on the page
   with "Not saved yet · Retry", so the page keeps its unload warning; leaving the
