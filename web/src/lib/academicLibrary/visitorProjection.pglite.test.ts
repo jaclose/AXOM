@@ -81,7 +81,7 @@ const visitorFiles = (): FileRow[] => [
   { path: "visitor/banks/assets/figure.png", ...FIGURE },
 ];
 
-interface SeedOptions { collection?: string; ready?: number; files?: FileRow[]; plan?: string; share?: boolean; owner?: string }
+interface SeedOptions { collection?: string; ready?: number; files?: FileRow[]; plan?: string; share?: boolean; owner?: string; finish?: boolean }
 interface Seeded { collection: string; revision: string; files: FileRow[]; contentHash: string }
 
 async function seed(options: SeedOptions = {}): Promise<Seeded> {
@@ -96,7 +96,7 @@ async function seed(options: SeedOptions = {}): Promise<Seeded> {
       JSON.stringify({ sourceChecksums: [hash(randomUUID())] }), JSON.stringify(files), contentHash, collection,
     ]);
   await upload(created.value.revision_id, collection, files, owner);
-  await as(owner, "select public.academic_finish_revision($1)", [created.value.revision_id]);
+  if (options.finish !== false) await as(owner, "select public.academic_finish_revision($1)", [created.value.revision_id]);
   if (options.share !== false) await as(owner, "select public.academic_set_visibility($1,'shared')", [collection]);
   return { collection, revision: created.value.revision_id, files, contentHash };
 }
@@ -484,6 +484,24 @@ describe("what a visitor can read", () => {
 });
 
 describe("the migration files", () => {
+  it("finishes only a visitor successor of the expected current revision", async () => {
+    const base = await seed();
+    const pending = await seed({ collection: base.collection, finish: false });
+    const latest = await seed({ collection: base.collection });
+    expect(await scalar("select status from public.academic_revisions where id=$1", [pending.revision])).toBe("uploading");
+    await expect(as(OWNER, "select public.academic_finish_visitor_revision($1,$2)", [pending.revision, base.revision]))
+      .rejects.toThrow(/changed/);
+    expect(await scalar("select current_revision_id from public.academic_collections where id=$1", [base.collection])).toBe(latest.revision);
+    await expect(as(LEARNER, "select public.academic_finish_visitor_revision($1,$2)", [pending.revision, latest.revision])).rejects.toEqual(refused("42501"));
+    await expect(visitor("select public.academic_finish_visitor_revision($1,$2)", [pending.revision, latest.revision])).rejects.toEqual(refused("42501"));
+    const fresh = await seed({ collection: base.collection, finish: false });
+    await as(OWNER, "select public.academic_finish_visitor_revision($1,$2)", [fresh.revision, latest.revision]);
+    expect(await scalar("select status from public.academic_revisions where id=$1", [fresh.revision])).toBe("ready");
+    expect(await scalar("select current_revision_id from public.academic_collections where id=$1", [base.collection])).toBe(fresh.revision);
+    await as(OWNER, "select public.academic_finish_visitor_revision($1,$2)", [fresh.revision, latest.revision]);
+    expect(await scalar("select current_revision_id from public.academic_collections where id=$1", [base.collection])).toBe(fresh.revision);
+  });
+
   it("refuses a database without the visitor catalog, and Storage drift", async () => {
     const bare = await supabasePlatform();
     try {

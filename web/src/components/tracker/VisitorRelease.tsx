@@ -52,7 +52,7 @@ export function VisitorRelease({ course, accountId, onSaved }: { course: Academi
     // A changed source selection invalidates the old copy even if preparing its
     // replacement fails. Keep the source list so the owner can correct it.
     setSuccessor(undefined); setCheck(undefined); setAttested(false);
-    const prepared = await prepareVisitorSuccessor(course, accountId, skip);
+    const prepared = await prepareVisitorSuccessor(course, accountId, skip, [email, displayName].filter(Boolean));
     setSources(prepared.report.sources); setSuccessor(prepared);
   });
   const save = () => run("Saving the visitor copy…", async () => {

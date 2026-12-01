@@ -23,7 +23,7 @@ export function VisitorReleaseBatch({ courses, accountId, onReleased }: { course
   useEffect(() => () => controller.current?.abort(), []);
   // A check names exact revisions; a refreshed course list needs a fresh check.
   const revisions = courses.map((course) => course.current_revision_id).join(" ");
-  useEffect(() => { setBatch(undefined); setAttested(false); }, [revisions]);
+  useEffect(() => { controller.current?.abort(); setBatch(undefined); setAttested(false); }, [revisions, accountId]);
 
   const candidates = visitorCandidates(courses);
   if (!candidates.length) return null;

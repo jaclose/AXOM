@@ -104,6 +104,22 @@ export async function uploadVisitorSuccessor(successor: VisitorSuccessor, accoun
   const { client, assertCurrent } = operation;
   const { course, base } = successor;
   await assertCurrent();
+  const current = await client.from("academic_collections").select("current_revision_id").eq("id", course.id).single();
+  if (current.error || !current.data?.current_revision_id) throw new Error("The course changed. Prepare its visitor copy again.");
+  if (current.data.current_revision_id !== base.id) {
+    // A finish may commit before its response is lost. Resume only the exact
+    // prepared successor; an unrelated newer revision must stay current.
+    const completed = await client.from("academic_revisions").select("id,collection_id,content_hash,status")
+      .eq("id", current.data.current_revision_id).single();
+    await assertCurrent();
+    if (!completed.error && completed.data?.collection_id === course.id && completed.data.content_hash === successor.contentHash && completed.data.status === "ready") {
+      const reader = await academicLibraryReader(client, completed.data.id, { includeVisitor: true });
+      await assertCurrent();
+      if (JSON.stringify(reader.files.map(entryOf).sort(byPath)) === JSON.stringify(successor.manifest)) return completed.data.id;
+    }
+    throw new Error("The course changed. Prepare its visitor copy again.");
+  }
+  await assertCurrent();
   if (successor.stored) return base.id;
   const { data, error } = await client.rpc("academic_create_revision", {
     metadata: { title: course.title, module: course.module, term: course.term, academic_term: course.academic_term, cohort: course.cohort,
@@ -125,7 +141,8 @@ export async function uploadVisitorSuccessor(successor: VisitorSuccessor, accoun
     }
   }
   await assertCurrent();
-  const finished = await client.rpc("academic_finish_revision", { revision: created.revision_id });
+  const finished = await client.rpc("academic_finish_visitor_revision", { revision: created.revision_id, expected_base: base.id });
+  if (finished.error?.code === "40001") throw new Error("The course changed during the upload. Prepare its visitor copy again; the newer course is unchanged.");
   if (finished.error) throw new Error("The visitor copy was uploaded but not acknowledged. Retry to finish it.");
   await assertCurrent();
   const index = await client.from("academic_files").select("revision_id", { count: "exact", head: true }).eq("revision_id", created.revision_id);
