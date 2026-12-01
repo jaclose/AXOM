@@ -69,36 +69,59 @@ account's permissioned collection when signed in and `academic_public_catalog` w
 not, and one page never mixes the two. Opening an offered course shows a read-only
 weekly plan (`PublicCoursePlan`). An activity the plan does not place in a week stays
 under "No stated week", and an activity AXOM placed by ordering is marked tentative.
-The preview saves nothing. Loading the course and practising its questions remain
-account actions, one sign-in away.
+The preview itself saves nothing. Loading the course into the tracker and keeping
+progress on every device remain account actions, one sign-in away.
 
-A visitor receives the course title, module, term, academic term, cohort, the count
-of reviewed questions, the source revision label and the plan text. A visitor never
-receives the owner, a reviewer, sharing or review state, pending-review counts,
-revision provenance, question bodies, images or source files. No Storage policy
-changes.
+A released course also offers **Practice** (`VisitorPractice`). `visitorLibrary.ts`
+lists the released files, binds the list to the released hash, checks every byte and
+installs the copy into the local workspace through the same installer as any course.
+Answers stay on the device. A download that takes longer than five seconds says so and
+leaves the page usable. It refuses to run while someone is signed in, and a file that
+fails its check leaves no record of a download.
 
-Offering is a decision in Course Library > a course > Sharing settings, shown only to
-an academic reviewer who owns the course. It applies to the exact revision on
-screen and requires an approved course shared with every signed-in account. A
-contributor's course cannot be offered, because nothing records that contributor's
-consent to an audience without accounts. The owner or any reviewer can end an offer.
-An offer also ends by itself when the course is withdrawn, stops being shared, loses
-its approval or gets a new current revision, and it does not come back when that
-state is restored: a reviewer must offer the course again. Every decision is
-appended to `academic_public_offer_log`, which no client role can read.
+A visitor receives the course title, module, term, academic term, cohort, the count of
+questions in the visitor copy, the source revision label and the plan text, and for a
+released course the copy: each question's stem, choices, key, explanation, curator
+teaching and the figures it uses. A visitor never receives the owner, a reviewer,
+sharing or review state, held questions, questions of a private origin, source text,
+originals, whole source pages, review flags, teaching excerpts or provenance notes.
+Who may see a question is decided by where it came from, one line per origin in
+`originScope.ts`; the narrowest signal wins.
 
-Forward migration `20261113220000_academic_public_catalog.sql` adds the nullable
-`academic_collections.public_revision_id`, the log table, a guard trigger and the
-functions `academic_is_public`, `academic_offer_publicly`, `academic_public_catalog`
-and `academic_public_course`. It rewrites no existing row, policy, grant or function.
-`publicCatalog.pglite.test.ts` replays the academic migrations and proves the rules
-above as the anonymous, learner, contributor and reviewer roles. Until the migration
-is applied to a database, the client reads the missing functions as an empty catalog
-and offers no control, so the code can be released first. The reasoning is in
-[decision 003](../decisions/003-visitor-catalog-on-the-academic-collection.md). This
-is local evidence only: the migration is not applied to the hosted project and no
-course has been offered.
+Releasing is a decision in Course Library > a course > Sharing settings, shown only to
+an academic reviewer who owns the course. A contributor's course cannot be offered,
+because nothing records that contributor's consent to an audience without accounts.
+
+- **A course with questions** is released through its copy (`VisitorRelease`,
+  `visitorSuccessor.ts`): prepare it, see what each source offers and why something
+  stays private, keep a source back, save the copy as a successor revision, let the
+  stored result be read back and audited, then approve and offer it in one action.
+  Saving makes the revision pending, so signed-in learners do not see the course until
+  the release. An interrupted release resumes on the stored copy. Nothing is written
+  on a backend that cannot release it.
+- **A course without questions** keeps the one-call offer of its exact approved,
+  shared revision.
+
+The owner or any reviewer can end an offer. It also ends by itself when the course is
+withdrawn, stops being shared, loses its approval or gets a new current revision, and
+it does not come back when that state is restored: a reviewer must offer the course
+again. Every decision is appended to `academic_public_offer_log`, which no client role
+can read.
+
+Migration `20261113220000_academic_public_catalog.sql` adds the offer pointer, log,
+guard and public catalog functions. `20261129120000_academic_visitor_projection.sql`
+adds the copy's shape rules, its hash binding and the release, and
+`20261129120100_academic_visitor_storage_read.sql` lets the anonymous role read exactly
+the objects of the copy offered at that moment. `publicCatalog.pglite.test.ts` and
+`visitorProjection.pglite.test.ts` replay the migrations and prove the rules as the
+anonymous, learner, contributor, reviewer and owner roles; `visitorInstall.test.ts`
+proves the real projection, reader and installer end to end. Until the migrations are
+applied, the client reads the missing functions as an empty catalog and offers no
+control, so the code is released first. The reasoning is in
+[decision 003](../decisions/003-visitor-catalog-on-the-academic-collection.md) and
+[decision 005](../decisions/005-visitors-practice-from-a-released-copy.md). This is
+local evidence only: no migration is applied to the hosted project and no course has
+been offered.
 
 ### Submitted course review
 
