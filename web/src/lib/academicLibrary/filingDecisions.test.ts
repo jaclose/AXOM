@@ -36,6 +36,16 @@ async function review(fixture: Fixture, choices: Choice[]) {
   return { worksheet, decisions, apply };
 }
 
+// Replace a byte inside an otherwise valid JSON string, preserving a parseable
+// JSON document under a lossy decoder. Hash the actual malformed bytes in review().
+function corruptText(bytes: Uint8Array, marker: string): Uint8Array {
+  const offset = new TextDecoder().decode(bytes).indexOf(marker);
+  if (offset < 0) throw new Error("Synthetic marker missing");
+  const copy = bytes.slice();
+  copy[offset] = 0x80;
+  return copy;
+}
+
 describe("filing decisions from the unfiled source review", () => {
   it("files a reviewed source through an envelope and keeps original bank and question scopes", async () => {
     const fixture = await library();
@@ -60,6 +70,32 @@ describe("filing decisions from the unfiled source review", () => {
     const ncrs = plan.courses.filter(course => course.module === "NCRS");
     const upload = await publicationJobs(read, inventory, ncrs).jobs[0].prepare();
     expect(upload.metadata).toMatchObject({ term: "Term 4", module: "NCRS", ready_questions: 2 });
+  });
+
+  it.each(["catalog.json", "bank"] as const)("rejects hash-matched malformed %s before virtual filing", async target => {
+    const fixture = await library();
+    const path = target === "bank" ? fixture.catalog.sources.find(row => row.name === "unfiled-pq.pdf")!.bankFile! : target;
+    const bytes = corruptText(fixture.files.get(path)!, target === "bank" ? "Synthetic stem" : "Validated package");
+    fixture.files.set(path, bytes);
+    const before = bytes.slice();
+    const reviewed = await review(fixture, [{ name: "unfiled-pq.pdf", action: "correct", term: "Term 4", module: "NCRS" }]);
+    await expect(reviewed.apply()).rejects.toThrow(/Invalid UTF-8/);
+    expect(fixture.files.get(path)).toEqual(before);
+  });
+
+  it("accepts a real replacement character and a leading BOM without changing source bytes", async () => {
+    const fixture = await library();
+    const path = fixture.catalog.sources.find(row => row.name === "unfiled-pq.pdf")!.bankFile!;
+    const raw = JSON.parse(new TextDecoder().decode(fixture.files.get(path)));
+    raw.sourceText.rawText = "Valid \uFFFD Ω teaching";
+    const bytes = new TextEncoder().encode("\uFEFF" + JSON.stringify(raw));
+    fixture.files.set(path, bytes);
+    const reviewed = await review(fixture, [{ name: "unfiled-pq.pdf", action: "correct", term: "Term 4", module: "NCRS" }]);
+    const { read } = await reviewed.apply();
+    const catalog = JSON.parse(new TextDecoder().decode(await read("catalog.json"))) as PrivateLibraryCatalog;
+    const virtual = JSON.parse(new TextDecoder().decode(await read(catalog.sources.find(row => row.name === "unfiled-pq.pdf")!.bankFile!)));
+    expect(virtual.sourceText.rawText).toBe(raw.sourceText.rawText);
+    expect(await read(path)).toEqual(bytes);
   });
 
   it("accepts only the matching proposal and leaves a kept source unfiled", async () => {

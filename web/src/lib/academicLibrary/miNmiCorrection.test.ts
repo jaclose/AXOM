@@ -108,6 +108,52 @@ describe("the exact owner-confirmed MI to NMI correction", () => {
       readMiNmiDecision({ ...decision, plans: [] }))).rejects.toThrow(/exact owner-reviewed inventory/);
   });
 
+  it.each(["original catalog", "current catalog", "bank", "template"] as const)("rejects hash-matched malformed %s before MI virtualization", async target => {
+    const { prepared, decision, miBankPath } = await fixture();
+    const malformed = (text: string, marker: string) => {
+      const offset = text.indexOf(marker);
+      if (offset < 0) throw new Error("Synthetic marker missing");
+      const bytes = new TextEncoder().encode(text);
+      bytes[offset] = 0x80;
+      return bytes;
+    };
+    const original = prepared.read;
+    let current = prepared.read;
+    let path = "catalog.json";
+    if (target === "original catalog" || target === "current catalog") {
+      const bytes = malformed(decode(prepared.files.get(path)!), "Validated package");
+      if (target === "original catalog") {
+        prepared.files.set(path, bytes);
+        decision.catalogSha256 = await hex(bytes);
+      } else current = async name => name === path ? bytes : prepared.read(name);
+    } else if (target === "bank") {
+      path = miBankPath;
+      const bytes = malformed(decode(prepared.files.get(path)!), "Synthetic stem");
+      prepared.files.set(path, bytes);
+      decision.sources[0].bankSha256 = await hex(bytes);
+    } else {
+      const bytes = malformed("T5 - MI - Lectures:\nWeek 2:\nLecture 01 Synthetic conduction [Lecture]\n", "Synthetic");
+      const checksum = await hex(bytes);
+      path = `templates/${checksum}.txt`;
+      const sourceFile = `sources/${checksum}.txt`;
+      prepared.files.set(path, bytes);
+      prepared.files.set(sourceFile, bytes);
+      prepared.catalog.templates.push({ file: path, name: "MI synthetic plan.txt", checksum });
+      prepared.catalog.sources.push({ id: `source-${checksum}`, name: "MI synthetic plan.txt",
+        sourcePath: "MI/synthetic plan.txt", checksum, module: "MI", status: "reference/template-only",
+        reason: "Synthetic test plan", originalFile: sourceFile, ready: 0, review: 0 });
+      prepared.files.set("catalog.json", encode(prepared.catalog));
+      decision.catalogSha256 = await hex(prepared.files.get("catalog.json")!);
+      decision.sources.push({ sourceId: `source-${checksum}`, sourceChecksum: checksum, bankSha256: null });
+      decision.plans.push({ templateFile: path, templateSha256: checksum });
+    }
+    const before = new Map([...prepared.files].map(([name, bytes]) => [name, bytes.slice()]));
+    const currentBefore = (await current(path)).slice();
+    await expect(applyMiNmiDecision(original, current, readMiNmiDecision(decision))).rejects.toThrow(/Invalid UTF-8/);
+    expect(await current(path)).toEqual(currentBefore);
+    expect(prepared.files).toEqual(before);
+  });
+
   it("rejects incomplete, altered and ambiguous source decisions", async () => {
     const { prepared, decision, miBankPath } = await fixture();
     await expect(applyMiNmiDecision(prepared.read, prepared.read,

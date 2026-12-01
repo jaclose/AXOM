@@ -12,7 +12,7 @@ import {
   PUBLICATION_INPUT_LIMITS, planPublication, publicationCatalogId, publicationJobs, readPublicationInventory,
   type PlannedCourse, type PublicationInventory,
 } from "../../lib/academicLibrary/publication";
-import { folderLibraryReader, zipLibraryReader, type LibraryReader } from "../../lib/privateLibrary/install";
+import { decodeLibraryText, folderLibraryReader, zipLibraryReader, type LibraryReader } from "../../lib/privateLibrary/install";
 import type { ReviewedFiling } from "../../lib/privateLibrary/types";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { TechnicalDetails } from "../shell/TechnicalDetails";
@@ -20,7 +20,7 @@ import { GButton, GhostButton, Tag } from "../ui/primitives";
 
 type Term = ReviewedFiling["term"];
 const TERMS: Term[] = ["Term 1", "Term 2", "Term 3", "Term 4", "Term 5"];
-/** Source files a course leaves on this device because of type or size limits. */
+/** Originals omitted from upload because of type or size limits. */
 interface KeptFiles { keptLocal?: number; overLimit?: number }
 type CourseState =
   | { state: "checked"; ready: number; review: number; missingExplanations: number; files: number; bytes: number } & KeptFiles
@@ -89,22 +89,28 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
 
   async function selectWorksheet(file: File) {
     if (!current || busy || current.filing) return;
-    setError("");
+    const scope = academicAccountScope(current.accountId);
+    const abort = new AbortController();
+    controller.current = abort;
+    setBusy("reading"); setError("");
     try {
-      const proposals = readFilingProposals(JSON.parse(await file.text()));
+      const proposals = readFilingProposals(JSON.parse(decodeLibraryText(new Uint8Array(await file.arrayBuffer()))));
+      scope.assertCurrent();
+      if (abort.signal.aborted) throw new Error("Reading stopped. Nothing was uploaded.");
       setWorksheet({ name: file.name, proposals });
     } catch (cause) {
-      setWorksheet(undefined);
-      setError(cause instanceof Error ? cause.message : "The review worksheet could not be read.");
-    }
+      setError(abort.signal.aborted ? "Reading stopped. Nothing was uploaded."
+        : cause instanceof Error ? cause.message : "The review worksheet could not be read.");
+    } finally { scope.dispose(); setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
   }
 
   /** Apply decisions only with their matching worksheet; remove them with no file. */
   async function decide(file?: File) {
     if (!current || busy) return;
+    const scope = academicAccountScope(current.accountId);
     const abort = new AbortController();
     controller.current = abort;
-    setBusy("reading"); setError(""); setResults({});
+    setBusy("reading"); setError("");
     setProgress(file ? "Applying filing decisions…" : "Removing filing decisions…");
     try {
       let read = current.base;
@@ -112,11 +118,15 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
       if (file) {
         if (!worksheet) throw new Error("Add the matching unfiled source review worksheet first.");
         let parsed: unknown;
-        try { parsed = JSON.parse(await file.text()); }
+        const text = decodeLibraryText(new Uint8Array(await file.arrayBuffer()));
+        try { parsed = JSON.parse(text); }
         catch (cause) { throw new Error("This file is not a filing decisions export. Export the decisions again from the review page.", { cause }); }
         ({ read, summary: filing } = await applyFilingDecisions(current.base, readFilingDecisions(parsed), worksheet.proposals));
       }
       const inventory = await readPublicationInventory(read, setProgress, abort.signal);
+      scope.assertCurrent();
+      if (abort.signal.aborted) throw new Error("Reading stopped. Nothing was uploaded.");
+      setResults({});
       setLibrary({ ...current, read, inventory, filing, corrected: undefined, beforeCorrection: undefined });
       setConfirmedTerms({});
       setSelected(new Set(planPublication(inventory).courses.filter(usefulByDefault).map(course => course.catalogId)));
@@ -125,23 +135,27 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
       setProgress("");
       setError(abort.signal.aborted ? "Reading stopped. Nothing was uploaded."
         : cause instanceof Error ? cause.message : "The filing decisions could not be applied.");
-    } finally { setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
+    } finally { scope.dispose(); setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
   }
 
   /** Compose this exact owner decision over any already-applied Unfiled filing. */
   async function correctMi(file?: File) {
     if (!current || busy) return;
+    const scope = academicAccountScope(current.accountId);
     const abort = new AbortController();
     controller.current = abort;
-    setBusy("reading"); setError(""); setResults({});
+    setBusy("reading"); setError("");
     setProgress(file ? "Checking the MI to NMI decision…" : "Removing the MI to NMI decision…");
     try {
       const beforeCorrection = current.beforeCorrection ?? current.read;
       const corrected = file
-        ? await applyMiNmiDecision(current.base, beforeCorrection, readMiNmiDecision(JSON.parse(await file.text())))
+        ? await applyMiNmiDecision(current.base, beforeCorrection, readMiNmiDecision(JSON.parse(decodeLibraryText(new Uint8Array(await file.arrayBuffer())))))
         : undefined;
       const read = corrected?.read ?? beforeCorrection;
       const inventory = await readPublicationInventory(read, setProgress, abort.signal);
+      scope.assertCurrent();
+      if (abort.signal.aborted) throw new Error("Reading stopped. Nothing was uploaded.");
+      setResults({});
       setLibrary({ ...current, read, inventory, corrected: corrected?.summary,
         beforeCorrection: corrected ? beforeCorrection : undefined });
       setConfirmedTerms({});
@@ -151,7 +165,7 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
       setProgress("");
       setError(abort.signal.aborted ? "Reading stopped. Nothing was uploaded."
         : cause instanceof Error ? cause.message : "The MI to NMI decision could not be applied.");
-    } finally { setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
+    } finally { scope.dispose(); setBusy(undefined); if (controller.current === abort) controller.current = undefined; }
   }
 
   function confirmTerm(moduleKey: string, term: Term, previous?: string) {
@@ -403,7 +417,7 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
           <span>I have the right to share this course material with every AXOM account.</span></label>}
         <p>{share ? "Other accounts cannot find these courses until an academic reviewer checks and approves the stored revision. " : ""}Answers, notes and progress are never shared.</p>
       </fieldset>
-      <p className="academic-publisher-hint">Checking reads and verifies every selected course on this device, exactly as publishing will. Nothing is uploaded until you publish.</p>
+      <p className="academic-publisher-hint">Checking verifies the files included for each selected course, exactly as publishing will. Omitted originals are reported separately. Nothing is uploaded until you publish.</p>
       <div className="academic-publisher-actions">
         <GButton disabled={Boolean(busy) || !chosen.length} onClick={() => void check()}>
           <ListChecks size={ICON_SIZE.emphasis} /> {busy === "checking" ? "Checking…" : `Check ${plural(chosen.length, "course")}`}
@@ -460,9 +474,9 @@ function kept(keptLocal: number | undefined, overLimit: number): KeptFiles {
 }
 
 function keptNote({ keptLocal, overLimit }: KeptFiles, future: boolean) {
-  const stay = (count: number) => future ? "will stay" : count === 1 ? "stays" : "stay";
-  return `${keptLocal ? ` ${plural(keptLocal, "source file")} ${stay(keptLocal)} on this device because the file type or course size limit prevents upload.` : ""}${
-    overLimit ? ` ${plural(overLimit, "source file")} over 50 MB ${stay(overLimit)} on this device.` : ""}`;
+  const omitted = (count: number) => future ? "will not be uploaded" : count === 1 ? "was not uploaded" : "were not uploaded";
+  return `${keptLocal ? ` ${plural(keptLocal, "source file")} ${omitted(keptLocal)} because the file type or course size limit prevents upload. Availability of these omitted files has not been verified.` : ""}${
+    overLimit ? ` ${plural(overLimit, "source file")} over 50 MB ${omitted(overLimit)}.` : ""}`;
 }
 
 function CourseResult({ result }: { result: CourseState }) {
