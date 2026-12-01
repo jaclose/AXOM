@@ -192,7 +192,7 @@ export function academicSourceReconciler(client: SupabaseClient, revisionId: str
     }
     return pending;
   }
-  return async (incoming, catalog, source, storedReview) => {
+  return async (incoming, catalog, source, storedReview, reviewId = storedReview?.id ?? `private-review-${source.checksum}`) => {
     // Old canonical records may omit bankId. A checksum alone is only a
     // lookup hint, never authority to change an unrelated local question.
     const possibleRecords = useStore.getState().questions.filter(question => question.content
@@ -279,7 +279,8 @@ export function academicSourceReconciler(client: SupabaseClient, revisionId: str
       bank.pkg.questions.push(withHold(question, RETIRED));
     function assertReviewUnchanged() {
       scope.assertCurrent();
-      if (!same(useStore.getState().documents.find(document => document.id === `private-review-${source.checksum}`)?.rawText, storedReview?.rawText))
+      // The review this install writes: bank-scoped when sibling banks share a source.
+      if (!same(useStore.getState().documents.find(document => document.id === reviewId)?.rawText, storedReview?.rawText))
         throw new Error("The local source review changed during download. Its edits were preserved; retry this course.");
     }
     return { bank, assertReviewUnchanged, apply: async issues => {

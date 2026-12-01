@@ -1542,12 +1542,54 @@ describe("Journal notebook foundation", () => {
     let outcome: Promise<boolean> = Promise.resolve(false);
     await act(async () => { outcome = leaveGuard!(leave); await Promise.resolve(); });
     expect(leave).not.toHaveBeenCalled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_900); });
+    expect(leave).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     vi.useRealTimers();
     await expect(outcome).resolves.toBe(true);
     expect(leave).toHaveBeenCalledTimes(1);
     expect(useStore.getState().journal.find((item) => item.date.startsWith(TODAY_KEY)))
       .toMatchObject({ freeWriting: "The save never answered" });
+  });
+
+  it("F2: a page turn whose save never answers gives the page back within five seconds", async () => {
+    vi.spyOn(localVault, "flushLocalVaultWrites").mockReturnValue(new Promise<void>(() => {}));
+    render(<JournalPage />);
+    openTodayInFullPage();
+    fireEvent.change(screen.getByLabelText("Free writing"), { target: { value: "Kept while storage is silent" } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous journal page" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+
+    expect(screen.getAllByText("Not saved yet").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Saving to this workspace…")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Today’s page" })).toBeTruthy();
+    expect(screen.getAllByDisplayValue("Kept while storage is silent")[0]).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Previous journal page" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText("Finish saving this page before adding an image.")).toBeNull();
+    expect(useStore.getState().journal.find((item) => item.date.startsWith(TODAY_KEY)))
+      .toMatchObject({ freeWriting: "Kept while storage is silent" });
+  });
+
+  it("F4: a slow page save says Not saved yet, then Saved when it lands, and the next turn goes at once", async () => {
+    let land!: () => void;
+    vi.spyOn(localVault, "flushLocalVaultWrites").mockReturnValue(new Promise<void>((resolve) => { land = resolve; }));
+    vi.spyOn(localVault, "assertVaultWrite").mockImplementation(() => undefined);
+    vi.spyOn(localVault, "assertVaultWritesSince").mockImplementation(() => undefined);
+    render(<JournalPage />);
+    openTodayInFullPage();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    fireEvent.change(screen.getByLabelText("Free writing"), { target: { value: "Slow but safe" } });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(450 + 5_000); });
+    expect(screen.getAllByText("Not saved yet").length).toBeGreaterThan(0);
+
+    await act(async () => { land(); });
+    expect(await screen.findByText("Saved to this workspace")).toBeTruthy();
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Previous journal page" }));
+    expect(await screen.findByDisplayValue("Yesterday was grounded.")).toBeTruthy();
   });
 
   it("retries a failed inline desk autosave without abandoning the private draft", async () => {

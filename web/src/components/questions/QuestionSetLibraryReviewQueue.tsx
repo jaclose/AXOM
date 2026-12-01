@@ -69,7 +69,8 @@ export function QuestionSetLibraryReviewQueue({ accountId }: { accountId: string
     </div>)}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="qsl-error">{error}</p>}
-    {preview && <Modal title={`Review ${preview.snapshot.title}`} onClose={busy ? () => {} : () => setPreview(undefined)}>
+    {/* D13: closing never waits on the server; a decision still sending reports below. */}
+    {preview && <Modal title={`Review ${preview.snapshot.title}`} onClose={() => setPreview(undefined)}>
       <div className="qsl-review-detail stack gap12">
         <p><BookOpenCheck size={17} aria-hidden="true" /> {preview.snapshot.questions.length} questions. The contributor attested to rights and answer review. Check that evidence yourself before approval.</p>
         <ol>{preview.snapshot.questions.slice(0, shown).map(question => <li key={question.id}>

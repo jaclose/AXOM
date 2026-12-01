@@ -168,7 +168,7 @@ function m(e, t) {
 	};
 }
 //#endregion
-//#region web/node_modules/react/cjs/react.production.min.js
+//#region ../AXOM-public-catalog-20261113/web/node_modules/react/cjs/react.production.min.js
 var h = /* @__PURE__ */ e(((e) => {
 	var t = Symbol.for("react.element"), n = Symbol.for("react.portal"), r = Symbol.for("react.fragment"), i = Symbol.for("react.strict_mode"), a = Symbol.for("react.profiler"), o = Symbol.for("react.provider"), s = Symbol.for("react.context"), c = Symbol.for("react.forward_ref"), l = Symbol.for("react.suspense"), u = Symbol.for("react.memo"), d = Symbol.for("react.lazy"), f = Symbol.iterator;
 	function p(e) {
@@ -3856,6 +3856,7 @@ var ue = {
 		"@tauri-apps/plugin-updater": "^2.12.0",
 		"@vercel/analytics": "^2.0.1",
 		"@vercel/speed-insights": "^2.0.0",
+		entities: "8.0.0",
 		"lucide-react": "^0.460.0",
 		mammoth: "^1.12.0",
 		"pdfjs-dist": "^6.2.108",

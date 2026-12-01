@@ -14,6 +14,21 @@ let client: SupabaseClient | null | undefined;
 let loading: Promise<SupabaseClient | null> | undefined;
 const DEFAULT_ACCOUNT_REQUEST_TIMEOUT_MS = 120_000;
 const MAX_SCOPED_REQUEST_TIMEOUT_MS = 300_000;
+/** The shared client carries sign-in, token refresh, profile and other small
+ * reads and writes. Without a cap a quiet server held them, and every screen
+ * waiting on them, with no end (D13). Large transfers use the scoped client. */
+export const SHARED_REQUEST_TIMEOUT_MS = 60_000;
+
+/** fetch for the shared client: a request without its own signal stops after
+ * SHARED_REQUEST_TIMEOUT_MS. Storage transfers and callers that pass a signal
+ * keep their own limits. */
+export function withSharedRequestTimeout(fetchImpl: typeof fetch = (input, init) => fetch(input, init)): typeof fetch {
+  return (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (init?.signal || url.includes("/storage/v1/") || typeof AbortSignal.timeout !== "function") return fetchImpl(input, init);
+    return fetchImpl(input, { ...init, signal: AbortSignal.timeout(SHARED_REQUEST_TIMEOUT_MS) });
+  };
+}
 
 /**
  * Dev servers only: a browser test points the account client at a stand-in
@@ -53,6 +68,7 @@ export function loadSupabase(): Promise<SupabaseClient | null> {
         detectSessionInUrl: true,
         flowType: "pkce",
       },
+      global: { fetch: withSharedRequestTimeout() },
     });
     return client;
   });

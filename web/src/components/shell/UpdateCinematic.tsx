@@ -9,16 +9,24 @@ const STEPS: Partial<Record<UpdatePhase, string>> = {
   restarting: "Restarting AXOM…",
 };
 
+const STALLED: Partial<Record<UpdatePhase, string>> = {
+  preparing: "Saving your workspace is taking longer than usual. You can keep studying; nothing has been installed.",
+  restarting: "AXOM has not restarted yet. You can keep studying and update again when you are ready.",
+};
+
 /**
  * The short film shown while an update the learner approved is applied:
  * checkpoint → install → restart. It covers the app so nothing is edited
  * mid-install, and disappears if any step fails (the panel explains why).
+ * A save or restart that runs past the UI ceiling never holds the app (D13):
+ * the film then says so and offers "Keep studying".
  */
 export function UpdateCinematic() {
   const state = useSyncExternalStore(appUpdates.subscribe, appUpdates.getSnapshot);
   const reduced = useReducedMotion();
   const step = STEPS[state.phase];
   if (!step) return null;
+  const stalled = state.stalled ? STALLED[state.phase] : undefined;
   const film = CINEMATICS[readCinematicPreferences().installing];
   const base = import.meta.env.BASE_URL;
   return (
@@ -28,8 +36,10 @@ export function UpdateCinematic() {
         : <video className="axom-update-cinematic__film" src={`${base}${film.src}`} poster={`${base}${film.poster}`} autoPlay muted playsInline aria-hidden="true" />}
       <div className="axom-update-cinematic__status" role="status">
         <b>{state.version ? `Updating to v${state.version}` : "Updating AXOM"}</b>
-        <span>{step}</span>
-        <i className="axom-update-cinematic__bar" aria-hidden="true" />
+        <span>{stalled ?? step}</span>
+        {stalled
+          ? <button type="button" className="axom-update-cinematic__out" ref={(button) => button?.focus()} onClick={() => appUpdates.stepOut()}>Keep studying</button>
+          : <i className="axom-update-cinematic__bar" aria-hidden="true" />}
       </div>
     </div>
   );

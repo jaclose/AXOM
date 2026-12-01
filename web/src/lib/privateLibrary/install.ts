@@ -17,6 +17,7 @@ import { readSourceOriginal, saveSourceOriginal } from "../decode/sources";
 import { questionPracticeReadiness } from "../questionFilters";
 import { PRIVATE_LIBRARY_DOCUMENT, PRIVATE_LIBRARY_FORMAT, PRIVATE_REVIEW_DOCUMENT, type PreparedBank, type PrivateLibraryCatalog, type ReviewedFiling } from "./types";
 import type { SourceDocument } from "../library";
+import { bankReviewDocumentId, preparedBankContains } from "./reviewIdentity";
 
 export type LibraryReader = (path: string) => Promise<Uint8Array>;
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -95,6 +96,8 @@ export function readCatalog(value: unknown): PrivateLibraryCatalog {
   if (!c || c.format !== PRIVATE_LIBRARY_FORMAT || c.schemaVersion !== 1 || !/^[a-zA-Z0-9_-]+$/.test(c.id) || typeof c.version !== "string" || !Array.isArray(c.templates) || !Array.isArray(c.sources) || c.sources.length > 10000) throw new Error("This is not a supported AXOM private library.");
   for (const t of c.templates) { safeLibraryPath(t.file); if (typeof t.name !== "string" || !/^[a-f0-9]{64}$/.test(t.checksum)) throw new Error("Invalid template identity."); }
   for (const s of c.sources) { if (s.bankFile) safeLibraryPath(s.bankFile); if (s.originalFile) safeLibraryPath(s.originalFile); if (typeof s.id !== "string" || !s.id || typeof s.name !== "string" || typeof s.sourcePath !== "string" || typeof s.reason !== "string" || !/^[a-f0-9]{64}$/.test(s.checksum) || ![s.ready,s.review].every(n => Number.isSafeInteger(n) && n >= 0) || !["prepared", "review-required", "duplicate-linked", "reference/template-only", "unsupported", "missing", "failed"].includes(s.status)) throw new Error("Invalid source identity or counts."); }
+  for (const source of c.sources) if (source.bankId !== undefined
+    && (typeof source.bankId !== "string" || !source.bankId.trim() || source.bankId.length > 512)) throw new Error("Invalid bank identity.");
   return c;
 }
 export function readPreparedBank(value: unknown): PreparedBank {
@@ -360,7 +363,12 @@ export interface LibraryInstallation {
   questionIds: string[];
   setIds: string[];
 }
-export interface LibraryInstallScope { key: string; assertCurrent: () => void }
+export interface LibraryInstallScope {
+  key: string;
+  assertCurrent: () => void;
+  /** Isolate a projected copy's review documents without changing source or question identities. */
+  reviewNamespace?: string;
+}
 /** Only the authenticated academic reader supplies this reconciliation. A
  * local ZIP still uses the conservative, learner-owned review merge. */
 export interface LibrarySourceUpdate {
@@ -372,22 +380,25 @@ export interface LibraryInstallOptions {
   /** Full private imports retain originals by default. Hosted question
    * downloads leave original PDFs available through their verified links. */
   cacheOriginals?: boolean;
+  /** `reviewId` is the review document this install will write: a bank-scoped
+   * id when sibling banks share one source, otherwise the legacy id. */
   reconcileSource?: (bank: PreparedBank, catalog: PrivateLibraryCatalog,
-    source: PrivateLibraryCatalog["sources"][number], storedReview?: SourceDocument) => Promise<LibrarySourceUpdate | undefined>;
+    source: PrivateLibraryCatalog["sources"][number], storedReview?: SourceDocument, reviewId?: string) => Promise<LibrarySourceUpdate | undefined>;
 }
-let installing: { read: LibraryReader; key?: string; options: LibraryInstallOptions; cacheOriginals: boolean; promise: Promise<LibraryInstallation> } | undefined;
+let installing: { read: LibraryReader; key?: string; reviewNamespace?: string; options: LibraryInstallOptions; cacheOriginals: boolean; promise: Promise<LibraryInstallation> } | undefined;
 /** Same canonical import as file review. Each completed source is durable; retry repairs missing media. */
 export function installPrivateLibrary(read: LibraryReader, progress: (message: string) => void = () => {}, scope?: LibraryInstallScope, options: LibraryInstallOptions = {}): Promise<LibraryInstallation> {
   const cacheOriginals = options.cacheOriginals !== false;
   if (installing) return installing.read === read && installing.key === scope?.key && installing.cacheOriginals === cacheOriginals
+    && installing.reviewNamespace === scope?.reviewNamespace
     && installing.options.reconcileSource === options.reconcileSource ? installing.promise
     : Promise.reject(new Error("Another library download is being saved. Wait for it to finish, then retry."));
-  const promise = install(read, progress, scope?.assertCurrent ?? (() => {}), cacheOriginals, options.reconcileSource).finally(() => { installing = undefined; });
-  installing = { read, key: scope?.key, options, cacheOriginals, promise };
+  const promise = install(read, progress, scope?.assertCurrent ?? (() => {}), cacheOriginals, options.reconcileSource, scope?.reviewNamespace).finally(() => { installing = undefined; });
+  installing = { read, key: scope?.key, reviewNamespace: scope?.reviewNamespace, options, cacheOriginals, promise };
   return promise;
 }
 async function install(read: LibraryReader, progress: (message: string) => void, assertCurrent: () => void, cacheOriginals: boolean,
-  reconcileSource?: LibraryInstallOptions["reconcileSource"]): Promise<LibraryInstallation> {
+  reconcileSource?: LibraryInstallOptions["reconcileSource"], reviewNamespace?: string): Promise<LibraryInstallation> {
   const currentStore = () => {
     assertCurrent();
     // Keep the original action identities: the canonical importer uses them to
@@ -434,6 +445,7 @@ async function install(read: LibraryReader, progress: (message: string) => void,
       progress(`Preparing your library · ${index + 1} of ${installed.length} sources · ${phase}`);
     };
     report(cacheOriginals ? "checking original" : "opening question source");
+    let openedBank: PreparedBank | undefined;
     try {
       if (cacheOriginals && source.originalFile) {
         const s = currentStore();
@@ -454,12 +466,28 @@ async function install(read: LibraryReader, progress: (message: string) => void,
       }
       if (source.bankFile) {
       report("opening question package");
-      const storedReview = currentStore().documents.find(d => d.id === `private-review-${source.checksum}`);
       const incomingBank = readPreparedBank(JSON.parse(text(await read(source.bankFile))));
+      openedBank = incomingBank;
+      const bankId = incomingBank.pkg.manifest.bank.id;
+      if (source.bankId !== undefined && source.bankId !== bankId) throw new Error("The question package does not match its recorded bank identity.");
+      source.bankId = bankId;
       if (incomingBank.pkg.questions.some(question => question.provenance.sourceChecksum !== `sha256:${source.checksum}`))
         throw new Error("The question package does not match its recorded source checksum. Rebuild its source bindings before installing; no questions from this bank were saved.");
+      // Held-only banks may still be in the pending batch. Reserve distinct
+      // identities before it flushes, while retaining exact legacy review IDs.
+      const reviews = new Map(currentStore().documents.map(document => [document.id, document]));
+      for (const [id, document] of pendingDocuments) reviews.set(id, document);
+      const legacyId = `private-review-${source.checksum}`;
+      const scopedId = `${reviewNamespace ? `${reviewNamespace}:` : ""}${bankReviewDocumentId(source.checksum, bankId)}`;
+      // A visitor subset must never merge with or replace the full private review.
+      const legacy = reviewNamespace ? undefined : reviews.get(legacyId);
+      const scoped = reviews.get(scopedId);
+      const matchingLegacy = legacy && readPreparedBank(JSON.parse(legacy.rawText)).pkg.manifest.bank.id === bankId ? legacy : undefined;
+      if (matchingLegacy && scoped) throw new Error("Two saved reviews claim this bank. Keep both copies and reconcile them before reinstalling.");
+      const storedReview = scoped ?? matchingLegacy;
+      const reviewId = storedReview?.id ?? (reviewNamespace || legacy ? scopedId : legacyId);
       report("checking saved source review");
-      const sourceUpdate = await reconcileSource?.(incomingBank, catalog, source, storedReview);
+      const sourceUpdate = await reconcileSource?.(incomingBank, catalog, source, storedReview, reviewId);
       const bank = sourceUpdate?.bank ?? (storedReview
         ? mergeStoredReview(incomingBank, JSON.parse(storedReview.rawText), `sha256:${source.checksum}`)
         : incomingBank);
@@ -495,7 +523,7 @@ async function install(read: LibraryReader, progress: (message: string) => void,
         ...result.incompleteSections.filter(section => section.savedIds.length > 0),
       ];
       const localQuestions = currentStore().questions.filter(question => (
-        question.content?.provenance.sourceChecksum?.replace(/^sha256:/, "") === source.checksum
+        preparedBankContains(question, bank, source.checksum)
         && (!sourceUpdate || incomingBank.pkg.questions.some(sourceQuestion => sourceQuestion.id === question.content?.id
           && sourceQuestion.bankId === question.content.bankId))
         && questionPracticeReadiness(question) === "ready"
@@ -529,9 +557,9 @@ async function install(read: LibraryReader, progress: (message: string) => void,
         : bank);
       const state = currentStore();
       // Preserve an existing reviewer's decisions when refreshing the same source version.
-      const id = `private-review-${source.checksum}`;
-      const existingReview = state.documents.find(d => d.id === id);
-      if (source.review || bank.reviewedFiling || existingReview) {
+      const id = reviewId;
+      const existingReview = pendingDocuments.get(id) ?? state.documents.find(d => d.id === id);
+      {
         sourceUpdate?.assertReviewUnchanged();
         installedIds.documentIds.push(id);
         const linkedQuestionSetIds = [...new Set([
@@ -550,8 +578,14 @@ async function install(read: LibraryReader, progress: (message: string) => void,
     } catch (cause) {
       assertCurrent();
       source.status = "failed";
+      // Without the opened bank, a checksum identifies this bank's saved questions
+      // only when the catalog lists no sibling bank from the same source.
+      const siblingBank = installed.some(other => other !== source && other.bankFile && other.checksum === source.checksum);
+      const belongsHere = (bankId: string | undefined) => source.bankId && bankId !== undefined
+        ? bankId === source.bankId : !siblingBank;
       const retained = currentStore().questions.filter(question => (
         question.content?.provenance.sourceChecksum?.replace(/^sha256:/, "") === source.checksum
+        && (openedBank ? preparedBankContains(question, openedBank, source.checksum) : belongsHere(question.content.bankId))
         && questionPracticeReadiness(question) === "ready"
       ));
       source.ready = retained.length;

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createUpdateController, isDifferentWebBuild, UPDATE_CHECK_INTERVAL, UPDATE_DOWNLOAD_TIMEOUT, type NativeUpdate, type UpdateDependencies } from "./appUpdates";
 
 function fixture(desktop = true) {
@@ -275,6 +275,82 @@ describe("explicit app update lifecycle", () => {
     expect(deps.checkpoint).not.toHaveBeenCalled();
     expect(deps.activateWeb).not.toHaveBeenCalled();
     expect(deps.restart).not.toHaveBeenCalled();
+  });
+});
+
+describe("a stalled update never holds the app (D13)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("offers a way out of a save that runs past five seconds, and never installs after it", async () => {
+    vi.useFakeTimers();
+    const { controller, deps, calls } = fixture();
+    await controller.check();
+    await controller.download();
+    let finishSave!: () => void;
+    vi.mocked(deps.checkpoint).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishSave = () => { calls.push("checkpoint"); resolve(); };
+    }));
+    const applying = controller.apply();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(controller.getSnapshot()).toMatchObject({ phase: "preparing", stalled: false });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(controller.getSnapshot()).toMatchObject({ phase: "preparing", stalled: true });
+
+    controller.stepOut();
+    expect(controller.getSnapshot()).toMatchObject({ phase: "ready", stalled: false });
+    finishSave();
+    await applying;
+    expect(calls).toEqual(["download", "checkpoint"]);
+    expect(controller.getSnapshot().phase).toBe("ready");
+
+    // Choosing the update again repeats the save, then installs once.
+    await controller.apply();
+    expect(calls).toEqual(["download", "checkpoint", "checkpoint", "install", "restart"]);
+  });
+
+  it("ignores a stalled save that fails after the learner stepped out", async () => {
+    vi.useFakeTimers();
+    const { controller, deps } = fixture(false);
+    await controller.check();
+    let failSave!: (error: Error) => void;
+    vi.mocked(deps.checkpoint).mockImplementationOnce(() => new Promise<void>((_, reject) => { failSave = reject; }));
+    const applying = controller.apply();
+    await vi.advanceTimersByTimeAsync(5_000);
+    controller.stepOut();
+    failSave(new Error("A late storage failure"));
+    await applying;
+    expect(controller.getSnapshot()).toMatchObject({ phase: "available", stalled: false, error: undefined });
+    expect(controller.getSnapshot().canRefreshWithoutVerifiedSave).toBeFalsy();
+    expect(deps.activateWeb).not.toHaveBeenCalled();
+    expect(deps.restart).not.toHaveBeenCalled();
+  });
+
+  it("offers a way out when a web restart does not happen, and retries without activating twice", async () => {
+    vi.useFakeTimers();
+    const { controller, calls } = fixture(false);
+    await controller.check();
+    await controller.apply();
+    expect(controller.getSnapshot()).toMatchObject({ phase: "restarting", restartPending: true, stalled: false });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(controller.getSnapshot().stalled).toBe(true);
+
+    controller.stepOut();
+    expect(controller.getSnapshot()).toMatchObject({ phase: "available", stalled: false, restartPending: true });
+    await controller.apply();
+    expect(calls).toEqual(["checkpoint", "activate", "restart", "checkpoint", "restart"]);
+  });
+
+  it("keeps the film without a way out while a save is quick, and ignores Keep studying then", async () => {
+    vi.useFakeTimers();
+    const { controller, calls } = fixture();
+    await controller.check();
+    await controller.download();
+    await controller.apply();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(controller.getSnapshot()).toMatchObject({ phase: "restarting", stalled: false });
+    controller.stepOut();
+    expect(controller.getSnapshot().phase).toBe("restarting");
+    expect(calls).toEqual(["download", "checkpoint", "install", "restart"]);
   });
 });
 

@@ -5,7 +5,29 @@ authority: current-state
 ---
 # AXOM current AI state
 
-## Page-load hotfix · 2026-11-24
+## R1 hosted release · 2026-11-30
+
+Current candidate: `release/qbank-r1-20261130`, PR [#1060](https://github.com/jaclose/AXOM/pull/1060).
+JD authorized hosted completion and commits. [Decision 004](decisions/004-owner-decisions-for-the-question-bank-release.md)
+reserves production for the gatekeeper. No production writes, migrations or main merge.
+
+Save ceilings and late-save recovery races are fixed. Chrome F9 restores a checked
+answer after reloading during a stalled write, then saves each answer exactly once.
+Visitor download/practice passes at 1440/390 pixels, with figures, persisted answers
+and the last section of 2,001 questions. These are synthetic browser fixtures.
+
+Visitor projection, storage policy and bulk release are integrated. Reviews corrected
+privacy, stale revisions and review collisions. Final gates and deployment remain.
+
+Production: **26 approved shared collections, 472 ready / 486 held**. RHPS515 is
+approved at `22d657aa-fb21-48dc-a0cf-1209d8254fc2` (69 ready / 446 held).
+`academic_is_public(uuid)` is absent; both public hosts serve `2535cd76790e`.
+JDabSSD is disconnected. Vercel preview CI passes but its connector lacks project
+access. Native Chrome is reachable; concurrent user activity rejected automation.
+Hosted visitor and ordinary-account acceptance remain unverified.
+Evidence: `/Users/jd/Developer/AXOM-coordination/receipts/2026-11-30-r1-release/`.
+
+## Earlier recovery evidence · 2026-11-22
 
 See [update policy](UPDATE-POLICY.md) and [Journal](JOURNAL-NOTEBOOK-ARCHITECTURE.md).
 
@@ -19,8 +41,7 @@ missing source evidence or establish the accuracy of unreviewed questions.
 This isolated branch, `fix/library-install-diagnostics-20261122`, starts from
 `8d52fc69072ee63bf5c0277fb05a09e8e2261d1b`, tree
 `a1dacaf9a2fd714be84b383a001e811f36c6f798`, equivalent to the tested #1014
-release. Production `version.json` returned `04ab42a` at 04:05:56 UTC. The
-earlier Vercel rate-limit failures are historical, not the current release state.
+release. Production `version.json` returned `04ab42a` at 04:05:56 UTC.
 
 The live build includes #1008 source-revision reconciliation and compressed
 active-state fallback, #1011's separate approval notices and ready counts, and
@@ -28,13 +49,10 @@ active-state fallback, #1011's separate approval notices and ready counts, and
 The owner completed the new full-source export. A genuine ordinary-account
 learner journey remains unverified; an owner tab is not evidence of it.
 
-## Verified production content
+## Historical production content (superseded counts above)
 
-Production readback at 03:02–03:04 UTC showed **25 of 26 current collections
-approved and shared**, containing **403 ready questions** in seven question
-collections. Every collection has null group/cohort restrictions. The deployed
-read policy permits authenticated accounts to read shared, approved, unwithdrawn
-current revisions; anonymous access is not granted.
+The earlier readback showed 25 approved collections and 403 ready questions.
+Authenticated access required shared, approved, unwithdrawn current revisions.
 
 - All **18 tracker-only courses** were approved through the genuine HOST workflow.
   Their 938 activities retain 102 source-stated and 836 unstated week assignments.
@@ -61,11 +79,8 @@ source files are unavailable. Other authors' questions retain their own credit.
 
 ## RHPS515 recovery and controlled revision
 
-The remaining collection is shared/pending: **515 questions, 393 technically
-ready and 122 held**. The current source check and actual app assessment agree:
-only 19 of the 393 ready questions have explanation prose, leaving 374 missing.
-Its community submission is withdrawn; an empty tracker queue does not establish
-that this academic collection is approved.
+Before the now-approved successor, RHPS515 had 393 technically ready / 122 held,
+with only 19 explained. The following records its recovery, not a pending approval.
 
 The normal full-source export completed at 04:11 UTC. All **555 current files**
 match the stored manifest by path, SHA-256 and size: 24 JSON, 451 JPEG, 57 PNG
@@ -86,8 +101,8 @@ stems, choices, printed keys and false human-review flags, adds bounded AXOM
 qualifications, repairs page spans and removes three cross-question exhibit
 attachments. Actual app assessment in memory gives **69 ready / 446 held**, all
 69 ready explained and 504 active images. The base draft remains unchanged;
-this is not a published or approved revision. The complete candidate and its
-teaching-PDF supplement still need final integration and normal preflight.
+that candidate and its teaching-PDF supplement subsequently reached the approved
+revision listed above.
 
 Preserve the exact final catalog identity; the multi-course planner adds a course
 suffix and must not receive an already suffixed ID accidentally.
@@ -120,14 +135,9 @@ Account/hash/durability gates remain; no blind Blob replacement/fallback was add
 Five suites/77 tests, typecheck and lint passed before release; live causality is
 unproved. [Data model](architecture/data-model.md) owns this contract.
 
-The current diagnostic-only patch retains empty-message error names and the source
-position/last phase in failed receipts. A figure write identifies its filename and
-write position, without changing cache, import, account, integrity or durable-save
-behavior. The new regressions reproduce lost diagnostics on the base; the changed
-installer suite passes 43/43, including 11 focused cases covering a fake-IndexedDB
-put rejection, retry preservation, malformed errors and unknown-cause fallback.
-Typecheck, scoped lint and 43 repository tests pass. Broader validation and
-independent review remain gates; tests do not diagnose the live failure.
+Installer diagnostics retain error names, source position and last phase without
+changing persistence. Historical 43/43 installer tests passed; they do not
+establish the cause of the live failure.
 
 ## Wider corpus and release gates
 
@@ -138,18 +148,11 @@ Bounded archive/Drive searches and the current source registry did not supply th
 complete prepared folder. Access to the Mac/SSD or an uploaded complete package
 is required. Do not retry inaccessible device commands or invent missing files.
 
-The deployed full-source export passed its focused tests, typecheck, lint, build,
-ZIP-reader round-trip, independent review and required CI. Its real 555-file export
-is now verified. Next: finish the same-collection RHPS candidate and normal preflight,
-then use ordinary owner/HOST controls; keep unresolved questions held. Separately,
-complete this diagnostics patch's checks, independent review and all required CI
-before release. Compare a fresh normal saved-work export after any controlled retry
-before claiming restored media or a complete install. Genuine nonowner sign-in is
-still necessary for learner acceptance.
+The deployed full-source export passed release checks and its real 555-file export
+verified. Compare a fresh saved-work export after controlled retries before
+claiming complete media. Genuine nonowner sign-in is still needed for acceptance.
 
 Supabase project: `jofkmfwkidubxcutkwzf`. Private question files, PDFs and learner
-backups stay outside this public repository. Original Mac and other worktrees
-remain untouched. The unavailable Mac BOARD limits ownership visibility; changes
-are confined to this explicit assignment. The
+backups stay outside this public repository. Other worktrees remain untouched. The
 [maintenance registry](operations/repository-audit.md#maintenance-registry)
 retains all unrelated ownership boundaries.
