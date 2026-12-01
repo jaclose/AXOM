@@ -73,4 +73,21 @@ describe("releasing a course to visitors", () => {
     await act(async () => {});
     expect(view.container.textContent).toBe("");
   });
+
+  it("invalidates the previous copy when a source change fails and lets the owner correct it", async () => {
+    render(<VisitorRelease course={course} accountId="owner" onSaved={() => {}} />);
+    await click(/Prepare a visitor copy/);
+    api.prepare.mockRejectedValueOnce(new Error("No visitor questions remain."));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Lecture\.pdf/ }));
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toMatch(/No visitor questions remain/);
+    expect(screen.queryByRole("button", { name: /Save the visitor copy/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve and offer/ })).toBeNull();
+    expect(api.upload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Lecture\.pdf/ }));
+    await act(async () => {});
+    expect(api.prepare).toHaveBeenLastCalledWith(course, "owner", []);
+    await click(/Save the visitor copy/);
+    expect(api.upload).toHaveBeenCalledWith(successor, "owner", expect.any(Function));
+  });
 });

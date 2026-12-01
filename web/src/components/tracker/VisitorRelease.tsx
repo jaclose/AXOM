@@ -23,6 +23,7 @@ export function VisitorRelease({ course, accountId, onSaved }: { course: Academi
   const displayName = useAccount((state) => (state.user as { displayName?: string } | null)?.displayName ?? "");
   const [offer, setOffer] = useState<PublicOfferState | "loading">("loading");
   const [successor, setSuccessor] = useState<VisitorSuccessor>();
+  const [sources, setSources] = useState<VisitorSuccessor["report"]["sources"]>([]);
   const [excluded, setExcluded] = useState<readonly string[]>([]);
   const [check, setCheck] = useState<VisitorReleaseCheck>();
   const [attested, setAttested] = useState(false);
@@ -31,7 +32,7 @@ export function VisitorRelease({ course, accountId, onSaved }: { course: Academi
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    setOffer("loading"); setSuccessor(undefined); setCheck(undefined); setAttested(false); setError(""); setNote("");
+    setOffer("loading"); setSuccessor(undefined); setSources([]); setExcluded([]); setCheck(undefined); setAttested(false); setError(""); setNote("");
     void publicOfferState(course.id, accountId).then((value) => { if (active) setOffer(value); });
     return () => { active = false; };
   }, [course.id, course.current_revision_id, accountId]);
@@ -48,7 +49,11 @@ export function VisitorRelease({ course, accountId, onSaved }: { course: Academi
     finally { scope.dispose(); setBusy(""); }
   }
   const prepare = (skip: readonly string[]) => run("Preparing the visitor copy…", async () => {
-    setCheck(undefined); setAttested(false); setSuccessor(await prepareVisitorSuccessor(course, accountId, skip));
+    // A changed source selection invalidates the old copy even if preparing its
+    // replacement fails. Keep the source list so the owner can correct it.
+    setSuccessor(undefined); setCheck(undefined); setAttested(false);
+    const prepared = await prepareVisitorSuccessor(course, accountId, skip);
+    setSources(prepared.report.sources); setSuccessor(prepared);
   });
   const save = () => run("Saving the visitor copy…", async () => {
     const revision = await uploadVisitorSuccessor(successor!, accountId, setNote);
@@ -67,17 +72,17 @@ export function VisitorRelease({ course, accountId, onSaved }: { course: Academi
     {offer === "offered" && <GButton disabled={Boolean(busy)} onClick={() => void end()}>{busy || "Stop offering to visitors"}</GButton>}
     {offer !== "offered" && !eligible && <p>Only a shared course that is not rejected can be released.</p>}
     {offer !== "offered" && eligible && !successor && <GButton disabled={Boolean(busy)} onClick={() => void prepare(excluded)}>{busy || "Prepare a visitor copy"}</GButton>}
-    {successor && offer !== "offered" && <>
-      <p><b>{plural(successor.report.visitors, "question", "questions")} for visitors</b>, {successor.report.signedIn} {successor.report.signedIn === 1 ? "stays" : "stay"} with signed-in learners. Saving the copy hides this course from signed-in learners until you release it, which takes a few minutes.</p>
+    {sources.length > 0 && offer !== "offered" && <>
+      {successor && <p><b>{plural(successor.report.visitors, "question", "questions")} for visitors</b>, {successor.report.signedIn} {successor.report.signedIn === 1 ? "stays" : "stay"} with signed-in learners. Saving the copy hides this course from signed-in learners until you release it, which takes a few minutes.</p>}
       <details><summary>What each source offers</summary>
-        <ul>{successor.report.sources.map((source) => <li key={source.sourceId}>
+        <ul>{sources.map((source) => <li key={source.sourceId}>
           <label><input type="checkbox" checked={!excluded.includes(source.sourceId)} disabled={Boolean(busy) || Boolean(check)}
             onChange={(event) => { const next = event.target.checked ? excluded.filter((id) => id !== source.sourceId) : [...excluded, source.sourceId]; setExcluded(next); void prepare(next); }} />{" "}
             <b>{source.name}</b>: {source.visitors} of {source.ready}</label>
           {Object.entries(source.kept).map(([code, count]) => <small key={code}> · {count} {reasonText(code)}</small>)}
         </li>)}</ul>
       </details>
-      {!check && <GButton variant="primary" disabled={Boolean(busy)} onClick={() => void save()}>{busy || "Save the visitor copy"}</GButton>}
+      {successor && !check && <GButton variant="primary" disabled={Boolean(busy)} onClick={() => void save()}>{busy || "Save the visitor copy"}</GButton>}
       {check && (check.problems.length
         ? <p role="alert">The stored copy did not pass its checks ({check.problems.length}). It cannot be released. Prepare it again.</p>
         : <>
