@@ -220,6 +220,60 @@ describe("auditVisitorCopy", () => {
     expect(await audited(undefined, { forbidden: ["learner-xyz", "JD", "x"] })).toEqual([]);
   });
 
+  it("accepts an origin-only tag after removing its private facets", async () => {
+    const account = await buildAccount([{ id: "s", name: "Lecture.pdf", sourceSha: SHA_A, bankId: "lecture",
+      questions: [baseQuestion("origin-only", SHA_A, { axom: { origin: "imcq", share: "visitors" } })] }]);
+    const copy = await projectVisitorCopy(account);
+    expect(copy.report.visitors).toBe(1);
+    expect(await auditVisitorCopy({ accountFiles: account, visitorFiles: copy.files })).toEqual([]);
+    expect((parse(bankOf(copy, "lecture")!).pkg as { questions: Question[] }).questions[0]).not.toHaveProperty("axom");
+  });
+
+  it.each(["package", "source text", "bank marker", "catalog marker", "catalog version", "source reason"])(
+    "rejects an unvalidated payload in %s even with a refreshed file hash", async (target) => {
+      const path = target.startsWith("catalog") || target === "source reason" ? CATALOG : BANK;
+      const problems = await audited(patch(path, (value) => {
+        const hidden = "Private source excerpt not approved for visitor publication";
+        if (target === "package") (value.pkg as Record<string, unknown>).privateNotes = hidden;
+        else if (target === "source text") (value.sourceText as Record<string, unknown>).privateNotes = hidden;
+        else if (target.endsWith("marker")) (value.visitorProjection as Record<string, unknown>).privateNotes = hidden;
+        else if (target === "catalog version") value.version = hidden;
+        else (value.sources as Array<Record<string, unknown>>)[0].reason = hidden;
+      }));
+      expect(problems.length).toBeGreaterThan(0);
+    },
+  );
+
+  it("detects held wording and owner identity after JSON escape decoding", async () => {
+    const wording = 'A held clinical stem with "quoted wording"\nand another line that must stay private.';
+    const identity = 'Owner "Quoted" Name';
+    const account = await buildAccount([{ id: "s", name: "Lecture.pdf", sourceSha: SHA_A, bankId: "lecture", questions: [
+      baseQuestion("exposed", SHA_A, { explanation: [{ type: "text", text: `${wording}\n${identity}` }] }),
+      baseQuestion("held", SHA_A, { correctAnswer: undefined, stem: [{ type: "text", text: wording }] }),
+    ] }]);
+    const copy = await projectVisitorCopy(account);
+    const problems = await auditVisitorCopy({ accountFiles: account, visitorFiles: copy.files, forbidden: [identity] });
+    expect(problems).toContain("private-stem banks/lecture/bank.json");
+    expect(problems).toContain("forbidden-string");
+  });
+
+  it.each(["explanation", "choice table"])("detects rendered private wording in %s", async (placement) => {
+    const wording = 'A held clinical stem with "quoted wording" that must stay private.';
+    const identity = 'Owner "Quoted" Name';
+    const html = `${wording.replaceAll('"', '&#34;')} Owner <b>&#34;Quoted&#x22;</b> Name`;
+    const exposed = placement === "explanation"
+      ? { explanation: [{ type: "rich_text" as const, html }] }
+      : { choiceTable: { type: "table" as const, rich: true, rows: [[html], ["Second"]], rowKeys: ["A", "B"] } };
+    const account = await buildAccount([{ id: "s", name: "Lecture.pdf", sourceSha: SHA_A, bankId: "lecture", questions: [
+      baseQuestion("exposed", SHA_A, exposed),
+      baseQuestion("held", SHA_A, { correctAnswer: undefined, stem: [{ type: "text", text: wording }] }),
+    ] }]);
+    const copy = await projectVisitorCopy(account);
+    const problems = await auditVisitorCopy({ accountFiles: account, visitorFiles: copy.files, forbidden: [identity] });
+    expect(problems).toContain("private-stem banks/lecture/bank.json");
+    expect(problems).toContain("forbidden-string");
+  });
+
   it("catches every way a copy could carry more than it should", async () => {
     const cases: Array<[label: string, code: string, mutate: (files: AcademicFile[]) => Promise<AcademicFile[]>]> = [
       ["a held question", "held-question", patch(BANK, (value) => { questionsOf(value).push(held as Question); })],

@@ -41,7 +41,7 @@ export const ORIGIN_RULES: readonly OriginRule[] = [
 ];
 
 /** Change this when the projection itself changes, so an older copy is audited as older. */
-export const VISITOR_PROJECTION_VERSION = 2;
+export const VISITOR_PROJECTION_VERSION = 3;
 
 /** Identifies the exact rules a visitor copy was made under. */
 export async function originPolicyFingerprint(): Promise<string> {

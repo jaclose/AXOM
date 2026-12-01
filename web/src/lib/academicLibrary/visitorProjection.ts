@@ -98,9 +98,9 @@ function visitorTeaching(teaching: PackageTeaching): PackageTeaching {
 }
 
 /** The curator tags a visitor may see; origin, share scope and other locations stay private. */
-function visitorAxom(axom: PackageAxomExtension): PackageAxomExtension {
+function visitorAxom(axom: PackageAxomExtension): PackageAxomExtension | undefined {
   const { origin: _origin, share: _share, alsoIn: _alsoIn, ...facets } = axom;
-  return facets;
+  return Object.keys(facets).length ? facets : undefined;
 }
 
 /**
@@ -111,6 +111,7 @@ export function visitorQuestion(question: PackageQuestion): PackageQuestion | un
   const dropped = new Set(question.assets.filter((asset) => asset.role === "source_page").map((asset) => asset.id));
   if (needsSourcePage(question, dropped)) return undefined;
   const { provenance, teaching, axom, flags: _flags, explanation, choiceTable, ...rest } = structuredClone(question);
+  const publicFacets = axom ? visitorAxom(axom) : undefined;
   return {
     ...rest,
     stem: withoutSourcePages(rest.stem, dropped),
@@ -118,7 +119,7 @@ export function visitorQuestion(question: PackageQuestion): PackageQuestion | un
     ...(choiceTable ? { choiceTable: withoutSourcePages([choiceTable], dropped)[0] } : {}),
     ...(explanation ? { explanation: withoutSourcePages(explanation, dropped) } : {}),
     ...(teaching ? { teaching: visitorTeaching(teaching) } : {}),
-    ...(axom ? { axom: visitorAxom(axom) } : {}),
+    ...(publicFacets ? { axom: publicFacets } : {}),
     assets: rest.assets.filter((asset) => !dropped.has(asset.id)),
     provenance: { method: provenance.method, ...(provenance.sourceChecksum ? { sourceChecksum: provenance.sourceChecksum } : {}) },
   };
@@ -299,7 +300,13 @@ function stable(value: unknown): string {
 
 const normalize = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 const stemOf = (question: PackageQuestion) => normalize(blocksToPlainText(question.stem));
-const jsonText = (file: AcademicFile) => normalize(new TextDecoder().decode(file.bytes));
+/** Scan decoded values, so JSON escapes cannot conceal readable source text. */
+function jsonStrings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(jsonStrings);
+  if (value && typeof value === "object") return Object.values(value).flatMap(jsonStrings);
+  return [];
+}
 
 export interface VisitorAuditInput {
   accountFiles: readonly AcademicFile[];
@@ -361,6 +368,12 @@ export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSou
       || (parsed.issues as unknown[])?.length || (parsed.notes as unknown[])?.length || parsed.unreadableQuestions !== undefined) report(`source-text ${file.path}`);
     const allowed = new Set(["pkg", "issues", "sourceText", "sourceBytes", "notes", "reviewedFiling", "visitorProjection"]);
     if (Object.keys(parsed).some((key) => !allowed.has(key))) report(`extra-fields ${file.path}`);
+    // The parser deliberately discards unknown nested fields. Those fields are
+    // still present in downloaded bytes, so a lossy parse cannot approve them.
+    if (stable(parsed.pkg) !== stable(bank.pkg) || stable(parsed.sourceText) !== stable({ rawText: "" })
+      || stable(parsed.notes) !== "[]" || stable(marker) !== stable({
+        version: VISITOR_PROJECTION_VERSION, policy, accountSha256: entry.file.sha256,
+      })) report(`extra-fields ${file.path}`);
     if (!isProjection(parsed.reviewedFiling, entry.bank.reviewedFiling)) report(`filing ${file.path}`);
     if (!isProjection((parsed.pkg as { manifest?: unknown })?.manifest, entry.bank.pkg.manifest)) report(`manifest ${file.path}`);
     const ready = readyQuestions(entry, account.byPath);
@@ -391,6 +404,9 @@ export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSou
       const catalog = readCatalog(raw);
       const marker = raw.visitorProjection as Partial<VisitorProjectionMarker> | undefined;
       if (marker?.version !== VISITOR_PROJECTION_VERSION || marker.policy !== policy) report("catalog-marker");
+      if (stable(marker) !== stable({ version: VISITOR_PROJECTION_VERSION, policy })
+        || raw.id !== `${account.catalog.id}-visitors` || raw.version !== account.catalog.version
+        || raw.preparerVersion !== account.catalog.preparerVersion) report("catalog-projection");
       if (catalog.templates.length) report("catalog-templates");
       const listed = new Set<string>();
       for (const source of catalog.sources) {
@@ -398,7 +414,8 @@ export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSou
         if (!entry || !declared.has(source.id) || source.originalFile !== undefined || source.bankId !== undefined || source.duplicateOf !== undefined
           || source.name !== entry.source.name || source.sourcePath !== entry.source.sourcePath || source.checksum !== entry.source.checksum
           || source.module !== entry.source.module || source.bankFile !== entry.bankFile || source.status !== "prepared"
-          || source.ready !== declared.get(source.id) || source.review !== 0 || listed.has(source.id)) report(`catalog-source ${source.id.slice(0, 24)}`);
+          || source.ready !== declared.get(source.id) || source.review !== 0 || source.reason !== "Prepared for review"
+          || listed.has(source.id)) report(`catalog-source ${source.id.slice(0, 24)}`);
         listed.add(source.id);
       }
       if (listed.size !== declared.size) report("catalog-sources-missing");
@@ -418,7 +435,19 @@ export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSou
   for (const path of referencedFigures) if (!byPath.has(path)) report(`missing-figure ${path}`);
 
   // Nothing that stays with signed-in learners or is held may be legible in the copy.
-  const visible = visitorFiles.filter((file) => file.mime_type === "application/json").map(jsonText).join("\n");
+  const decoded: string[] = [];
+  for (const file of visitorFiles.filter((entry) => entry.mime_type === "application/json")) {
+    try { decoded.push(...jsonStrings(decodeJson(file.bytes))); }
+    catch { report(`unreadable ${file.path}`); }
+  }
+  // Also join rich-text blocks as learners read them, without structural JSON
+  // fields between paragraphs or table cells.
+  for (const { question } of visitorQuestions.values()) {
+    decoded.push(blocksToPlainText(question.stem), blocksToPlainText(question.explanation ?? []),
+      ...question.choices.map((choice) => blocksToPlainText(choice.blocks)),
+      blocksToPlainText(question.choiceTable ? [question.choiceTable] : []));
+  }
+  const visible = normalize(decoded.join("\n"));
   for (const entry of account.banks) {
     for (const question of entry.bank.pkg.questions) {
       if (visitorQuestions.has(question.id)) continue;
@@ -426,10 +455,9 @@ export async function auditVisitorCopy({ accountFiles, visitorFiles, excludedSou
       if (stem.length >= STEM_CHECK_LENGTH && visible.includes(stem)) report(`private-stem ${entry.bankFile}`);
     }
   }
-  const allText = visitorFiles.filter((file) => file.mime_type === "application/json").map((file) => new TextDecoder().decode(file.bytes).toLowerCase()).join("\n");
   for (const value of forbidden) {
-    const needle = value.trim().toLowerCase();
-    if (needle.length >= IDENTITY_MIN_LENGTH && allText.includes(needle)) report("forbidden-string");
+    const needle = normalize(value);
+    if (needle.length >= IDENTITY_MIN_LENGTH && visible.includes(needle)) report("forbidden-string");
   }
   return [...new Set(problems)];
 }

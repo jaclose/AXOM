@@ -10,6 +10,8 @@
 // words. Source wording is never trimmed, re-cased or repaired here.
 // ===========================================================================
 
+import { decodeHTML } from "entities";
+
 export const ASSET_ROLES = ["question", "stem", "choice", "explanation", "answer_reveal", "reference", "source_page"] as const;
 /**
  * What an image is for. `answer_reveal` is a copy of a question slide with the
@@ -120,13 +122,11 @@ export function inspectRichText(html: string): { html: string; escaped: boolean 
   return { html: safe, escaped };
 }
 
-const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": "\"", "&#39;": "'", "&nbsp;": " " };
-
 function richTextToPlain(html: string): string {
-  return sanitizeRichText(html)
+  // Decode after stripping real tags: escaped markup is visible text, not a tag.
+  return decodeHTML(sanitizeRichText(html)
     .replace(/<br>/g, "\n")
-    .replace(/<\/?[a-z]+>/g, "")
-    .replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (entity) => ENTITIES[entity]);
+    .replace(/<\/?[a-z]+>/g, "")).replace(/\u00a0/g, " ");
 }
 
 // --- reading blocks as plain text ---------------------------------------------
