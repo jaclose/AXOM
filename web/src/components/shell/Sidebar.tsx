@@ -72,6 +72,8 @@ export function Sidebar({
 }) {
   const profile = useStore((s) => s.profile);
   const accountStatus = useAccount((state) => state.protection);
+  // A local profile is not an account session (A03): only a real sign-in earns the green dot.
+  const signedIn = useAccount((state) => state.phase === "signed-in");
   const operatorAccess = useOperatorAccess();
   const updateProfile = useStore((s) => s.updateProfile);
   const [manage, setManage] = useState(false);
@@ -382,16 +384,18 @@ export function Sidebar({
             <MessageCircle size={ICON_SIZE.emphasis} /><span>AXOM Discord Channel</span>
           </a>
           <div className="user-panel">
-            <button type="button" className="user-id" onClick={() => onOpenSettings("profile")} title="Profile & settings">
+            <button type="button" className="user-id" onClick={() => onOpenSettings("profile")}
+              title={signedIn ? "Signed in · Profile & settings" : "Local profile on this device, not signed in · Profile & settings"}>
               <span className="avatar sm">
                 {profile.avatarDataUrl
                   ? <img src={profile.avatarDataUrl} alt="" />
                   : <span className="avatar-mono">{(profile.name || "A").slice(0, 1)}</span>}
-                <span className="user-online" />
+                {signedIn && <span className="user-online" aria-hidden="true" />}
               </span>
               <span className="user-meta">
                 <span className="user-name">{profile.name || "You"}</span>
                 <span className="user-status">{profile.tagline}</span>
+                <span className="sr-only">{signedIn ? "Signed in" : "Local profile on this device, not signed in"}</span>
               </span>
             </button>
             <div className="user-actions">

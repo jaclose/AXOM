@@ -11,6 +11,25 @@ tracker reconciliation and preserves completed work, notes, personal labels and 
 Quiz navigation passes an exact set of canonical local question IDs to the existing
 question workspace. An empty scope cannot expand into all questions.
 
+### Learner entry and observed practice
+
+Question Bank opens the course/shared-set browser before import administration.
+Source review mounts on first expansion and retains in-progress work when collapsed.
+Productivity and QBank use one selector: due questions, then latest recorded errors,
+then unseen questions. Starting passes those exact IDs to the existing tutor. Saved
+runs take precedence; account transitions and replaced records invalidate the handoff.
+Attempts and automatic quiz logs use the existing commit path; Course Tracker derives
+question evidence from the same academic scope. Recommendations describe evidence,
+not mastery.
+
+Prepared imports bind reviews to source checksum plus bank identity. Exact legacy
+reviews remain intact; sibling banks receive distinct review records. Per-bank counts
+use original question membership, and ambiguous legacy mappings require reimport.
+Reimport preserves reviewer decisions, question IDs, attempts and source bytes.
+Closed source coverage does not parse bank rows or probe original files. Backlog
+validation caches only counts and source identity per unchanged document object;
+content edits invalidate the cache and current duplicate selection is recalculated.
+
 ### Download and practice a term
 
 Signed-in learners can download a term from its Course Library section. The action
@@ -41,6 +60,72 @@ take precedence over inferred legacy lists; older source versions remain availab
 
 ## Backend boundary
 
+### Visitors without an account
+
+A signed-out visitor sees the courses a reviewer has offered to everyone, in Question
+Bank > Browse the course catalog and in Course Library > Available courses. The same
+cards and curriculum order serve both audiences: `useAcademicCatalog` reads the
+account's permissioned collection when signed in and `academic_public_catalog` when
+not, and one page never mixes the two. Opening an offered course shows a read-only
+weekly plan (`PublicCoursePlan`). An activity the plan does not place in a week stays
+under "No stated week", and an activity AXOM placed by ordering is marked tentative.
+The preview itself saves nothing. Loading the course into the tracker and keeping
+progress on every device remain account actions, one sign-in away.
+
+A released course also offers **Practice** (`VisitorPractice`). `visitorLibrary.ts`
+lists the released files, binds the list to the released hash, checks every byte and
+installs the copy into the local workspace through the same installer as any course.
+Answers stay on the device. A download that takes longer than five seconds says so and
+leaves the page usable. It refuses to run while someone is signed in, and a file that
+fails its check leaves no record of a download.
+
+A visitor receives the course title, module, term, academic term, cohort, the count of
+questions in the visitor copy, the source revision label and the plan text, and for a
+released course the copy: each question's stem, choices, key, explanation, curator
+teaching and the figures it uses. A visitor never receives the owner, a reviewer,
+sharing or review state, held questions, questions of a private origin, source text,
+originals, whole source pages, review flags, teaching excerpts or provenance notes.
+Who may see a question is decided by where it came from, one line per origin in
+`originScope.ts`; the narrowest signal wins.
+
+Releasing is a decision in Course Library > a course > Sharing settings, shown only to
+an academic reviewer who owns the course. A contributor's course cannot be offered,
+because nothing records that contributor's consent to an audience without accounts.
+
+- **A course with questions** is released through its copy (`VisitorRelease`,
+  `visitorSuccessor.ts`): prepare it, see what each source offers and why something
+  stays private, keep a source back, save the copy as a successor revision, let the
+  stored result be read back and audited, then approve and offer it in one action.
+  Saving makes the revision pending, so signed-in learners do not see the course until
+  the release. An interrupted release resumes on the stored copy. Nothing is written
+  on a backend that cannot release it.
+- **A course without questions** keeps the one-call offer of its exact approved,
+  shared revision.
+- **Many courses at once** (`VisitorReleaseBatch` in Your published courses): one check
+  prepares and audits every copy without writing, one attestation and one click then
+  save, check and release each course back to back. One failure stops none.
+
+The owner or any reviewer can end an offer. It also ends by itself when the course is
+withdrawn, stops being shared, loses its approval or gets a new current revision, and
+it does not come back when that state is restored: a reviewer must offer the course
+again. Every decision is appended to `academic_public_offer_log`, which no client role
+can read.
+
+Migration `20261113220000_academic_public_catalog.sql` adds the offer pointer, log,
+guard and public catalog functions. `20261129120000_academic_visitor_projection.sql`
+adds the copy's shape rules, its hash binding and the release, and
+`20261129120100_academic_visitor_storage_read.sql` lets the anonymous role read exactly
+the objects of the copy offered at that moment. `publicCatalog.pglite.test.ts` and
+`visitorProjection.pglite.test.ts` replay the migrations and prove the rules as the
+anonymous, learner, contributor, reviewer and owner roles; `visitorInstall.test.ts`
+proves the real projection, reader and installer end to end. Until the migrations are
+applied, the client reads the missing functions as an empty catalog and offers no
+control, so the code is released first. The reasoning is in
+[decision 003](../decisions/003-visitor-catalog-on-the-academic-collection.md) and
+[decision 005](../decisions/005-visitors-practice-from-a-released-copy.md). This is
+local evidence only: no migration is applied to the hosted project and no course has
+been offered.
+
 ### Submitted course review
 
 Course Library and the verified owner's Host dashboard share the same appointed
@@ -65,6 +150,8 @@ images and available source documents in Question Bank. A missing original
 must be obtained from its owner before the reviewer can truthfully attest to
 source quality. The local explanation check establishes presence only; the
 reviewer must inspect the rationale and source before checking the attestation.
+For curator teaching, [decision 004](../decisions/004-owner-decisions-for-the-question-bank-release.md) replaces this per-question attestation
+with one release-scope owner approval.
 Approval stays disabled until the download, explanation check and explicit
 attestation succeed. A failed or partial download cannot enable approval.
 

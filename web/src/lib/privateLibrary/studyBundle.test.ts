@@ -357,13 +357,15 @@ describe("installing a study page", () => {
     expect(state.questions.map(entry => entry.content?.id).sort()).toEqual(["cum-1", "inv-1", "pred-1"]);
     const installed = state.questions.find(entry => entry.content?.id === "inv-1")!;
     expect(installed.content?.assets.map(asset => asset.role).sort()).toEqual(["answer_reveal", "explanation"]);
-    const reviews = state.documents.filter(document => document.fileType === PRIVATE_REVIEW_DOCUMENT);
-    expect(reviews).toHaveLength(1);
-    expect(JSON.parse(reviews[0].rawText).pkg.questions.map((entry: PackageQuestion) => entry.id)).toEqual(["inv-1", "inv-2", "inv-3", "inv-4"]);
+    // Each bank keeps its own review, so held questions stay with their bank.
+    const reviewedBanks = () => useStore.getState().documents.filter(document => document.fileType === PRIVATE_REVIEW_DOCUMENT)
+      .map(document => JSON.parse(document.rawText).pkg.questions.map((entry: PackageQuestion) => entry.id).join(" ")).sort();
+    expect(reviewedBanks()).toEqual(["cum-1", "inv-1 inv-2 inv-3 inv-4", "pred-1"]);
 
     // The same page again adds nothing new.
     const again = selection();
     await installPrivateLibrary(await resolveLibraryReader(again.entries, again.read));
     expect(useStore.getState().questions).toHaveLength(3);
+    expect(reviewedBanks()).toEqual(["cum-1", "inv-1 inv-2 inv-3 inv-4", "pred-1"]);
   });
 });
