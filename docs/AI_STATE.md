@@ -5,6 +5,33 @@ authority: current-state
 ---
 # AXOM current AI state
 
+## Study pages, practice reports and packaging · 2026-12-07
+
+Cloud session, branch `jd-claude/cool-euler-emeue4` from main `630b6d8`, which now
+holds the save-recovery candidate below; its deployment was not checked. JD asked for
+an offline study page's question bank to work in AXOM for every user, upgraded
+Productivity, Reports and Dashboard, and a packaged app.
+
+- The Question Bank library and the library publisher read an offline study page,
+  alone or with its folder ([intake rules](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)).
+  A dry run of JD's page, kept out of Git, gave 200 ready and 2,456 held from the page
+  alone, and 2,518 ready and 138 held when every picture it names was present
+  (placeholder images; the real folder was not supplied). Term 1-4 banks can become
+  courses; sharing still needs the owner's rights confirmation and academic review.
+  Cumulative banks stay local.
+- Reports gains Practice by module, the Dashboard Question Bank widget gains first-try
+  accuracy, coverage and the next block (defaults revision 3), and Productivity shows
+  Question Bank answers as a separate record ([questions](features/questions.md)).
+- A Linux `.deb` built through `release.mjs` and launched under a virtual display.
+  macOS packaging needs JD's Mac: `npm run release` there.
+
+Passed: typecheck, lint, 6,211 unit tests (37 skipped), repository and deployment
+tests, production build, browser checks of the changed screens, 13 of 15 affected
+Playwright specs. The two publisher specs at 390px also time out on untouched main: the
+page stops responding after the folder is chosen. Cause not established; the publisher
+is in ACTIVE `components/tracker/`. Not established: installing the page with its real
+folder, publication, hosted deploy, macOS/Windows packages.
+
 ## Save protection and recovery candidate · 2026-11-30
 
 JD requested integrating existing save/recovery fixes, fixing Quick closeout and
@@ -13,8 +40,8 @@ testing the full flow for release. Work is isolated in
 `codex/save-recovery-release-20261130`, based on main
 `2535cd76790e2a3a150848d8bb3004498e53ea03`.
 
-**Local candidate for release-owner review. No push, merge to main or
-production deployment has occurred.** Version
+**Prepared as a local candidate for release-owner review; it has since reached main
+(`630b6d8`, seen 2026-12-07). Production deployment was not checked.** Version
 `0.0.4-prebeta` was prepared through `release:version`. Runtime checkpoint:
 `c7705f78e4c977bd865010af8024165ad4525b60`. The
 [candidate record](release/2026-11-30-SAVE-RECOVERY.md) owns provenance, validation
@@ -59,6 +86,6 @@ acceptance gap are not resolved by this local work. Preserve all backups and
 forensic/NOT_RESTORE boundaries. Unrelated ownership remains in the
 [maintenance registry](operations/repository-audit.md#maintenance-registry).
 
-Next: JD reviews the local candidate and its exact-commit handoff receipt, pushes
-for remote CI, and owns release integration/deployment. Retain the initial browser
+Next: JD confirms the candidate's deployment and remote CI against its handoff
+receipt and owns release deployment. Retain the initial browser
 failure evidence; the original intermittent causes were not fully established.
