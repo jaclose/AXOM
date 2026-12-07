@@ -3,6 +3,7 @@ import { evaluateDailySuccess } from "./dailySuccess";
 import { buildTargetContributionLedger, canonicalStudyLogs } from "./targetContributions";
 import { localDateKey } from "./dailyRollover";
 import { quizPracticeLogId } from "./quizPracticeProgress";
+import type { QuestionRecord } from "./questions";
 
 export interface ProductivityInsight {
   title: string;
@@ -49,4 +50,29 @@ function datedEventCount(events: readonly { id: string; at: string }[], dayKey: 
     if (Number.isFinite(time) && time > (times.get(event.id) ?? -Infinity)) times.set(event.id, time);
   }
   return [...times.values()].filter((time) => localDateKey(new Date(time)) === dayKey).length;
+}
+
+export interface QuestionPracticeDay { answers: number; correct: number; minutes: number }
+
+/**
+ * Answers given in the Question Bank, by local day: one more separate record.
+ * It is never added to logged study time; minutes are only what the answers
+ * themselves measured, each capped at an hour.
+ */
+export function questionPracticeEvidence(questions: readonly QuestionRecord[], dayKeys: readonly string[]): Map<string, QuestionPracticeDay> {
+  const days = new Map<string, QuestionPracticeDay>(dayKeys.map((dayKey) => [dayKey, { answers: 0, correct: 0, minutes: 0 }]));
+  for (const question of questions) {
+    for (const attempt of question.attempts ?? []) {
+      if (attempt.status !== "correct" && attempt.status !== "incorrect" && attempt.status !== "guessed") continue;
+      const time = Date.parse(attempt.at);
+      if (!Number.isFinite(time)) continue;
+      const day = days.get(localDateKey(new Date(time)));
+      if (!day) continue;
+      day.answers += 1;
+      if (attempt.status === "correct") day.correct += 1;
+      day.minutes += Math.max(0, Math.min(attempt.timeSpentSeconds ?? 0, 3600)) / 60;
+    }
+  }
+  for (const day of days.values()) day.minutes = Math.round(day.minutes);
+  return days;
 }

@@ -19,7 +19,7 @@ import { frequentActivityShortcuts, recentActivityShortcuts, type ActivityShortc
 import { ModuleTour, type ModuleTourStep } from "../components/shell/ModuleTour";
 import { ICON_SIZE } from "../lib/iconSize";
 import { canonicalStudyLogs } from "../lib/targetContributions";
-import { productivityInsight, formatStudyMinutes, recordedActivityEvidence } from "../lib/productivityInsights";
+import { productivityInsight, formatStudyMinutes, questionPracticeEvidence, recordedActivityEvidence } from "../lib/productivityInsights";
 import { usePomodoro } from "../lib/pomodoro";
 import { ActivityIntelligence } from "../components/productivity/ActivityIntelligence";
 import { ProductivitySaveStatus, useProductivitySaveStatus } from "../components/productivity/ProductivitySaveStatus";
@@ -69,6 +69,13 @@ export function ProductivityPage() {
   const trackingFloor = productivityTrackingFloor(s, logs);
   const weekly = useMemo(() => summarizePeriod(logs, daysEndingOn(s.activeDayKey, 7).filter((date) => isoDate(date) >= trackingFloor), "week", s.activeDayKey, gradeTargetsFor(s.profile)), [logs, s.activeDayKey, trackingFloor, s.profile]);
   const monthly = useMemo(() => summarizePeriod(logs, currentMonthDays(s.activeDayKey), "month", s.activeDayKey, gradeTargetsFor(s.profile)), [logs, s.activeDayKey, s.profile]);
+  // Question Bank answers are their own record, never added to logged study time.
+  const practice = useMemo(() => questionPracticeEvidence(s.questions, [...new Set([viewKey, ...weekly.days.map((day) => day.key)])]), [s.questions, viewKey, weekly.days]);
+  const viewedPractice = practice.get(viewKey) ?? { answers: 0, correct: 0, minutes: 0 };
+  const weekPractice = weekly.days.reduce((total, day) => {
+    const entry = practice.get(day.key);
+    return entry ? { answers: total.answers + entry.answers, correct: total.correct + entry.correct } : total;
+  }, { answers: 0, correct: 0 });
   const monthCells = useMemo(() => buildMonthCells(monthly.days), [monthly.days]);
   const calendarToday = s.activeDayKey;
   const visibleTrackers = s.productivityTrackers.filter((tracker) => tracker.visible && !tracker.archived);
@@ -181,7 +188,7 @@ export function ProductivityPage() {
             <span><b>History is read-only.</b><small>Return to today before logging so an old view cannot change the current day.</small></span>
           </div>
         )}
-        <div className="productivity-evidence">{evidence.cardReviews} in-app card reviews · {evidence.trackerPasses} recorded tracker passes <small>Separate records, dated in your current local time zone. No time or mastery inferred.</small></div>
+        <div className="productivity-evidence">{evidence.cardReviews} in-app card reviews · {evidence.trackerPasses} recorded tracker passes · {viewedPractice.answers} Question Bank answer{viewedPractice.answers === 1 ? "" : "s"}{viewedPractice.answers ? ` (${viewedPractice.correct} correct)` : ""} <small>Separate records, dated in your current local time zone. No time or mastery inferred.</small></div>
         <div className="console-totals" aria-label="Viewed day totals">
           <span><Clock size={ICON_SIZE.body} /> {totals.minutes} study minutes</span>
           {totals.cards > 0 && <span><Layers size={ICON_SIZE.body} /> {totals.cards} cards</span>}
@@ -202,6 +209,7 @@ export function ProductivityPage() {
             <Metric icon={<Layers size={ICON_SIZE.body} />} label="Cards" value={`${weekly.cards}`} note={`${weekly.avgCards} / active day`} />
             <Metric icon={<TrendingUp size={ICON_SIZE.body} />} label="Consistency" value={`${weekly.consistency}%`} note="Days with recorded activity" />
             <Metric icon={<Target size={ICON_SIZE.body} />} label="Recorded days" value={`${weekly.activeDays}`} note="Activity recorded in this period" />
+            <Metric icon={<BookOpen size={ICON_SIZE.body} />} label="Questions" value={`${weekPractice.answers}`} note={weekPractice.answers ? `${Math.round((weekPractice.correct / weekPractice.answers) * 100)}% correct in the Question Bank` : "None answered in the Question Bank"} />
           </div>
           <div className={`productivity-strip reveal-bars ${strip.inView ? "in-view" : ""}`} ref={strip.ref}>
             {weekly.days.map((d) => <DayPillar key={d.key} day={d} onPick={() => setPickedDay(d.key)} />)}

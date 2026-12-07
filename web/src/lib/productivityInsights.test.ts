@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeDailyRequirement } from "./dailySuccess";
 import { makeSeed } from "./seed";
-import { formatStudyMinutes, productivityInsight, recordedActivityEvidence } from "./productivityInsights";
+import { formatStudyMinutes, productivityInsight, questionPracticeEvidence, recordedActivityEvidence } from "./productivityInsights";
 
 describe("productivity projections", () => {
   it("formats elapsed minutes without rounding the hour", () => {
@@ -52,5 +52,20 @@ describe("productivity projections", () => {
     expect(recordedActivityEvidence(state, "2026-07-13")).toEqual({ cardReviews: 0, trackerPasses: 0 });
     expect(recordedActivityEvidence(state, "2026-07-14")).toEqual({ cardReviews: 1, trackerPasses: 1 });
     expect({ cardReviews: state.cardReviews, tracker: state.tracker }).toEqual(original);
+  });
+  it("counts Question Bank answers by local day as their own record", () => {
+    const base = { source: "manual" as const, stem: "Invented", options: [{ key: "A", text: "x" }, { key: "B", text: "y" }], correctKey: "A", status: "correct" as const, tags: [], createdAt: "2026-07-01T00:00:00", updatedAt: "2026-07-01T00:00:00" };
+    const practice = questionPracticeEvidence([
+      { ...base, id: "one", attempts: [
+        { at: "2026-07-13T09:00:00", status: "correct", timeSpentSeconds: 90 },
+        { at: "2026-07-13T10:00:00", status: "incorrect", timeSpentSeconds: 30 },
+        { at: "2026-07-13T11:00:00", status: "in-progress" },
+        { at: "not a time", status: "correct" },
+      ] },
+      { ...base, id: "two", attempts: [{ at: "2026-07-14T09:00:00", status: "guessed", timeSpentSeconds: 99_999 }] },
+    ], ["2026-07-13", "2026-07-14", "2026-07-15"]);
+    expect(practice.get("2026-07-13")).toEqual({ answers: 2, correct: 1, minutes: 2 });
+    expect(practice.get("2026-07-14")).toEqual({ answers: 1, correct: 0, minutes: 60 });
+    expect(practice.get("2026-07-15")).toEqual({ answers: 0, correct: 0, minutes: 0 });
   });
 });
