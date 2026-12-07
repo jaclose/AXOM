@@ -5794,3 +5794,72 @@
 .about-tabs button:focus-visible { outline: 2px solid var(--gold-line); outline-offset: 2px; border-radius: var(--radius-xs); }
 .about-panel { display: flex; flex-direction: column; gap: 20px; }
 @media (max-width: 430px) { .about-tabs button { flex: 1; } }
+
+/* Question bank report (Reports > Practice by module). */
+.qbank-report-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.qbank-stat { display: grid; gap: 4px; align-content: start; }
+.qbank-stat > span { display: inline-flex; align-items: center; gap: 6px; color: var(--text-65); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
+.qbank-stat > b { font-family: var(--font-display); font-size: var(--fs-2xl, 28px); line-height: 1.1; color: var(--text); }
+.qbank-stat > small { color: var(--text-55); font-size: var(--fs-xs); line-height: var(--leading-normal); }
+.qbank-report-empty, .qbank-next-block { display: flex; align-items: center; gap: 14px; }
+.qbank-report-empty > div, .qbank-next-block > div { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.qbank-report-empty p, .qbank-next-block p { margin: 0; color: var(--text-70); font-size: var(--fs-sm); line-height: var(--leading-normal); }
+.qbank-next-block { border-color: var(--gold-line); }
+.qbank-next-block > svg { color: var(--gold); flex: none; }
+.qbank-next-block small { color: var(--text-55); font-size: var(--fs-xs); }
+.qbank-module-card { display: grid; gap: 10px; justify-items: start; }
+.qbank-table-scroll { width: 100%; overflow-x: auto; }
+.qbank-module-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: var(--fs-sm); }
+.qbank-module-table caption { caption-side: top; padding: 0 0 8px; color: var(--text-55); font-size: var(--fs-xs); text-align: left; }
+.qbank-module-table th, .qbank-module-table td { padding: 9px 10px; border-bottom: 1px solid var(--hairline-soft); text-align: left; vertical-align: top; }
+.qbank-module-table thead th { color: var(--text-55); font-size: var(--fs-micro); font-weight: var(--fw-bold); letter-spacing: var(--tracking-wide, .04em); text-transform: uppercase; }
+.qbank-module-table tbody th { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: var(--fw-semibold); color: var(--text); }
+.qbank-module-table tbody th small { flex-basis: 100%; color: var(--text-50); font-size: var(--fs-micro); font-weight: var(--fw-regular, 400); }
+.qbank-module-table td small { margin-left: 3px; color: var(--text-50); font-size: var(--fs-micro); }
+.qbank-module-table td .qbank-few { display: block; margin: 2px 0 0; }
+.qbank-module-table tbody tr:last-child th, .qbank-module-table tbody tr:last-child td { border-bottom: 0; }
+.qbank-meter { display: inline-block; width: 64px; height: 6px; margin-right: 4px; vertical-align: middle; overflow: hidden; border-radius: var(--radius-pill); background: var(--surface-2); }
+.qbank-meter i { display: block; width: var(--fill); height: 100%; border-radius: var(--radius-pill); background: rgb(var(--accent-rgb)); }
+.qbank-change { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; color: var(--text-60); font-size: var(--fs-micro); }
+.qbank-report-pair { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; }
+.qbank-days-card, .qbank-calibration-card { display: grid; gap: 10px; align-content: start; }
+.qbank-days-card h3, .qbank-calibration-card h3 { margin: 0; font-size: var(--fs-md, 15px); }
+.qbank-days { padding-bottom: 44px; }
+.qbank-days .trend-week-col { cursor: default; }
+.qbank-days-table summary { cursor: pointer; color: var(--text-65); font-size: var(--fs-xs); }
+.qbank-days-table table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: var(--fs-xs); }
+.qbank-days-table th, .qbank-days-table td { padding: 4px 6px; border-bottom: 1px solid var(--hairline-soft); text-align: left; }
+.qbank-calibration { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.qbank-calibration li { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; align-items: baseline; }
+.qbank-calibration li span { color: var(--text-70); font-size: var(--fs-sm); }
+.qbank-calibration li b { font-family: var(--font-display); font-size: var(--fs-lg, 20px); color: var(--text); }
+.qbank-calibration li small { grid-column: 1 / -1; color: var(--text-50); font-size: var(--fs-micro); }
+.qbank-calibration-note { margin: 0; color: var(--text-65); font-size: var(--fs-xs); line-height: var(--leading-normal); }
+.qbank-next-block b { color: var(--text); }
+@media (max-width: 1100px) {
+  .qbank-report-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qbank-report-pair { grid-template-columns: minmax(0, 1fr); }
+}
+.qbank-module-list { display: none; width: 100%; }
+.qbank-module-list > p { margin: 0 0 4px; color: var(--text-55); font-size: var(--fs-xs); }
+.qbank-module-list ul { display: grid; margin: 0; padding: 0; list-style: none; }
+.qbank-module-list li { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--hairline-soft); }
+.qbank-module-list li:last-child { border-bottom: 0; }
+.qbank-module-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text); }
+.qbank-module-item-head small { flex-basis: 100%; color: var(--text-50); font-size: var(--fs-micro); }
+.qbank-module-list dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; margin: 0; }
+.qbank-module-list dt { color: var(--text-55); font-size: var(--fs-micro); font-weight: var(--fw-bold); letter-spacing: var(--tracking-wide, .04em); text-transform: uppercase; }
+.qbank-module-list dd { margin: 2px 0 0; color: var(--text); font-size: var(--fs-sm); }
+.qbank-module-list dd small { margin-left: 3px; color: var(--text-50); font-size: var(--fs-micro); }
+.qbank-module-list dd .qbank-few, .qbank-module-list dd .qbank-change { display: block; margin: 2px 0 0; }
+.qbank-module-list .qbank-meter { width: 44px; }
+@media (max-width: 560px) {
+  .qbank-report-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .qbank-stat > b { font-size: var(--fs-xl, 22px); }
+  .qbank-report-empty, .qbank-next-block { flex-direction: column; align-items: flex-start; }
+  .qbank-table-scroll { display: none; }
+  .qbank-module-list { display: block; }
+}
+@media (max-width: 360px) {
+  .qbank-report-stats { grid-template-columns: minmax(0, 1fr); }
+}

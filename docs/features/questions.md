@@ -42,6 +42,14 @@ Deleted, changed or ambiguous collections require a fresh selection. Recovery
 context survives tab navigation, but not a full reload; reopening the collection
 recomputes its current gaps. Cancelling recovery does not delete imported work.
 
+Reports and the Dashboard read the bank through `lib/qbankReport.ts`. Only
+practice-ready questions count, and a held question is counted once as waiting.
+Accuracy is each question's first answer, so drilling cannot raise it. A module is
+ranked, weakest first by the Wilson 95% lower bound, only after 5 first answers. Pace
+is new questions answered over the last 7 days; the suggested next block holds up to
+20 questions, missed and due first. Tests: `qbankReport.test.ts` and
+`components/reports/QbankReportSection.test.tsx`.
+
 Content made of ordered blocks (tables, images and equations in place), the import
 package and the DOCX template: [question content](question-content.md).
 

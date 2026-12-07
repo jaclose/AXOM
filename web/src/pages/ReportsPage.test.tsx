@@ -19,10 +19,10 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ReportsPage", () => {
-  it("opens a four-stop Help guide on the page itself (I1-17)", () => {
+  it("opens a five-stop Help guide on the page itself (I1-17)", () => {
     render(<ReportsPage />);
     fireEvent.click(screen.getByRole("button", { name: "Open Reports help tour" }));
-    for (const title of ["Start with today", "Find your best hours", "Read the trend, not one day"]) {
+    for (const title of ["Start with today", "Find your best hours", "Read the trend, not one day", "Your question bank by module"]) {
       expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Next" }));
     }

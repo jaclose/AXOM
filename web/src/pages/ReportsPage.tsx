@@ -30,6 +30,7 @@ import { ReportInsightCard, type ReportCardInsight } from "../components/reports
 import { ICON_SIZE } from "../lib/iconSize";
 import { EnergyFocusPanel, useEnergyInputs } from "../components/energy/EnergyInsights";
 import { TrackerReport } from "../components/reports/TrackerReport";
+import { QbankReportSection } from "../components/reports/QbankReportSection";
 import { todaysCapacity } from "../lib/energyInsights";
 import { ModuleTour, type ModuleTourStep } from "../components/shell/ModuleTour";
 
@@ -38,6 +39,7 @@ export const REPORTS_TOUR_STEPS: readonly ModuleTourStep[] = [
   { target: "reports-today", title: "Start with today", body: "Today's targets, capacity and open work. Every card has How is this calculated?, so no number is a black box." },
   { target: "reports-rhythm", title: "Find your best hours", body: "Energy checks, focus sessions and question accuracy by time of day. It fills in as you log." },
   { target: "reports-trend", title: "Read the trend, not one day", body: "Weekly and monthly views compare you with your own history. Only days with scheduled targets count toward target comparisons." },
+  { target: "reports-qbank", title: "Your question bank by module", body: "Coverage and first-try accuracy for each module, weakest first, and the block worth doing next." },
   { target: "reports-trackers", title: "Your own variables", body: "Every tracker you follow, measured against the goal you set for it." },
 ] as const;
 
@@ -160,7 +162,7 @@ export function ReportsPage() {
         ? { label: "Choose daily targets", detail: "Make the consistency view reflect your own goals.", inReport: false }
         : { label: "Read your weekly trend", detail: "Look for a pattern across real days.", inReport: true };
 
-  function jumpToReportSection(id: "report-current-title" | "report-trend-title" | "report-system-title") {
+  function jumpToReportSection(id: "report-current-title" | "report-trend-title" | "report-system-title" | "report-qbank-title") {
     const heading = document.getElementById(id);
     heading?.scrollIntoView({
       behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
@@ -312,6 +314,7 @@ export function ReportsPage() {
             <button type="button" onClick={() => jumpToReportSection("report-current-title")}>Today</button>
             <button type="button" onClick={() => jumpToReportSection("report-trend-title")}>Trend</button>
             <button type="button" onClick={() => jumpToReportSection("report-system-title")}>Study system</button>
+            <button type="button" onClick={() => jumpToReportSection("report-qbank-title")}>Question bank</button>
           </div>
         </div>
         {exportMessage && <p className="report-export-message" role="status">{exportMessage}</p>}
@@ -417,6 +420,8 @@ export function ReportsPage() {
           <ReportInsightCard icon={<Gauge size={ICON_SIZE.emphasis} />} metric={activityMetric} />
         </div>
       </section>
+
+      <QbankReportSection />
 
       <section className="report-section" aria-labelledby="report-trackers-title" data-module-tour="reports-trackers">
         <div className="report-section-heading"><div><span>Your variables</span><h2 id="report-trackers-title">Trackers</h2></div><p>Everything you chose to follow, against your own goals and limits.</p></div>
