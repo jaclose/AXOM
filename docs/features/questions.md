@@ -47,7 +47,12 @@ practice-ready questions count, and a held question is counted once as waiting.
 Accuracy is each question's first answer, so drilling cannot raise it. A module is
 ranked, weakest first by the Wilson 95% lower bound, only after 5 first answers. Pace
 is new questions answered over the last 7 days; the suggested next block holds up to
-20 questions and counts each question once: missed, then due, then unseen. Everything
+20 questions and counts each question once: missed, then due, then unseen. It is a
+summary of the weakest module, not the launch selector: Up next, Productivity and the
+Question Bank start practice from the
+[shared selector](academic-library.md#learner-entry-and-observed-practice) (due, then
+latest errors, then unseen), so the two can name different questions until an owner
+decides on one order. Everything
 is as of now: an answer dated later stays in the history but is not counted, and the
 report says how many. The 14 bars are local calendar days, stepped by date so a daylight
 saving change never skips or repeats one; Productivity's Question Bank record uses the
