@@ -57,15 +57,17 @@ export interface QuestionPracticeDay { answers: number; correct: number; minutes
 /**
  * Answers given in the Question Bank, by local day: one more separate record.
  * It is never added to logged study time; minutes are only what the answers
- * themselves measured, each capped at an hour.
+ * themselves measured, each capped at an hour. As in Reports, an answer dated
+ * later than `now` is kept in the question's history but not counted yet.
  */
-export function questionPracticeEvidence(questions: readonly QuestionRecord[], dayKeys: readonly string[]): Map<string, QuestionPracticeDay> {
+export function questionPracticeEvidence(questions: readonly QuestionRecord[], dayKeys: readonly string[], now: Date = new Date()): Map<string, QuestionPracticeDay> {
+  const nowMs = now.getTime();
   const days = new Map<string, QuestionPracticeDay>(dayKeys.map((dayKey) => [dayKey, { answers: 0, correct: 0, minutes: 0 }]));
   for (const question of questions) {
     for (const attempt of question.attempts ?? []) {
       if (attempt.status !== "correct" && attempt.status !== "incorrect" && attempt.status !== "guessed") continue;
       const time = Date.parse(attempt.at);
-      if (!Number.isFinite(time)) continue;
+      if (!Number.isFinite(time) || time > nowMs) continue;
       const day = days.get(localDateKey(new Date(time)));
       if (!day) continue;
       day.answers += 1;

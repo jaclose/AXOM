@@ -68,4 +68,17 @@ describe("productivity projections", () => {
     expect(practice.get("2026-07-14")).toEqual({ answers: 1, correct: 0, minutes: 60 });
     expect(practice.get("2026-07-15")).toEqual({ answers: 0, correct: 0, minutes: 0 });
   });
+
+  it("counts Question Bank answers as of now, like Reports", () => {
+    const base = { source: "manual" as const, stem: "Invented", options: [{ key: "A", text: "x" }, { key: "B", text: "y" }], correctKey: "A", status: "correct" as const, tags: [], createdAt: "2026-07-01T00:00:00", updatedAt: "2026-07-01T00:00:00" };
+    const questions = [{ ...base, id: "one", attempts: [
+      { at: "2026-07-13T09:00:00", status: "correct" as const, timeSpentSeconds: 60 },
+      { at: "2026-07-13T18:00:00", status: "incorrect" as const, timeSpentSeconds: 60 },
+      { at: "2026-07-14T09:00:00", status: "correct" as const, timeSpentSeconds: 60 },
+    ] }];
+    const practice = questionPracticeEvidence(questions, ["2026-07-13", "2026-07-14"], new Date("2026-07-13T12:00:00"));
+    expect(practice.get("2026-07-13")).toEqual({ answers: 1, correct: 1, minutes: 1 });
+    expect(practice.get("2026-07-14")).toEqual({ answers: 0, correct: 0, minutes: 0 });
+    expect(questions[0].attempts).toHaveLength(3);
+  });
 });

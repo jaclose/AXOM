@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildQbankReport, QBANK_BLOCK_SIZE, wilsonLowerBound } from "./qbankReport";
+import { buildQbankReport, lastCalendarDays, QBANK_BLOCK_SIZE, wilsonLowerBound } from "./qbankReport";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 
 const NOW = new Date("2026-12-07T12:00:00.000Z");
@@ -98,17 +98,86 @@ describe("question bank report", () => {
 
   it("suggests unseen questions when nothing is missed or due, never more than one block", () => {
     const report = buildQbankReport(Array.from({ length: 40 }, () => question("Pharm")), NOW);
-    expect(report.next).toMatchObject({ module: "Pharm", unseen: 40, size: QBANK_BLOCK_SIZE });
+    expect(report.next).toMatchObject({ module: "Pharm", missed: 0, due: 0, unseen: QBANK_BLOCK_SIZE, size: QBANK_BLOCK_SIZE });
+    expect(report.modules[0]).toMatchObject({ unseen: 40, queue: { missed: 0, due: 0, unseen: 40 } });
     expect(report.next?.reason).toMatch(/not answered yet/);
   });
 
-  it("ignores attempts with unreadable or future times when counting recent work", () => {
+  it("counts answers as of now: a future-dated answer is kept but not counted anywhere", () => {
+    const unreadable = question("Path", [{ status: "correct", at: "not a date" }]);
+    const futureOnly = question("Path", [{ status: "correct", at: ago(-3) }]);
+    const report = buildQbankReport([unreadable, futureOnly], NOW);
+    expect(report).toMatchObject({ seen: 0, unseen: 2, first: { answered: 0, correct: 0 }, missed: 0, answeredLast7: 0, futureAnswers: 1 });
+    expect(report.modules[0].lastPracticedAt).toBeUndefined();
+    expect(report.days.reduce((total, day) => total + day.answered, 0)).toBe(0);
+    expect(futureOnly.attempts).toHaveLength(1);
+  });
+
+  it("scores the first and latest answers given by now when past and future answers mix", () => {
     const report = buildQbankReport([
-      question("Path", [{ status: "correct", at: "not a date" }]),
-      question("Path", [{ status: "correct", at: ago(-3) }]),
+      question("Path", [{ status: "incorrect", at: ago(2) }, { status: "correct", at: ago(-1) }]),
     ], NOW);
-    expect(report.unseen).toBe(1);
-    expect(report.answeredLast7).toBe(0);
+    expect(report).toMatchObject({ seen: 1, first: { answered: 1, correct: 0 }, missed: 1, futureAnswers: 1 });
+    expect(report.modules[0].lastPracticedAt).toBe(ago(2));
+  });
+
+  it("puts each question in the next block once: missed, then due, then unseen", () => {
+    const due = { reviewDueAt: ago(1) };
+    const wrongAndDue = buildQbankReport([question("Renal", [{ status: "incorrect", at: ago(3) }], due)], NOW);
+    expect(wrongAndDue.next).toMatchObject({ missed: 1, due: 0, unseen: 0, size: 1 });
+    expect(wrongAndDue.modules[0]).toMatchObject({ missed: 1, due: 1 });
+    const unseenAndDue = buildQbankReport([question("Renal", [], due)], NOW);
+    expect(unseenAndDue.next).toMatchObject({ missed: 0, due: 1, unseen: 0, size: 1 });
+    const wrongNotDue = buildQbankReport([question("Renal", [{ status: "incorrect", at: ago(3) }])], NOW);
+    expect(wrongNotDue.next).toMatchObject({ missed: 1, due: 0, unseen: 0, size: 1 });
+    expect(wrongNotDue.next?.reason).toMatch(/missed or that are due/);
+  });
+
+  it("fills one block in priority order and never counts past its size", () => {
+    const report = buildQbankReport([
+      ...Array.from({ length: 15 }, () => question("Cardio", [{ status: "incorrect", at: ago(4) }], { reviewDueAt: ago(1) })),
+      ...Array.from({ length: 10 }, () => question("Cardio", [{ status: "correct", at: ago(4) }], { reviewDueAt: ago(1) })),
+      ...Array.from({ length: 10 }, () => question("Cardio")),
+    ], NOW);
+    expect(report.modules[0].queue).toEqual({ missed: 15, due: 10, unseen: 10 });
+    expect(report.next).toMatchObject({ module: "Cardio", missed: 15, due: 5, unseen: 0, size: QBANK_BLOCK_SIZE });
+    expect(report.next?.reason).toContain("Start with the 25 questions");
+  });
+
+  it("compares due times as instants, not as text", () => {
+    const report = buildQbankReport([
+      question("Neuro", [], { reviewDueAt: "2026-12-07T08:00:00-05:00" }),
+      question("Neuro", [], { reviewDueAt: "2026-12-07T06:00:00-05:00" }),
+      question("Neuro", [], { reviewDueAt: "not a date" }),
+    ], NOW);
+    expect(report.due).toBe(1);
+  });
+
+  it("labels fourteen distinct calendar days across daylight saving changes", () => {
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = "America/New_York";
+      const spring = lastCalendarDays(new Date(2026, 2, 9, 0, 30), 14);
+      expect(spring[0]).toBe("2026-02-24");
+      expect(spring).toContain("2026-03-08");
+      expect(spring.at(-1)).toBe("2026-03-09");
+      const fall = lastCalendarDays(new Date(2026, 10, 1, 23, 30), 14);
+      expect(fall[0]).toBe("2026-10-19");
+      expect(fall.at(-1)).toBe("2026-11-01");
+      for (const days of [spring, fall]) {
+        expect(new Set(days).size).toBe(14);
+        for (let index = 1; index < days.length; index += 1) {
+          expect(Date.parse(`${days[index]}T00:00:00Z`) - Date.parse(`${days[index - 1]}T00:00:00Z`)).toBe(86_400_000);
+        }
+      }
+      const report = buildQbankReport([
+        question("Path", [{ status: "correct", at: new Date(2026, 2, 8, 12).toISOString() }]),
+      ], new Date(2026, 2, 9, 0, 30));
+      expect(report.days.map(day => day.dayKey)).toEqual(spring);
+      expect(report.days.find(day => day.dayKey === "2026-03-08")?.answered).toBe(1);
+    } finally {
+      if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+    }
   });
 
   it("matches the known Wilson bound", () => {

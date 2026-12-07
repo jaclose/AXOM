@@ -47,7 +47,11 @@ practice-ready questions count, and a held question is counted once as waiting.
 Accuracy is each question's first answer, so drilling cannot raise it. A module is
 ranked, weakest first by the Wilson 95% lower bound, only after 5 first answers. Pace
 is new questions answered over the last 7 days; the suggested next block holds up to
-20 questions, missed and due first. Tests: `qbankReport.test.ts` and
+20 questions and counts each question once: missed, then due, then unseen. Everything
+is as of now: an answer dated later stays in the history but is not counted, and the
+report says how many. The 14 bars are local calendar days, stepped by date so a daylight
+saving change never skips or repeats one; Productivity's Question Bank record uses the
+same cutoff. Tests: `qbankReport.test.ts` and
 `components/reports/QbankReportSection.test.tsx`.
 
 Content made of ordered blocks (tables, images and equations in place), the import

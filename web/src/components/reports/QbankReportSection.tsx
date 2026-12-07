@@ -113,6 +113,9 @@ export function QbankReportSection() {
                   ))}</tbody>
                 </table>
               </details>
+              {report.futureAnswers > 0 && (
+                <p className="qbank-calibration-note">{plural(report.futureAnswers, "answer")} dated later than now {report.futureAnswers === 1 ? "is" : "are"} kept but not counted yet. Check this device's date and time.</p>
+              )}
             </GlassCard>
             <GlassCard pad className="qbank-calibration-card">
               <h3>When you say you are sure</h3>

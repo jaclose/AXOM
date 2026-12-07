@@ -8,6 +8,11 @@
 // counted once as waiting. Accuracy is each question's FIRST answer, so
 // drilling the same question again cannot raise it. A module with only a few
 // answers is shown, but never ranked as weak or strong.
+//
+// Everything is as of `now`: an answer dated later (a wrong clock or an
+// imported record) stays in the question's history but is not counted until
+// its time comes. The 14 bars are local calendar days; the 7, 14, 28 and
+// 30 day figures are rolling windows of 24-hour days.
 // ===========================================================================
 import { isoDate } from "./scoring";
 import { questionPracticeReadiness } from "./questionFilters";
@@ -47,6 +52,8 @@ export interface QbankModuleRow {
   due: number;
   /** Ready questions whose latest answer was wrong. */
   missed: number;
+  /** Each ready question counted once for the next block: missed, else due, else unseen. */
+  queue: { missed: number; due: number; unseen: number };
   lastPracticedAt?: string;
 }
 
@@ -54,10 +61,11 @@ export interface QbankDay { dayKey: string; answered: number; correct: number; m
 
 export interface QbankNextBlock {
   module: string;
+  /** What the block holds, each question once: missed first, then due, then unseen. */
   missed: number;
   due: number;
   unseen: number;
-  /** How many questions the block holds: missed and due first, then unseen. */
+  /** missed + due + unseen, never more than one block. */
   size: number;
   reason: string;
 }
@@ -71,6 +79,8 @@ export interface QbankReport {
   missed: number;
   first: QbankTally;
   accuracy?: number;
+  /** Answers dated later than `now`: kept, but not counted anywhere yet. */
+  futureAnswers: number;
   /** Answers given, including repeats. */
   answeredLast7: number;
   answeredLast30: number;
@@ -99,9 +109,22 @@ export function wilsonLowerBound(successes: number, total: number, z = 1.96): nu
   return Math.max(0, (centre - margin) / (1 + z2 / total));
 }
 
-function attemptsOf(question: QuestionRecord): QuestionAttempt[] {
-  return [...(question.attempts ?? [])].filter(attempt => Number.isFinite(Date.parse(attempt.at)))
-    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+/** Answers with a readable time no later than `nowMs`, oldest first. */
+function attemptsAsOf(question: QuestionRecord, nowMs: number): QuestionAttempt[] {
+  return (question.attempts ?? []).filter(attempt => {
+    const time = Date.parse(attempt.at);
+    return answered(attempt) && Number.isFinite(time) && time <= nowMs;
+  }).sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+}
+
+/**
+ * The last `count` local calendar days ending on `now`'s date, oldest first.
+ * It steps the calendar date at local noon instead of subtracting 24 hours,
+ * so a daylight saving change never skips or repeats a day.
+ */
+export function lastCalendarDays(now: Date, count: number): string[] {
+  return Array.from({ length: count }, (_, index) =>
+    isoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (count - 1 - index), 12)));
 }
 
 /**
@@ -110,21 +133,20 @@ function attemptsOf(question: QuestionRecord): QuestionAttempt[] {
  */
 export function buildQbankReport(questions: readonly QuestionRecord[], now: Date = new Date()): QbankReport {
   const nowMs = now.getTime();
-  const nowIso = now.toISOString();
   const rows = new Map<string, QbankModuleRow>();
   const row = (module: string): QbankModuleRow => {
     let entry = rows.get(module);
     if (!entry) {
-      entry = { module, ready: 0, held: 0, seen: 0, unseen: 0, first: { answered: 0, correct: 0 }, recent: { answered: 0, correct: 0 }, previous: { answered: 0, correct: 0 }, due: 0, missed: 0 };
+      entry = { module, ready: 0, held: 0, seen: 0, unseen: 0, first: { answered: 0, correct: 0 }, recent: { answered: 0, correct: 0 }, previous: { answered: 0, correct: 0 }, due: 0, missed: 0, queue: { missed: 0, due: 0, unseen: 0 } };
       rows.set(module, entry);
     }
     return entry;
   };
-  const dayKeys = Array.from({ length: 14 }, (_, index) => isoDate(new Date(nowMs - (13 - index) * DAY)));
+  const dayKeys = lastCalendarDays(now, 14);
   const days = new Map<string, QbankDay>(dayKeys.map(dayKey => [dayKey, { dayKey, answered: 0, correct: 0, minutes: 0 }]));
   const calibration = new Map<AnswerCertainty, QbankTally>();
   const activeDays = new Set<string>();
-  let answeredLast7 = 0, answeredLast30 = 0, secondsLast7 = 0, newLast7 = 0;
+  let answeredLast7 = 0, answeredLast30 = 0, secondsLast7 = 0, newLast7 = 0, futureAnswers = 0;
 
   for (const question of questions) {
     const module = question.module?.trim() || UNFILED;
@@ -134,21 +156,28 @@ export function buildQbankReport(questions: readonly QuestionRecord[], now: Date
       continue;
     }
     entry.ready += 1;
-    if (question.reviewDueAt && question.reviewDueAt <= nowIso) entry.due += 1;
-    const attempts = attemptsOf(question).filter(answered);
-    if (!attempts.length) { entry.unseen += 1; continue; }
+    futureAnswers += (question.attempts ?? []).filter(attempt => answered(attempt) && Date.parse(attempt.at) > nowMs).length;
+    const dueAt = question.reviewDueAt ? Date.parse(question.reviewDueAt) : Number.NaN;
+    const due = Number.isFinite(dueAt) && dueAt <= nowMs;
+    if (due) entry.due += 1;
+    const attempts = attemptsAsOf(question, nowMs);
+    if (!attempts.length) {
+      entry.unseen += 1;
+      if (due) entry.queue.due += 1; else entry.queue.unseen += 1;
+      continue;
+    }
     entry.seen += 1;
     const [first] = attempts;
     const latest = attempts[attempts.length - 1];
     entry.first.answered += 1;
     if (correct(first)) entry.first.correct += 1;
-    if (!correct(latest)) entry.missed += 1;
+    if (!correct(latest)) { entry.missed += 1; entry.queue.missed += 1; }
+    else if (due) entry.queue.due += 1;
     if (!entry.lastPracticedAt || latest.at > entry.lastPracticedAt) entry.lastPracticedAt = latest.at;
     const firstAge = nowMs - Date.parse(first.at);
     if (firstAge >= 0 && firstAge < 7 * DAY) newLast7 += 1;
     for (const attempt of attempts) {
       const age = nowMs - Date.parse(attempt.at);
-      if (age < 0) continue;
       if (age < 14 * DAY) { entry.recent.answered += 1; if (correct(attempt)) entry.recent.correct += 1; }
       else if (age < 28 * DAY) { entry.previous.answered += 1; if (correct(attempt)) entry.previous.correct += 1; }
       if (age < 30 * DAY) answeredLast30 += 1;
@@ -196,6 +225,7 @@ export function buildQbankReport(questions: readonly QuestionRecord[], now: Date
     missed: sum(entry => entry.missed),
     first,
     ...(first.answered ? { accuracy: first.correct / first.answered } : {}),
+    futureAnswers,
     answeredLast7,
     answeredLast30,
     activeDaysLast7: activeDays.size,
@@ -215,19 +245,27 @@ export function buildQbankReport(questions: readonly QuestionRecord[], now: Date
   };
 }
 
-/** Missed and due questions in the weakest ranked module first; otherwise the module with most unseen. */
+/**
+ * Missed and due questions in the weakest ranked module first; otherwise the
+ * module with the most of them, then the one with the most unseen. Each
+ * question counts once, and the block fills missed, then due, then unseen.
+ */
 function nextBlock(modules: readonly QbankModuleRow[]): { next?: QbankNextBlock } {
-  const work = (entry: QbankModuleRow) => entry.missed + entry.due + entry.unseen;
-  const weakest = modules.find(entry => entry.lowerBound !== undefined && (entry.missed + entry.due) > 0);
+  const pending = (entry: QbankModuleRow) => entry.queue.missed + entry.queue.due;
+  const work = (entry: QbankModuleRow) => pending(entry) + entry.queue.unseen;
+  const weakest = modules.find(entry => entry.lowerBound !== undefined && pending(entry) > 0);
   const choice = weakest ?? [...modules].filter(entry => entry.ready > 0 && work(entry) > 0)
-    .sort((left, right) => (right.missed + right.due) - (left.missed + left.due) || right.unseen - left.unseen)[0];
+    .sort((left, right) => pending(right) - pending(left) || right.queue.unseen - left.queue.unseen)[0];
   if (!choice) return {};
-  const size = Math.min(QBANK_BLOCK_SIZE, work(choice));
+  const missed = Math.min(QBANK_BLOCK_SIZE, choice.queue.missed);
+  const due = Math.min(QBANK_BLOCK_SIZE - missed, choice.queue.due);
+  const unseen = Math.min(QBANK_BLOCK_SIZE - missed - due, choice.queue.unseen);
   const accuracy = choice.accuracy === undefined ? "" : ` First-answer accuracy is ${Math.round(choice.accuracy * 100)}%.`;
+  const waiting = pending(choice);
   const reason = weakest
-    ? `Your weakest ranked module.${accuracy} Start with the ${choice.missed + choice.due} questions you missed or that are due.`
-    : choice.missed + choice.due
+    ? `Your weakest ranked module.${accuracy} Start with the ${waiting} ${waiting === 1 ? "question" : "questions"} you missed or that ${waiting === 1 ? "is" : "are"} due.`
+    : waiting
       ? `It holds the most questions you missed or that are due for review.${accuracy}`
       : "It has the most questions you have not answered yet.";
-  return { next: { module: choice.module, missed: choice.missed, due: choice.due, unseen: choice.unseen, size, reason } };
+  return { next: { module: choice.module, missed, due, unseen, size: missed + due + unseen, reason } };
 }
