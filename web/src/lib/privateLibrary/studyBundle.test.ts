@@ -1,0 +1,321 @@
+// @vitest-environment jsdom
+// An invented study page. Every question, key, file and picture here is made up.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Blob as NativeBlob, File as NativeFile } from "node:buffer";
+import { useStore } from "../store";
+import { closeWorkspace, openEmptyWorkspace } from "../question-content/persistenceHarness.testing";
+import { readImageInfo } from "../question-content/assets";
+import { assessBank } from "../question-content/assessBank";
+import { questionReadiness } from "../question-content/readiness";
+import type { PackageQuestion } from "../question-content/package";
+import { resetLocalBackupRuntimeForTests } from "../localBackup";
+import { planPublication, readPublicationInventory } from "../academicLibrary/publication";
+import { installPrivateLibrary, readCatalog, readPreparedBank } from "./install";
+import { resolveLibraryInputRoot } from "./inputRoot";
+import { resolveLibraryReader } from "./nativeInput";
+import {
+  extractStudyBundlePayload, readStudyBundle, resolveStudyBundle, studyKeyDecision, studyReleasePath, studyTermNumber,
+} from "./studyBundle";
+import { PRIVATE_REVIEW_DOCUMENT, type PreparedBank } from "./types";
+
+const RELEASE = "file:///Users/example/Invented Study/release/";
+const encode = (value: string) => new TextEncoder().encode(value);
+const json = (bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes));
+
+/** A PNG header with a given size; the salt makes each picture's bytes its own. */
+function png(width: number, height: number, salt: string): Uint8Array {
+  const tail = encode(salt);
+  const bytes = new Uint8Array(33 + tail.length);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  view.setUint32(8, 13);
+  bytes.set(encode("IHDR"), 12);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  bytes[24] = 8; bytes[25] = 2;
+  bytes.set(tail, 33);
+  return bytes;
+}
+
+function payload() {
+  const choices = (...texts: string[]) => texts.map((text, index) => ({ letter: String.fromCharCode(65 + index), text }));
+  return {
+    questions: {
+      version: "Invented practice set v1",
+      banks: [
+        { id: "t2-invented-quiz", title: "Term 2 Invented Quiz", term: "Term 2", module: "Invented Module", kind: "quiz", sourceGroup: "quizzes" },
+        { id: "cumulative-invented", title: "Cumulative Invented Review", term: "Cumulative", module: "Cumulative ESOFT", kind: "esoft", sourceGroup: "esofts" },
+        { id: "invented-predictions", title: "Invented Predictions", term: "Term 2", module: "Invented Module", kind: "prediction", sourceGroup: "predictions" },
+      ],
+      questions: [
+        {
+          id: "inv-1", bank: "t2-invented-quiz", number: 1, sourceId: "src-1", sourcePage: 3, answerPage: 4,
+          stem: "<p>An invented learner sees a value of <b>40</b>. Which invented finding is <i>most</i> likely?</p>",
+          choices: choices("Invented finding one", "Invented finding two", "Na<sup>+</sup> &lt; 120"),
+          correct: "B", answerProvenance: "Original source key from a green checkmark on the answer page.",
+          // The page's own answer page: it may show the answer, so it is never the exhibit.
+          image: `${RELEASE}slides/answer-1.png`, answerImage: `${RELEASE}slides/answer-1.png`, exhibitSafe: true,
+          explanation: { reasoning: "<p>Invented reasoning.</p>", mechanism: "Invented mechanism.", highYield: "Invented rule." },
+          choiceExplanations: { A: "Invented reason A fails.", B: "Invented reason B fits.", C: "Invented reason C fails." },
+          lectureRefs: [{ title: "Invented lecture", originalFilename: "Invented Lecture.pdf", originalPage: 12, image: "lecture-pages/one.jpg", verified: true, verificationEvidence: { status: "verified" } }],
+        },
+        {
+          id: "inv-2", bank: "t2-invented-quiz", number: 2, sourceId: "src-1", sourcePage: 5,
+          stem: "Which invented trace is shown?", exhibitImage: `${RELEASE}exhibits/trace-2.png`,
+          choices: choices("Trace one", "Trace two"), correct: "A",
+          answerProvenance: "Options and key from the structured ESOFT archive correct-choice flag.",
+        },
+        {
+          id: "inv-3", bank: "t2-invented-quiz", number: 3, sourceId: "src-1", sourcePage: 6, answerPage: 6,
+          stem: "Which invented option did the review change?", choices: choices("One", "Two", "Three"),
+          correct: "A", originalSourceCorrect: "C", answerProvenance: "Original source key from a checkmark.",
+          answerImage: `${RELEASE}slides/answer-3.png`,
+        },
+        {
+          id: "inv-4", bank: "t2-invented-quiz", number: 4, sourceId: "src-1", sourcePage: 7, manual: true,
+          stem: "Work through this invented case.", choices: choices("Step one", "Step two"),
+        },
+        {
+          id: "cum-1", bank: "cumulative-invented", number: 1,
+          stem: "Which invented cumulative answer is right?", choices: choices("Left", "Right"), correct: "B",
+          answerProvenance: "Options and key from the structured ESOFT archive correct-choice flag.",
+        },
+        {
+          id: "pred-1", bank: "invented-predictions", number: 1,
+          stem: "Which invented prediction is right?", choices: choices("Up", "Down"), correct: "A",
+          answerProvenance: "Original practice question written for this study set.",
+        },
+      ],
+    },
+    sources: { "src-1": { filename: "Invented Quiz.pdf" } },
+    imageRoutes: { "lecture-pages/one.jpg": `${RELEASE}slides/lecture-one.png` },
+    assets: {},
+    releaseFileBase: RELEASE,
+    bundleMarker: "brand/marker.png",
+    builtUtc: "2026-12-01T00:00:00Z",
+  };
+}
+
+const page = (data: unknown = payload()) => encode(
+  `<!doctype html><html><head><title>Invented</title></head><body><script>var x = "</div>";</script>`
+  + `<script id="axom-study-bundle" type="application/json">${JSON.stringify(data)}</script></body></html>`,
+);
+
+function selection(options: { folder?: boolean; omit?: string[] } = {}) {
+  const files = new Map<string, Uint8Array>([["Invented Study/Invented Study.html", page()]]);
+  if (options.folder !== false) {
+    files.set("Invented Study/release/brand/marker.png", png(4, 4, "marker"));
+    files.set("Invented Study/release/slides/answer-1.png", png(20, 10, "answer-1"));
+    files.set("Invented Study/release/slides/answer-3.png", png(20, 10, "answer-3"));
+    files.set("Invented Study/release/slides/lecture-one.png", png(30, 20, "lecture"));
+  }
+  for (const path of options.omit ?? []) files.delete(path);
+  const entries = [...files].map(([path, bytes]) => ({ path, byteSize: bytes.length }));
+  // The page's folder also holds originals far beyond a collection's bounds. They are never read.
+  if (options.folder !== false) entries.push({ path: "Invented Study/release/source-pdfs/original.pdf", byteSize: 900 * 1024 * 1024 });
+  const reads: string[] = [];
+  const read = async (path: string) => {
+    reads.push(path);
+    const bytes = files.get(path);
+    if (!bytes) throw new Error(`not in the selection: ${path}`);
+    return bytes;
+  };
+  return { files, entries, read, reads };
+}
+
+async function banks(read: (path: string) => Promise<Uint8Array>) {
+  const catalog = readCatalog(json(await read("catalog.json")));
+  const result = new Map<string, PreparedBank>();
+  for (const source of catalog.sources) result.set(source.name, readPreparedBank(json(await read(source.bankFile!))));
+  return { catalog, banks: result };
+}
+
+const question = (bank: PreparedBank, id: string): PackageQuestion => bank.pkg.questions.find(entry => entry.id === id)!;
+
+describe("reading a study page", () => {
+  it("finds the embedded question data and only that", () => {
+    expect(extractStudyBundlePayload("<html><body>No data</body></html>")).toBeUndefined();
+    expect(extractStudyBundlePayload('<script id="bsce-offline-payload" type="application/json">{"a":1}</script>')).toEqual({ a: 1 });
+    expect(() => extractStudyBundlePayload('<script id="axom-study-bundle">{"a":')).toThrow(/cut off/);
+    expect(() => extractStudyBundlePayload('<script id="axom-study-bundle">{"a":</script>')).toThrow(/could not be read/);
+    expect(() => readStudyBundle({ questions: { banks: [], questions: [] } })).toThrow(/no questions/);
+    expect(() => readStudyBundle({ hello: "world" })).toThrow(/AXOM-readable/);
+  });
+
+  it("maps the page's own links to paths inside its folder, and nothing outside it", () => {
+    const bundle = readStudyBundle(payload());
+    expect(studyReleasePath(bundle, `${RELEASE}slides/answer-1.png`)).toBe("slides/answer-1.png");
+    expect(studyReleasePath(bundle, "lecture-pages/one.jpg")).toBe("slides/lecture-one.png");
+    expect(studyReleasePath(bundle, "file:///Users/someone/Elsewhere/release/exhibits/a%20b.png")).toBe("exhibits/a b.png");
+    expect(studyReleasePath(bundle, "work/all_esofts_assets/esoft-1.jpeg")).toBe("all_esofts_assets/esoft-1.jpeg");
+    for (const outside of ["https://example.com/a.png", "//example.com/a.png", "file:///etc/passwd", "../secret.png", "data:image/png;base64,AAAA", "", 7]) {
+      expect(studyReleasePath(bundle, outside)).toBeUndefined();
+    }
+  });
+
+  it("files numbered terms and keeps a cumulative collection out of any one term", () => {
+    expect(studyTermNumber("Term 3")).toBe(3);
+    expect(studyTermNumber("t5")).toBe(5);
+    expect(studyTermNumber("Cumulative")).toBe(0);
+    expect(studyTermNumber("Term 7")).toBe(0);
+  });
+
+  it("maps the page's answer basis without ever upgrading it", () => {
+    const choices = [{ letter: "A", text: "x" }, { letter: "B", text: "y" }];
+    const quiz = { kind: "quiz" };
+    expect(studyKeyDecision({ choices, correct: "A", answerProvenance: "structured ESOFT archive correct-choice flag" }, quiz))
+      .toEqual({ label: "A", evidence: "printed-key", authored: false });
+    expect(studyKeyDecision({ choices, correct: "B", answerProvenance: "Green checkmark beside B" }, quiz))
+      .toEqual({ label: "B", evidence: "source-mark-verified", authored: false });
+    expect(studyKeyDecision({ choices, correct: "B", answerProvenance: "Recalled by a classmate" }, quiz))
+      .toEqual({ label: "B", authored: false });
+    expect(studyKeyDecision({ choices, correct: "A" }, { kind: "prediction" }))
+      .toEqual({ label: "A", evidence: "printed-key", authored: true });
+    expect(studyKeyDecision({ choices, correct: "Z" }, quiz).label).toBeUndefined();
+    expect(studyKeyDecision({ choices, correct: "A", manual: true }, quiz)).toMatchObject({ hold: expect.stringMatching(/teaching case/) });
+    const changed = studyKeyDecision({ choices, correct: "A", originalSourceCorrect: "B", source_marked_letters: ["B"], answerProvenance: "checkmark" }, quiz);
+    expect(changed).toMatchObject({ label: "A", evidence: "source-mark-verified" });
+    expect(changed.hold).toMatch(/original source keys B/);
+    expect(changed.hold).toMatch(/original page marks B/);
+    expect(studyKeyDecision({ choices, correct: "A", clinicalHold: "Two defensible answers", answerProvenance: "official key" }, quiz).hold)
+      .toMatch(/Clinical review note: Two defensible answers/);
+  });
+});
+
+describe("a study page as a prepared library", () => {
+  it("is recognised as a study page only when no AXOM package is selected with it", () => {
+    const { entries } = selection();
+    expect(resolveLibraryInputRoot(entries)).toEqual({ kind: "study-bundle", pagePaths: ["Invented Study/Invented Study.html"] });
+    // Any package file keeps the selection on the package path, with its usual bounds.
+    expect(resolveLibraryInputRoot([{ path: "a/page.html", byteSize: 2 }, { path: "a/manifest.json", byteSize: 2 }]).kind).toBe("native-packages");
+    expect(() => resolveLibraryInputRoot([...entries, { path: "Invented Study/package/manifest.json", byteSize: 2 }])).toThrow(/256 MiB/);
+    expect(() => resolveLibraryInputRoot([{ path: "notes.pdf", byteSize: 1 }])).toThrow(/study page/);
+  });
+
+  it("converts each bank with its keys, teaching, pictures and holds, reading only what the questions use", async () => {
+    const { entries, read, reads } = selection();
+    const library = await resolveStudyBundle(["Invented Study/Invented Study.html"], entries, read);
+    expect(library.report).toMatchObject({ banks: 3, questions: 6, ready: 3, held: 3, imagesAttached: 3, missingExhibits: 1, releaseRoot: "Invented Study/release/" });
+    expect(reads.some(path => path.endsWith(".pdf"))).toBe(false);
+    const { catalog, banks: byName } = await banks(library.read);
+    expect(catalog.sources.map(source => [source.name, source.module, source.ready, source.review])).toEqual([
+      ["Term 2 Invented Quiz", "Invented Module", 1, 3],
+      ["Cumulative Invented Review", "Cumulative", 1, 0],
+      ["Invented Predictions", "Invented Module", 1, 0],
+    ]);
+
+    const quiz = byName.get("Term 2 Invented Quiz")!;
+    expect(quiz.pkg.manifest.course).toEqual({ name: "Invented Module", term: 2, week: 0 });
+    expect(byName.get("Cumulative Invented Review")!.pkg.manifest.course.term).toBe(0);
+    const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
+
+    const first = question(quiz, "inv-1");
+    expect(verdicts.get("inv-1")?.readiness).toBe("ready");
+    expect(first.correctAnswer).toEqual({ labels: ["B"], evidence: "source-mark-verified" });
+    expect(first.stem).toEqual([{ type: "rich_text", html: "An invented learner sees a value of <b>40</b>. Which invented finding is <i>most</i> likely?" }]);
+    expect(first.choices[2].blocks).toEqual([{ type: "rich_text", html: "Na<sup>+</sup> &lt; 120" }]);
+    const answer = first.assets.find(asset => asset.role === "answer_reveal")!;
+    expect(answer).toMatchObject({ sourceFile: "Invented Quiz.pdf", sourcePage: 4, width: 20, height: 10, questionId: "inv-1" });
+    expect(answer.checksum).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(first.assets.find(asset => asset.role === "explanation")).toMatchObject({ width: 30, height: 20 });
+    // The answer page is never placed in the stem, even when the page also calls it the question image.
+    expect(first.stem.some(block => block.type === "image")).toBe(false);
+    const explanation = first.explanation!;
+    expect(explanation.filter(block => block.type === "image").map(block => block.type === "image" && block.assetId))
+      .toEqual(first.assets.filter(asset => asset.role === "answer_reveal").concat(first.assets.filter(asset => asset.role === "explanation")).map(asset => asset.id));
+    expect(JSON.stringify(explanation)).toContain("Choice by choice");
+    expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
+    expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
+    expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@1", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+
+    const missing = question(quiz, "inv-2");
+    expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });
+    expect(missing.flags).toEqual([expect.objectContaining({ type: "missing_required_media", message: expect.stringMatching(/trace-2\.png is not in the selected folder/) })]);
+    expect(verdicts.get("inv-2")?.readiness).not.toBe("ready");
+
+    const changed = question(quiz, "inv-3");
+    expect(changed.flags).toEqual([expect.objectContaining({ type: "answer_needs_review", message: expect.stringMatching(/original source keys C/) })]);
+    expect(verdicts.get("inv-3")?.readiness).toBe("needs-review");
+
+    const teaching = question(quiz, "inv-4");
+    expect(teaching.correctAnswer).toBeUndefined();
+    expect(verdicts.get("inv-4")?.readiness).toBe("needs-review");
+
+    const prediction = question(byName.get("Invented Predictions")!, "pred-1");
+    expect(prediction.provenance.method).toBe("authored");
+    expect(prediction.flags).toEqual([expect.objectContaining({ type: "student_source" })]);
+    expect(questionReadiness(prediction, []).readiness).toBe("ready");
+  });
+
+  it("installs the page alone without guessing what its folder would have verified", async () => {
+    const { entries, read } = selection({ folder: false });
+    const library = await resolveStudyBundle(["Invented Study/Invented Study.html"], entries, read);
+    expect(library.report).toMatchObject({ ready: 2, imagesAttached: 0, releaseRoot: "Invented Study/" });
+    const { banks: byName } = await banks(library.read);
+    const quiz = byName.get("Term 2 Invented Quiz")!;
+    const verdict = questionReadiness(question(quiz, "inv-1"), []);
+    expect(verdict.readiness).toBe("needs-review");
+    expect(verdict.reasons.join(" ")).toMatch(/missing its answer image/);
+  });
+
+  it("gives the same banks the same identity on every read, so reinstalling does not duplicate", async () => {
+    const one = selection(), two = selection();
+    const first = await banks((await resolveStudyBundle(["Invented Study/Invented Study.html"], one.entries, one.read)).read);
+    const second = await banks((await resolveStudyBundle(["Invented Study/Invented Study.html"], two.entries, two.read)).read);
+    expect(second.catalog.id).toBe(first.catalog.id);
+    expect(second.catalog.sources.map(source => source.checksum)).toEqual(first.catalog.sources.map(source => source.checksum));
+  });
+
+  it("plans one academic course per numbered term and module, and keeps cumulative banks on this device", async () => {
+    const { entries, read } = selection();
+    const library = await resolveStudyBundle(["Invented Study/Invented Study.html"], entries, read);
+    const plan = planPublication(await readPublicationInventory(library.read));
+    expect(plan.courses.map(course => [course.term, course.module, course.banks, course.ready, course.review])).toEqual([
+      ["Term 2", "Invented Module", 2, 2, 3],
+    ]);
+    expect(plan.excluded).toEqual([expect.objectContaining({ name: "Cumulative Invented Review", reason: expect.stringMatching(/no reviewed Term 1-5/) })]);
+  });
+
+  it("refuses several study pages at once and a page without question data", async () => {
+    const { entries, read, files } = selection();
+    files.set("Invented Study/Copy.html", page());
+    await expect(resolveStudyBundle(["Invented Study/Copy.html", "Invented Study/Invented Study.html"],
+      [...entries, { path: "Invented Study/Copy.html", byteSize: files.get("Invented Study/Copy.html")!.length }], read)).rejects.toThrow(/Several study pages/);
+    const plain = encode("<html><body>Just a page</body></html>");
+    await expect(resolveStudyBundle(["notes.html"], [{ path: "notes.html", byteSize: plain.length }], async () => plain)).rejects.toThrow(/No AXOM study page/);
+  });
+});
+
+describe("installing a study page", () => {
+  beforeEach(async () => {
+    await openEmptyWorkspace();
+    resetLocalBackupRuntimeForTests();
+    vi.stubGlobal("Blob", NativeBlob);
+    vi.stubGlobal("File", NativeFile);
+    vi.stubGlobal("createImageBitmap", vi.fn(async (blob: Blob) => {
+      const info = readImageInfo(new Uint8Array(await blob.arrayBuffer()));
+      if (!info) throw new Error("Invalid header");
+      return { width: info.width, height: info.height, close: () => {} };
+    }));
+  });
+  afterEach(async () => { resetLocalBackupRuntimeForTests(); await closeWorkspace(); vi.unstubAllGlobals(); });
+
+  it("saves ready questions for practice and keeps the rest in the review queue", async () => {
+    const { entries, read } = selection();
+    const result = await installPrivateLibrary(await resolveLibraryReader(entries, read));
+    expect(result.status).toBe("complete");
+    const state = useStore.getState();
+    expect(state.questions.map(entry => entry.content?.id).sort()).toEqual(["cum-1", "inv-1", "pred-1"]);
+    const installed = state.questions.find(entry => entry.content?.id === "inv-1")!;
+    expect(installed.content?.assets.map(asset => asset.role).sort()).toEqual(["answer_reveal", "explanation"]);
+    const reviews = state.documents.filter(document => document.fileType === PRIVATE_REVIEW_DOCUMENT);
+    expect(reviews).toHaveLength(1);
+    expect(JSON.parse(reviews[0].rawText).pkg.questions.map((entry: PackageQuestion) => entry.id)).toEqual(["inv-1", "inv-2", "inv-3", "inv-4"]);
+
+    // The same page again adds nothing new.
+    const again = selection();
+    await installPrivateLibrary(await resolveLibraryReader(again.entries, again.read));
+    expect(useStore.getState().questions).toHaveLength(3);
+  });
+});

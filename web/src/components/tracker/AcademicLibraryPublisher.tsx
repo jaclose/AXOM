@@ -289,7 +289,7 @@ export function AcademicLibraryPublisher({ onPublished }: { onPublished: () => v
     <div className="academic-publisher-heading">
       <Library size={ICON_SIZE.control} aria-hidden="true" />
       <div><h3>Publish a prepared library</h3>
-        <p>Choose the folder AXOM prepared from your course files. AXOM makes one course for each term and module, checks every question and image, and saves each course to your account.</p></div>
+        <p>Choose the folder AXOM prepared from your course files, or an offline study page with its folder. AXOM makes one course for each term and module, checks every question and image, and saves each course to your account.</p></div>
     </div>
     <input ref={folderInput} type="file" hidden multiple {...{ webkitdirectory: "" }} aria-label="Prepared library folder" onChange={event => {
       const files = [...(event.target.files ?? [])];

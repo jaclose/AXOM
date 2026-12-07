@@ -280,6 +280,10 @@ uploaded on its own. `publication.ts` plans one course per term and module:
   native-package catalogs), so publishing a newer library version adds a revision to the
   same course. Moving a source between courses is refused by the server's source identity.
 
+The publisher also reads an offline study page with its folder: each bank becomes one
+question package with the Term 1-5 and module its page states, and cumulative banks stay
+local for the existing no-term reason. The checks and review below apply unchanged.
+
 Each course goes through `prepareAcademicUpload`, `uploadAcademicBatch` (100 courses per
 run) and the owner readback; nothing bypasses their checks. If a course exceeds 512 MiB
 or 1,500 files it is prepared again without its original-only files, then without any

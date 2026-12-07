@@ -380,7 +380,7 @@ export function PreparedLibrary() {
     <div className="prepared-library-summary">
       <LibraryBig size={22} aria-hidden="true" />
       <div><strong>{hasCatalog ? "Your prepared library" : "Your academic collection"}</strong>
-        <p>{hasCatalog ? `${collection.templateCount} templates · ${installedQuestions} locally answer-ready questions` : "Connect your prepared collection once. Courses stay available until you choose to load them."}</p></div>
+        <p>{hasCatalog ? `${collection.templateCount} templates · ${installedQuestions} locally answer-ready questions` : "Connect your prepared collection, or an offline study page with its folder, once. Courses stay available until you choose to load them."}</p></div>
       <GButton disabled={busy} onClick={() => input.current?.click()}><Upload size={16} />{hasCatalog ? "Update library" : "Install prepared library"}</GButton>
       <GButton disabled={busy} onClick={() => folderInput.current?.click()}>Install prepared folder</GButton>
       <input ref={folderInput} type="file" hidden multiple {...{ webkitdirectory: "" }} aria-label="Prepared library folder" onChange={event => {
@@ -388,9 +388,11 @@ export function PreparedLibrary() {
         if (files.length) { try { void install(folderLibraryReader(files)); } catch (cause) { setError(preparedLibraryError(cause, "The prepared folder could not be opened.")); } }
         event.target.value = "";
       }} />
-      <input ref={input} type="file" accept=".zip" hidden aria-label="Prepared library bundle" onChange={event => {
+      <input ref={input} type="file" accept=".zip,.html,.htm" hidden aria-label="Prepared library bundle or study page" onChange={event => {
         const file = event.target.files?.[0];
-        if (file) void zipLibraryReader(file).then(install).catch(cause => setError(preparedLibraryError(cause, "The prepared bundle could not be opened.")));
+        // A study page on its own installs its questions; its folder adds the pictures that verify them.
+        if (file && /\.html?$/i.test(file.name)) { try { void install(folderLibraryReader([file])); } catch (cause) { setError(preparedLibraryError(cause, "The study page could not be opened.")); } }
+        else if (file) void zipLibraryReader(file).then(install).catch(cause => setError(preparedLibraryError(cause, "The prepared bundle could not be opened.")));
         event.target.value = "";
       }} />
     </div>
