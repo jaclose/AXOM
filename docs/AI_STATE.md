@@ -15,13 +15,16 @@ Productivity, Reports and Dashboard, and a packaged app.
 - The Question Bank library and the library publisher read an offline study page,
   alone or with its folder ([intake rules](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)).
   A dry run of JD's page, kept out of Git, gave 200 ready and 2,456 held from the page
-  alone, and 2,518 ready and 138 held when every picture it names was present
+  alone, and 2,506 ready and 150 held when every picture it names was present
   (placeholder images; the real folder was not supplied). Term 1-4 banks can become
   courses; sharing still needs the owner's rights confirmation and academic review.
   Cumulative banks stay local.
 - Reports gains Practice by module, the Dashboard Question Bank widget gains first-try
   accuracy, coverage and the next block (defaults revision 3), and Productivity shows
   Question Bank answers as a separate record ([questions](features/questions.md)).
+- Review findings on #1065 are fixed with regression tests: key evidence fails closed
+  on doubtful, negated or unrecognised wording and ambiguous fields; report counts are
+  as of now; the next block counts each question once; day bars step by calendar date.
 - A Linux `.deb` built through `release.mjs` and launched under a virtual display.
   macOS packaging needs JD's Mac: `npm run release` there.
 
