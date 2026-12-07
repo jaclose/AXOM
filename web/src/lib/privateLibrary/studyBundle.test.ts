@@ -167,8 +167,9 @@ describe("reading a study page", () => {
       .toEqual({ label: "A", evidence: "printed-key", authored: false });
     expect(studyKeyDecision({ choices, correct: "B", answerProvenance: "Green checkmark beside B" }, quiz))
       .toEqual({ label: "B", evidence: "source-mark-verified", authored: false });
-    expect(studyKeyDecision({ choices, correct: "B", answerProvenance: "Recalled by a classmate" }, quiz))
-      .toEqual({ label: "B", authored: false });
+    const recalled = studyKeyDecision({ choices, correct: "B", answerProvenance: "Recalled by a classmate" }, quiz);
+    expect(recalled).toMatchObject({ label: "B", authored: false, hold: expect.stringMatching(/does not recognise.*Recalled by a classmate/) });
+    expect(recalled.evidence).toBeUndefined();
     expect(studyKeyDecision({ choices, correct: "A" }, { kind: "prediction" }))
       .toEqual({ label: "A", evidence: "printed-key", authored: true });
     expect(studyKeyDecision({ choices, correct: "Z" }, quiz).label).toBeUndefined();
@@ -179,6 +180,53 @@ describe("reading a study page", () => {
     expect(changed.hold).toMatch(/original page marks B/);
     expect(studyKeyDecision({ choices, correct: "A", clinicalHold: "Two defensible answers", answerProvenance: "official key" }, quiz).hold)
       .toMatch(/Clinical review note: Two defensible answers/);
+  });
+
+  it("fails closed when the page's words or fields put the key in doubt", () => {
+    const choices = [{ letter: "A", text: "x" }, { letter: "B", text: "y" }];
+    const quiz = { kind: "quiz" };
+    const held = (question: Record<string, unknown>) => {
+      const decision = studyKeyDecision({ choices, correct: "A", ...question }, quiz);
+      expect(decision.label).toBe("A");
+      expect(decision.hold).toBeTruthy();
+      return decision;
+    };
+    // Negated or doubtful words never become evidence.
+    for (const answerProvenance of [
+      "No official key available; guessed",
+      "Unmarked source page",
+      "No unique source checkmark",
+      "Not marked on the original",
+      "The marked choice is A. The source does not resolve the discrepancy.",
+    ]) {
+      const decision = held({ answerProvenance });
+      expect(decision.evidence, answerProvenance).toBeUndefined();
+      expect(decision.hold).toContain(answerProvenance);
+    }
+    expect(held({ answerProvenance: "Official key", source_answer_basis: "no unique answer marking" }).evidence).toBeUndefined();
+    // Evidence words inside other words are not evidence.
+    expect(held({ answerProvenance: "Remarked on by the tutor" }).hold).toMatch(/does not recognise/);
+    expect(held({ answerProvenance: "Greenstick fracture case" }).evidence).toBeUndefined();
+    expect(held({}).hold).toMatch(/does not say where this key came from/);
+    // Fields: more than one mark, an unreadable mark record, a boolean or object hold, unknown statuses.
+    expect(held({ answerProvenance: "Green checkmark", source_marked_letters: ["A", "B"] }).hold).toMatch(/more than one choice: A, B/);
+    expect(held({ answerProvenance: "Green checkmark", source_marked_letters: "A,B" }).hold).toMatch(/could not be read/);
+    expect(held({ answerProvenance: "Official key", clinicalHold: true }).hold).toMatch(/holds this key for clinical review/);
+    expect(held({ answerProvenance: "Official key", clinicalHold: { reason: "two answers" } }).hold).toMatch(/clinical review/);
+    expect(held({ answerProvenance: "Official key", sourceKeyConflict: true }).hold).toMatch(/conflict between the original key/);
+    expect(held({ answerProvenance: "Official key", clinicalStatus: "pending-review" }).hold).toMatch(/status is "pending-review"/);
+    expect(held({ answerProvenance: "Official key", sourceAnswerStatus: "partially-recovered" }).hold).toMatch(/answer status is "partially-recovered"/);
+  });
+
+  it("keeps affirmative evidence when a negation is about something else", () => {
+    const choices = [{ letter: "A", text: "x" }, { letter: "B", text: "y" }];
+    const quiz = { kind: "quiz" };
+    expect(studyKeyDecision({ choices, correct: "A", answerProvenance: "Exact checked answer in source PDF; no independent clinical adjudication." }, quiz))
+      .toEqual({ label: "A", evidence: "source-mark-verified", authored: false });
+    expect(studyKeyDecision({ choices, correct: "B", answerProvenance: "Options and key from the structured archive.", sourceAnswerStatus: "official-key-recovered", clinicalStatus: "source-checked", clinicalHold: false, sourceKeyConflict: null, source_marked_letters: ["B"] }, quiz))
+      .toEqual({ label: "B", evidence: "printed-key", authored: false });
+    expect(studyKeyDecision({ choices, correct: "A", answerProvenance: "single fully bold answer choice", clinicalHold: "false", source_marked_letters: [] }, quiz))
+      .toEqual({ label: "A", evidence: "source-mark-verified", authored: false });
   });
 });
 

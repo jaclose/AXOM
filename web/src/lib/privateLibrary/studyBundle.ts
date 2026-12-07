@@ -183,41 +183,82 @@ export interface StudyKeyDecision {
   authored: boolean;
 }
 
+/** Words that put a key in doubt wherever they appear in the page's answer basis. */
+const KEY_DOUBT = /\b(?:guess(?:ed|es|ing)?|unmarked|unverified|unconfirmed|uncertain|unclear|unknown|unresolved|insufficient|inconclusive|ambiguous|ambiguity|unavailable|missing|absent|disputed|questionable|conflict(?:s|ing)?|discrepanc(?:y|ies)|contradict(?:s|ed|ion|ory)?|disagree(?:s|d|ment)?|illegible|unreadable)\b/;
+/** A negation up to three words before what would otherwise be evidence: "no official key", "no unique source checkmark". */
+const NEGATED_EVIDENCE = /\b(?:no|not|none|without|never|cannot|lacks?|lacking)\b(?:[^a-z0-9]+[a-z0-9-]+){0,3}?[^a-z0-9]+(?:keys?|keyed|marks?|marked|markings?|check ?marks?|checked|answers?|flags?|labels?|evidence)\b/;
+/** A key read from a printed key or a structured archive's answer flag. */
+const PRINTED_KEY = /\b(?:correct-choice flag|options and key from|official (?:answer )?key|printed (?:answer )?key)\b/;
+/** A key read from a mark on a source page. */
+const SOURCE_MARK = /\b(?:check ?marks?|checked answer|marked|marks|marking|green|bold|highlighted|circled|ticked)\b/;
+/** The page's clinical review rewrote the item or its key. */
+const REWRITTEN_KEY = /\b(?:targeted authored clinical correction|clinical review answer|authored source correction)\b/;
+const KNOWN_ANSWER_STATUS = new Set(["", "official-key-recovered"]);
+const KNOWN_CLINICAL_STATUS = new Set(["", "source-checked"]);
+
+/** A stated hold: true, an object or text other than "false". Absent, null and false hold nothing. */
+function statedHold(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value === "string") return value.trim() !== "" && value.trim().toLowerCase() !== "false";
+  return isRecord(value) || Array.isArray(value);
+}
+
 /**
  * Where the page says its key came from, mapped onto AXOM's evidence. The
- * mapping never upgrades evidence: a mark on a page is a source mark, and a
- * key the page's own review changed is held for a person.
+ * mapping never upgrades evidence and fails closed: evidence needs an
+ * affirmative statement, any doubt or negated evidence in the page's words
+ * withholds it, and a basis AXOM does not recognise holds the key for a
+ * person with the page's own words. A mark on a page is a source mark, and a
+ * key the page's own review changed is held.
  */
 export function studyKeyDecision(question: Record<string, unknown>, bank: Pick<StudyBank, "kind">): StudyKeyDecision {
   const letters = list(question.choices).flatMap(choice => isRecord(choice) && str(choice.letter) ? [str(choice.letter)] : []);
   const correct = str(question.correct);
-  const basis = `${str(question.answerProvenance)} ${str(question.source_answer_basis)}`.replace(/\s+/g, " ").trim();
-  const lower = basis.toLowerCase();
-  const authored = bank.kind === "prediction" || /original practice question written for this study set/.test(lower);
+  const parts = [str(question.answerProvenance), str(question.source_answer_basis)]
+    .map(part => part.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const lowered = parts.map(part => part.toLowerCase());
+  const authored = bank.kind === "prediction" || lowered.some(part => /\boriginal practice question written for this study set\b/.test(part));
   if (question.manual === true || question.scorable === false || str(question.scoringStatus) === "manual-teaching-case") {
     return { authored, hold: "The study page marks this item as a worked teaching case without a scored answer." };
   }
   if (!correct || !letters.includes(correct)) {
     return { authored, hold: "The study page gives this item no scored answer, so it stays out of scored practice." };
   }
-  // The page's stated basis, mapped without upgrading it.
-  const evidence: AnswerEvidence | undefined = authored || /structured esoft archive|correct-choice flag|options and key from the|official key/.test(lower)
-    ? "printed-key"
-    : /check ?mark|checked answer|marked|marks |marking|green|bold|original source key|transcription repaired/.test(lower)
-      ? "source-mark-verified"
-      : undefined;
   const doubts: string[] = [];
+  const doubtful = parts.filter((_, index) => KEY_DOUBT.test(lowered[index]) || NEGATED_EVIDENCE.test(lowered[index]));
+  if (doubtful.length) doubts.push(`The study page's answer basis does not give a clear key: "${clip(doubtful.join(" | "), 240)}"`);
+  // Evidence the page states affirmatively, never upgraded and never kept beside doubt.
+  const evidence: AnswerEvidence | undefined = doubtful.length ? undefined
+    : authored || lowered.some(part => PRINTED_KEY.test(part)) ? "printed-key"
+      : lowered.some(part => SOURCE_MARK.test(part)) ? "source-mark-verified"
+        : undefined;
+  if (!evidence && !doubtful.length) {
+    doubts.push(parts.length
+      ? `AXOM does not recognise where the study page says this key came from: "${clip(parts.join(" | "), 240)}"`
+      : "The study page does not say where this key came from.");
+  }
   const original = str(question.originalSourceCorrect);
   if (original && original !== correct) doubts.push(`The original source keys ${original}; the study page changed it to ${correct}.`);
-  const marked = list(question.source_marked_letters).map(str).filter(Boolean);
-  if (marked.length && !marked.includes(correct)) doubts.push(`The original page marks ${marked.join(", ")}; the study page keys ${correct}.`);
-  if (isRecord(question.sourceKeyConflict)) doubts.push("The study page records a conflict between the original key and this key.");
-  const hold = str(question.clinicalHold);
-  if (hold && hold !== "false") doubts.push(`Clinical review note: ${clip(hold, 240)}`);
-  if (["source-conflict", "held"].includes(str(question.clinicalStatus))) doubts.push("The study page's clinical review left this key unresolved.");
-  if (str(question.sourceAnswerStatus) === "conflicting-official-markings") doubts.push("The original page carries conflicting answer marks.");
-  if (/key insufficient|no unique (?:source )?(?:checkmark|answer marking)/.test(lower)) doubts.push("The study page found the original marking insufficient for this key.");
-  if (/targeted authored clinical correction|clinical review answer|authored source correction/.test(lower)) {
+  const markedValue = question.source_marked_letters;
+  if (markedValue !== undefined && markedValue !== null && !Array.isArray(markedValue)) {
+    doubts.push("The study page's record of the original page's marks could not be read.");
+  } else {
+    const marked = [...new Set(list(markedValue).map(str).filter(Boolean))];
+    if (marked.length > 1) doubts.push(`The original page marks more than one choice: ${marked.join(", ")}.`);
+    else if (marked.length === 1 && marked[0] !== correct) doubts.push(`The original page marks ${marked[0]}; the study page keys ${correct}.`);
+  }
+  if (statedHold(question.sourceKeyConflict)) doubts.push("The study page records a conflict between the original key and this key.");
+  if (statedHold(question.clinicalHold)) {
+    const note = str(question.clinicalHold);
+    doubts.push(note ? `Clinical review note: ${clip(note, 240)}` : "The study page holds this key for clinical review.");
+  }
+  const clinicalStatus = str(question.clinicalStatus);
+  if (["source-conflict", "held"].includes(clinicalStatus)) doubts.push("The study page's clinical review left this key unresolved.");
+  else if (!KNOWN_CLINICAL_STATUS.has(clinicalStatus)) doubts.push(`The study page's clinical review status is "${clip(clinicalStatus, 80)}".`);
+  const answerStatus = str(question.sourceAnswerStatus);
+  if (answerStatus === "conflicting-official-markings") doubts.push("The original page carries conflicting answer marks.");
+  else if (!KNOWN_ANSWER_STATUS.has(answerStatus)) doubts.push(`The study page's answer status is "${clip(answerStatus, 80)}".`);
+  if (lowered.some(part => REWRITTEN_KEY.test(part))) {
     doubts.push("The study page's clinical review rewrote this item or its key. Check it against the original page.");
   }
   return { label: correct, ...(evidence ? { evidence } : {}), ...(doubts.length ? { hold: doubts.join(" ") } : {}), authored };
