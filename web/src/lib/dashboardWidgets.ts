@@ -58,7 +58,7 @@ function fields(...values: Array<string | readonly [string, string]>): Dashboard
 export const DASHBOARD_WIDGET_CATALOG: readonly DashboardWidgetCatalogItem[] = [
   { id: "welcome", label: "Welcome", description: "Date, welcome state, and daily quote.", defaultSize: "large", supportedSizes: ALL_SIZES, fields: fields("date", "state", "quote") },
   { id: "commandBrief", label: "Up next", description: "One suggested next step from your real work, with a smaller option.", defaultSize: "large", supportedSizes: ALL_SIZES, fields: fields("currentState", "nextAction", "why", "effort", "success", "alternate") },
-  { id: "questionBank", label: "Question Bank", description: "Trusted review work and mapping health.", defaultSize: "small", supportedSizes: ALL_SIZES, fields: fields("due", "accuracy", "needsReview", "recent") },
+  { id: "questionBank", label: "Question Bank", description: "Trusted review work, first-try accuracy, coverage and the next block.", defaultSize: "small", supportedSizes: ALL_SIZES, fields: fields("due", ["accuracy", "First-try accuracy"], "needsReview", ["recent", "Answered this week"], ["coverage", "Coverage"], ["nextBlock", "Next block"]) },
   { id: "courseTracker", label: "Course Tracker", description: "Progress, weak areas, and untouched items.", defaultSize: "small", supportedSizes: ALL_SIZES, fields: fields("progress", "untouched", "weak", "suggestion") },
   { id: "tasks", label: "Tasks", description: "Due, overdue, and completed work.", defaultSize: "small", supportedSizes: ALL_SIZES, fields: fields("due", "overdue", "completed") },
   { id: "readiness", label: "Energy & capacity", description: "How much today can hold, from your own energy checks and recent load.", defaultSize: "small", supportedSizes: ALL_SIZES, fields: fields(["score", "Capacity"], ["energy", "One-tap energy check"], ["contributors", "Reasons"]) },
@@ -108,7 +108,7 @@ const FOCUSED_ORDER: DashboardWidgetId[] = [
 ];
 
 /** Bump when default orders gain widgets; upgradeDashboardLayout carries saved layouts forward. */
-export const DASHBOARD_DEFAULTS_REVISION = 2;
+export const DASHBOARD_DEFAULTS_REVISION = 3;
 
 const STUDY_HEAVY_VISIBLE = new Set<DashboardWidgetId>([
   "welcome", "commandBrief", "todayScore", "tasks", "courseTracker", "questionBank",
@@ -312,7 +312,15 @@ export function applyDashboardLayoutPreset(
  * shown only if its neighbour (the timer) is showing.
  */
 export function upgradeDashboardLayout(layout: DashboardLayoutPreferences): DashboardLayoutPreferences {
-  if ((layout.defaultsRevision ?? 1) >= DASHBOARD_DEFAULTS_REVISION) return layout;
+  const from = layout.defaultsRevision ?? 1;
+  if (from >= DASHBOARD_DEFAULTS_REVISION) return layout;
+  let next = from < 2 ? withSoundscapes(layout) : layout;
+  if (from < 3) next = withQuestionBankReportFields(next);
+  return { ...next, defaultsRevision: DASHBOARD_DEFAULTS_REVISION };
+}
+
+/** Revision 2: the soundscape widget joins the layout beside the timer. */
+function withSoundscapes(layout: DashboardLayoutPreferences): DashboardLayoutPreferences {
   const hidden = new Set(layout.hiddenWidgetIds);
   const widgets = { ...layout.widgets };
   let order = [...layout.order];
@@ -328,7 +336,20 @@ export function upgradeDashboardLayout(layout: DashboardLayoutPreferences): Dash
     if (timer < 0 || hidden.has("pomodoro")) hidden.add("soundscapes");
     widgets.soundscapes ??= defaultDashboardWidgetPreferences("soundscapes");
   }
-  return { ...layout, order, hiddenWidgetIds: [...hidden], widgets, defaultsRevision: DASHBOARD_DEFAULTS_REVISION };
+  return { ...layout, order, hiddenWidgetIds: [...hidden], widgets };
+}
+
+/**
+ * Revision 3: the Question Bank widget gains coverage and the next block. A
+ * saved field list never offered them, so they are added to it; any field
+ * the learner switched off stays off.
+ */
+export const QUESTION_BANK_REPORT_FIELDS = ["coverage", "nextBlock"] as const;
+function withQuestionBankReportFields(layout: DashboardLayoutPreferences): DashboardLayoutPreferences {
+  const saved = layout.widgets.questionBank;
+  if (!saved || !Array.isArray(saved.enabledFields)) return layout;
+  const enabledFields = [...new Set([...saved.enabledFields, ...QUESTION_BANK_REPORT_FIELDS])];
+  return { ...layout, widgets: { ...layout.widgets, questionBank: { ...saved, enabledFields } } };
 }
 
 function normalizeWidgetPreferences(id: string, value: unknown): DashboardWidgetPreferences {

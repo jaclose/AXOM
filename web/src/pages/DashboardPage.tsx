@@ -56,7 +56,8 @@ import {
   DashboardWidgetFrame,
   type DashboardWidgetFrameSettings,
 } from "../components/dashboard/DashboardWidgetFrame";
-import { dueQuestions, questionMappingStatus, summarizeQuestionMappings } from "../lib/questions";
+import { summarizeQuestionMappings } from "../lib/questions";
+import { buildQbankReport } from "../lib/qbankReport";
 import { deriveDailyWordStatsFromNormalizedHistory } from "../lib/dailyWordStats";
 import { resolveTimeZone, useClockNow } from "../lib/clock";
 import { dailyWordProtectedStreak, dateKeyInTimeZone } from "../lib/studyStreaks";
@@ -677,11 +678,11 @@ function QuestionBankWidget({
 }) {
   const questions = useStore((s) => s.questions);
   const mapping = summarizeQuestionMappings(questions);
-  const ready = questions.filter((question) => questionMappingStatus(question) === "ready");
-  const due = dueQuestions(ready);
-  const attempts = ready.flatMap((question) => question.attempts);
-  const scored = attempts.filter((attempt) => attempt.status === "correct" || attempt.status === "incorrect");
-  const accuracy = scored.length ? Math.round((scored.filter((attempt) => attempt.status === "correct").length / scored.length) * 100) : null;
+  const now = useClockNow("minute");
+  // First answers only, so drilling a question again cannot raise accuracy.
+  const report = useMemo(() => buildQbankReport(questions, now), [questions, now]);
+  const accuracy = report.accuracy === undefined ? null : Math.round(report.accuracy * 100);
+  const coverage = report.ready ? Math.round((report.seen / report.ready) * 100) : 0;
   return (
     <GlassCard pad className="dashboard-core-widget question-bank-widget">
       <PanelHeader title="Question Bank" sub="Only trusted mappings can enter a scored block"
@@ -692,10 +693,17 @@ function QuestionBankWidget({
         <>
           <div className="dashboard-widget-focal"><b>{mapping.ready}</b><span>ready to practice</span></div>
           <div className="dashboard-widget-metrics">
-            {enabledFields.has("due") && <span><b>{due.length}</b> due</span>}
+            {enabledFields.has("due") && <span><b>{report.due}</b> due</span>}
             {enabledFields.has("needsReview") && <span><b>{mapping.issueCount}</b> mapping review</span>}
-            {enabledFields.has("accuracy") && <span><b>{accuracy === null ? "—" : `${accuracy}%`}</b> attempt accuracy</span>}
+            {enabledFields.has("accuracy") && <span><b>{accuracy === null ? "None yet" : `${accuracy}%`}</b> first-try accuracy</span>}
+            {enabledFields.has("coverage") && report.ready > 0 && <span><b>{coverage}%</b> answered at least once</span>}
+            {enabledFields.has("recent") && <span><b>{report.answeredLast7}</b> answered this week</span>}
           </div>
+          {size !== "small" && enabledFields.has("nextBlock") && report.next && (
+            <p className="dashboard-widget-note">
+              <b>Next block: {report.next.module}, {report.next.size} question{report.next.size === 1 ? "" : "s"}.</b> {report.next.reason}
+            </p>
+          )}
           {size !== "small" && mapping.issueCount > 0 && <p className="dashboard-widget-note">Review uncertain answer evidence before those questions become runnable.</p>}
         </>
       )}
