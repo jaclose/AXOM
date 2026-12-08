@@ -342,4 +342,27 @@ describe("a late exit save retires only the copies it covers", () => {
     vi.stubGlobal("sessionStorage", secondTab);
     expect(readActiveQuiz(owner)).toMatchObject({ runId: "run-1", picked: "C" });
   });
+
+  // DIRECT R544 on #1065: another tab stores its answer before this page asks
+  // for the exit save. This page still holds "B", so its save cannot cover the
+  // other tab's "A", even though "A" is unchanged when that save lands.
+  it("keeps a copy another tab stored before the save request", async () => {
+    const { values } = faultyStorage();
+    const owner = quizRecoveryOwner("local-profile")!;
+    const thisTab = memoryStorage(), otherTab = memoryStorage();
+    vi.stubGlobal("sessionStorage", thisTab);
+    expect(writeActiveQuiz(snapshot("run-1", "B"), owner)).toBe(true);
+
+    // Another tab is another page: its own module state and session storage.
+    vi.resetModules();
+    const otherPage = await import("./quizRecovery");
+    vi.stubGlobal("sessionStorage", otherTab);
+    expect(otherPage.writeActiveQuiz(snapshot("run-1", "A"), owner)).toBe(true);
+
+    vi.stubGlobal("sessionStorage", thisTab);
+    clearActiveQuizIfUnchanged("run-1", readActiveQuizRecoveryCopies("run-1", owner), owner);
+    expect(picks(values, "A")).toHaveLength(3);
+    vi.stubGlobal("sessionStorage", otherTab);
+    expect(otherPage.readActiveQuiz(owner)).toMatchObject({ runId: "run-1", picked: "A" });
+  });
 });

@@ -852,8 +852,9 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     const current = () => workspaceIsCurrent() && mountedRef.current && currentRunRef.current === runId
       && finalGenerationRef.current === generation && answerRevisionRef.current === answerRevision;
     const checkpoint = getVaultWriteCheckpoint();
-    // The recovery copies as this save fixes the block's state: a late landing
-    // may retire only these exact bytes, never anything written after them.
+    // The copies this page wrote for the state this save fixes: a late landing
+    // may retire only these exact bytes, never another tab's copy or anything
+    // written after them.
     const recoveryAtSave = action === "exit" ? readActiveQuizRecoveryCopies(runId, recoveryOwner.current) : undefined;
     let durable: Promise<void> | undefined;
     try {
@@ -934,8 +935,9 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   /** Leave without a confirmed save. The recovery copy stays so the block can
-   * be resumed after a reload. A save that lands later retires only the copies
-   * read when it was requested; anything written since then stays. */
+   * be resumed after a reload. A save that lands later retires only this page's
+   * copies as they were when it was requested; another tab's copy and anything
+   * written since then stay. */
   function exitAnyway() {
     if (!workspaceIsCurrent()) return;
     const durable = leavePrompt?.durable;
