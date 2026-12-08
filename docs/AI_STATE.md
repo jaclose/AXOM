@@ -30,8 +30,12 @@ Merge notes: save-area conflicts took main, whose `bd8f78e` already integrates
 #1060's save commits except `11db86a` and `060dbe5`. `quizLaunch.ts` keeps main's
 owner-scoped preflight as `assertQuizLaunchAvailable()`, shared with visitor practice.
 The communications bundle was regenerated (path comment and lockfile hash only).
-Open: main's `clearActiveQuizIfUnchanged` compares only the run copy, a narrower guard
-than `11db86a`; the save lane is ACTIVE, so this is reported, not changed.
+Late saves (JD approved on 2026-12-08): main's `clearActiveQuizIfUnchanged` compared
+only the run copy, so a late exit save could delete a newer owner or legacy copy. It
+now reads every copy when the exit save is requested and retires only unchanged ones
+([data contract](architecture/data-model.md)). Under the old rule 9 unit and mounted
+cases and one browser case fail. Two tabs writing one run before the exit save remain
+a save-protocol question for the vault lane.
 
 Not done: deploy the client, then apply `20261113220000`, `20261129120000` and
 `20261129120100` in that order; each course owner then releases its visitor copy.
@@ -77,7 +81,8 @@ Supabase project: `jofkmfwkidubxcutkwzf`.
 Merge validation: typecheck, lint, 6,420 unit tests (37 skipped), 43 repository,
 7 deployment and 89 release tests, repository hygiene and communications integrity
 pass. The private dry run is unchanged after the merge. Browser suite results are in
-the PR.
+the PR. With the late-save fix (2026-12-08): typecheck, lint, 6,442 unit tests
+(37 skipped) and the 12 save browser tests pass.
 
 Next: JD reviews #1065 as the combined successor of #1060, then owns deployment:
 client first, the three migrations in order, course releases, then hosted visitor

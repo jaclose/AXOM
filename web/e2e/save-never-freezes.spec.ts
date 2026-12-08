@@ -129,6 +129,83 @@ test("F9: reloading during a stalled save restores the answer and finishes the s
   expect(errors).toEqual([]);
 });
 
+// DIRECT and FORGE R539/R540 on #1065: Exit anyway leaves a stalled exit save
+// running. The block is resumed in the same tab and answered further while a
+// full device refuses run copies, then the older save lands through the
+// fallback. It may retire only the copy it covers, never the newer answers.
+test("an exit save that lands after the block was resumed keeps the newer answers", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = collectPageErrors(page);
+  await prepare(page, VARIANTS[0]);
+  page.on("dialog", (dialog) => { void dialog.accept(); });
+  await startTutorBlock(page, 2);
+  const first = page.getByRole("dialog", { name: "Tutor · 1 of 2" });
+  await first.getByRole("button", { name: "B. Beta" }).click();
+  await first.getByRole("button", { name: "Check answer" }).click();
+  await expect(first.getByText("Beta is correct in this synthetic item.")).toBeVisible();
+  await page.evaluate(async () => {
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ flushVault: () => Promise<void> }> }).__AXOM_DEV__;
+    await dev.flushVault();
+  });
+  await neverAnswerIndexedDb(page);
+  await first.getByRole("button", { name: "Exit block" }).click();
+  const prompt = page.getByRole("dialog", { name: "Not saved yet" });
+  await prompt.getByRole("button", { name: "Exit anyway" }).click({ timeout: 8_000 });
+  await expect(first).toHaveCount(0);
+  const runPrefix = `${STORAGE_KEYS.quizActiveSession}:run:`;
+  const runCopies = () => page.evaluate((prefix) => Object.keys(localStorage).filter((key) => key.startsWith(prefix)).length, runPrefix);
+  expect(await runCopies()).toBe(1);
+
+  await page.evaluate((prefix) => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key.startsWith(prefix)) throw new DOMException("Synthetic full device", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  }, runPrefix);
+  await page.evaluate(() => { window.location.hash = "dashboard"; });
+  await expect(page.getByRole("region", { name: "Question bank library" })).toHaveCount(0);
+  await page.evaluate(() => { window.location.hash = "questions"; });
+  const resumed = page.getByRole("dialog", { name: "Tutor · 1 of 2" });
+  await expect(resumed.getByText("Beta is correct in this synthetic item.")).toBeVisible();
+  await resumed.getByRole("button", { name: "Next question" }).click();
+  const second = page.getByRole("dialog", { name: "Tutor · 2 of 2" });
+  await second.getByRole("button", { name: "B. Beta" }).click();
+  await second.getByRole("button", { name: "Check answer" }).click();
+  await expect(second.getByText("Beta is correct in this synthetic item.")).toBeVisible();
+
+  // The exit save lands once the stalled write gives way to the fallback. It
+  // retires the run copy it covers; the owner copy keeps both answers.
+  await expect.poll(runCopies, { timeout: 45_000 }).toBe(0);
+  const kept = await page.evaluate((prefix) => Object.keys(localStorage)
+    .filter((key) => key.startsWith(`${prefix}:owner:`))
+    .map((key) => (JSON.parse(localStorage.getItem(key) ?? "null") as { answers: Array<{ answerKey: string }> }).answers.map((answer) => answer.answerKey)),
+  STORAGE_KEYS.quizActiveSession);
+  expect(kept).toEqual([["B", "B"]]);
+
+  await page.reload({ waitUntil: "networkidle" });
+  const reopened = page.getByRole("dialog", { name: "Tutor · 2 of 2" });
+  await expect(reopened.getByText("Beta is correct in this synthetic item.")).toBeVisible();
+  await reopened.getByRole("button", { name: "Finish block" }).click();
+  await expect(page.getByRole("dialog", { name: "Block results" })).toBeVisible();
+  await page.reload({ waitUntil: "networkidle" });
+  const saved = await page.evaluate(async () => {
+    type Dev = {
+      useStore: { getState: () => { quizSessions: Array<{ answers: Array<{ answerKey?: string }> }>; questions: Array<{ id: string; attempts: unknown[] }> } };
+      flushVault: () => Promise<void>;
+    };
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<Dev> }).__AXOM_DEV__;
+    await dev.flushVault();
+    const state = dev.useStore.getState();
+    return {
+      sessions: state.quizSessions.map((session) => session.answers.map((answer) => answer.answerKey)),
+      attempts: state.questions.filter((question) => question.id.startsWith("save-freeze-")).map((question) => question.attempts.length),
+    };
+  });
+  expect(saved).toEqual({ sessions: [["B", "B"]], attempts: [1, 1] });
+  expect(errors).toEqual([]);
+});
+
 test("F11: a squeezed storage quota never freezes finishing a block", async ({ page }) => {
   const errors = collectPageErrors(page);
   await prepare(page, VARIANTS[0]);

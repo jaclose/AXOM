@@ -115,7 +115,10 @@ signed-in profile rename keeps the same owner. Additive owner/run keys preserve
 existing Noctyrium identifiers and legacy bytes. Write success requires the normal
 reader to select the exact new snapshot, even when one browser storage tier fails.
 Foreign, corrupt and unassigned records are never overwritten to claim success.
-Legacy records without verified ownership, and earlier local-profile copies, have
+A save that lands after the learner left without a confirmed save retires only the
+copies whose bytes are unchanged since that save was requested. A copy rewritten
+since then (a resumed block, another tab), one that cannot be read, and one that did
+not exist at the request all stay. Legacy records without verified ownership, and earlier local-profile copies, have
 an explicit raw download path; this release does not automatically adopt or import
 them. A mounted simulator also guards its direct flag, note and annotation writes,
 pauses timing after replacement, and keeps the original question text for recovery.

@@ -125,20 +125,33 @@ export function writeActiveQuiz(snapshot: ActiveQuizSnapshot, owner: QuizRecover
   return (ownerSaved || legacySaved || (runSaved && pointerSaved))
     && JSON.stringify(readActiveQuiz(owner)) === serialized;
 }
-export function readActiveQuizRun(runId: string, owner: QuizRecoveryOwner | undefined): string | null {
-  if (!owner) return null;
-  try { return localStorage.getItem(activeQuizRunKey(runId, owner)); } catch { return null; }
+/** The raw bytes of every copy that retiring a run may remove, read together. */
+export type ActiveQuizRecoveryCopies = Readonly<Record<string, string | null>>;
+function retirableKeys(runId: string, owner: QuizRecoveryOwner): string[] {
+  return [activeQuizRunKey(runId, owner), `${ACTIVE_QUIZ_RUN_PREFIX}${runId}`, activeQuizOwnerKey(owner), STORAGE_KEYS.quizActiveSession];
 }
-export function clearActiveQuiz(runId: string, owner: QuizRecoveryOwner | undefined): void {
+/** Read when a save request fixes the run's state. A refused read returns
+ * nothing, so that save can never retire a copy. */
+export function readActiveQuizRecoveryCopies(runId: string, owner: QuizRecoveryOwner | undefined): ActiveQuizRecoveryCopies | undefined {
+  if (!owner) return undefined;
+  try { return Object.fromEntries(retirableKeys(runId, owner).map(key => [key, localStorage.getItem(key)])); }
+  catch { return undefined; }
+}
+/** Remove or replace this owner's copies of one run that `mayRetire` allows.
+ * A run copy that stays keeps its session pointer. */
+function retireRun(runId: string, owner: QuizRecoveryOwner | undefined, mayRetire: (key: string, raw: string) => boolean): void {
   if (!owner || owner.accountOwner !== getQuestionAttachmentScope().owner) return;
   const runKey = activeQuizRunKey(runId, owner);
   try {
+    let runCopyKept = false;
     for (const key of [runKey, `${ACTIVE_QUIZ_RUN_PREFIX}${runId}`]) {
-      const current = owned(localStorage.getItem(key), owner);
-      if (current?.runId === runId) localStorage.removeItem(key);
+      const raw = localStorage.getItem(key);
+      if (raw === null || owned(raw, owner)?.runId !== runId) continue;
+      if (mayRetire(key, raw)) localStorage.removeItem(key);
+      else if (key === runKey) runCopyKept = true;
     }
     try {
-      if (sessionPointer(pointerKey(owner)) === runId) sessionStorage.removeItem(pointerKey(owner));
+      if (!runCopyKept && sessionPointer(pointerKey(owner)) === runId) sessionStorage.removeItem(pointerKey(owner));
     } catch { /* An optional pointer cannot prevent retiring confirmed owner mirrors. */ }
     let replacement: ActiveQuizSnapshot | undefined;
     for (let index = 0; index < localStorage.length; index += 1) {
@@ -148,15 +161,25 @@ export function clearActiveQuiz(runId: string, owner: QuizRecoveryOwner | undefi
       if (candidate?.runId !== runId && candidate) { replacement = candidate; break; }
     }
     for (const key of [activeQuizOwnerKey(owner), STORAGE_KEYS.quizActiveSession]) {
-      const current = owned(localStorage.getItem(key), owner);
-      if (current?.runId !== runId) continue;
+      const raw = localStorage.getItem(key);
+      if (raw === null || owned(raw, owner)?.runId !== runId || !mayRetire(key, raw)) continue;
       if (replacement) localStorage.setItem(key, JSON.stringify(replacement));
       else localStorage.removeItem(key);
     }
   } catch { /* Keep recovery bytes whenever ownership or storage is uncertain. */ }
 }
-export function clearActiveQuizIfUnchanged(runId: string, expected: string | null, owner: QuizRecoveryOwner | undefined): void {
-  if (readActiveQuizRun(runId, owner) === expected) clearActiveQuiz(runId, owner);
+export function clearActiveQuiz(runId: string, owner: QuizRecoveryOwner | undefined): void {
+  retireRun(runId, owner, () => true);
+}
+/**
+ * A save that lands after an unconfirmed exit covers only the state it was
+ * requested with. Retire just the copies whose bytes are exactly those read at
+ * that request. A copy rewritten since then (a resumed block, another tab), a
+ * copy that cannot be read, and a run that had no copy at the request all stay.
+ */
+export function clearActiveQuizIfUnchanged(runId: string, expected: ActiveQuizRecoveryCopies | undefined, owner: QuizRecoveryOwner | undefined): void {
+  if (!owner || !expected || !Object.values(expected).some(raw => owned(raw, owner)?.runId === runId)) return;
+  retireRun(runId, owner, (key, raw) => expected[key] === raw);
 }
 
 /** Upgrade copies have no proven owner. Offer their bytes for explicit recovery,
