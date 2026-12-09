@@ -7,9 +7,10 @@
 // back the same day only after it was answered wrong, as a retry.
 // The plan names the learner's own questions and weak areas, so it is saved
 // per workspace owner, the same owner identity saved quiz copies use, and is
-// read back only by that owner. The chosen time is a separate device
-// preference. Everything here is pure apart from the storage helpers at the
-// end; nothing is written to the workspace.
+// read back only by that owner. It is kept in its own browser database
+// (dayPlanStore.ts); the chosen time is a separate device preference.
+// Everything here is pure apart from the preference and the reader for copies
+// the earlier local storage kept; nothing is written to the workspace.
 // ===========================================================================
 import type { NoctyriumState, TrackerItem } from "./types";
 import { buildStudyPlan, type ActiveRun, type StudyActionKind } from "./studyPlan";
@@ -17,7 +18,7 @@ import { countedTime, revisitQueue, STUDY_BLOCK_LIMIT, type StudyRecord } from "
 import { median } from "./learning-intelligence/attempts";
 import { quizRecoveryOwnerSuffix, sameQuizRecoveryOwner, type QuizRecoveryOwner } from "./quizRecovery";
 
-/** Saved plans: one per workspace owner on this device. */
+/** Saved plans: one per workspace owner on this device, under this key in the plan's database. */
 export const DAY_PLAN_PREFIX = "axom.dayPlan.v2:owner:";
 /** A device preference, not study data: the time the learner chose last. */
 export const DAY_BUDGET_KEY = "axom.dayBudget.v1";
@@ -280,13 +281,13 @@ const validOwner = (value: unknown): value is DayPlanOwner => Boolean(value) && 
 export const dayPlanKey = (owner: DayPlanOwner): string => `${DAY_PLAN_PREFIX}${quizRecoveryOwnerSuffix(owner)}`;
 
 /**
- * This owner's saved plan for the study day, or null when there is none, it
- * is for another day or another owner, or it cannot be read. Plans from
- * earlier builds carry no owner and are never read.
+ * This owner's plan for the study day from a saved copy, or null when there
+ * is none, it is for another day or another owner, or it cannot be read.
+ * Plans from earlier builds carry no owner and are never read.
  */
-export function readDayPlan(dayKey: string, owner: DayPlanOwner, storage: Pick<Storage, "getItem"> = localStorage): DayPlanSnapshot | null {
+export function parseDayPlan(raw: string | null, dayKey: string, owner: DayPlanOwner): DayPlanSnapshot | null {
   try {
-    const value = JSON.parse(storage.getItem(dayPlanKey(owner)) ?? "null") as Partial<DayPlanSnapshot> | null;
+    const value = JSON.parse(raw ?? "null") as Partial<DayPlanSnapshot> | null;
     if (!value || value.version !== 2 || !validOwner(value.owner) || !sameQuizRecoveryOwner(value.owner, owner)) return null;
     if (value.dayKey !== dayKey || !(DAY_BUDGETS as readonly number[]).includes(value.budget ?? -1)) return null;
     if (!Array.isArray(value.blocks) || value.blocks.length > MAX_SAVED_DAY_BLOCKS || !value.blocks.every(validBlock)) return null;
@@ -298,21 +299,19 @@ export function readDayPlan(dayKey: string, owner: DayPlanOwner, storage: Pick<S
   }
 }
 
+/** True when the reader would take this plan back as it is: nothing else is ever saved. */
+export const isReadableDayPlan = (plan: DayPlanSnapshot): boolean => parseDayPlan(JSON.stringify(plan), plan.dayKey, plan.owner) !== null;
+
 /**
- * Keeps the plan for the rest of the day, under its own owner. True only when
- * this owner's copy now reads back as exactly this plan: a plan the reader
- * would refuse is never written over a readable one, and a write the browser
- * refused or dropped is reported, never assumed.
+ * This owner's plan for the study day as the earlier local storage kept it,
+ * or null. The plan's database starts from it once, when it holds no plan
+ * that fits; it is only ever read.
  */
-export function saveDayPlan(plan: DayPlanSnapshot, storage: Pick<Storage, "getItem" | "setItem"> = localStorage): boolean {
+export function readLocalDayPlan(dayKey: string, owner: DayPlanOwner, storage: Pick<Storage, "getItem"> = localStorage): DayPlanSnapshot | null {
   try {
-    const key = dayPlanKey(plan.owner);
-    const raw = JSON.stringify(plan);
-    if (!readDayPlan(plan.dayKey, plan.owner, { getItem: () => raw })) return false;
-    storage.setItem(key, raw);
-    return storage.getItem(key) === raw;
+    return parseDayPlan(storage.getItem(dayPlanKey(owner)), dayKey, owner);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -338,29 +337,6 @@ export function replayChanges(base: DayPlanSnapshot, changes: readonly DayPlanEd
  * device, and the copy the changes were made on.
  */
 export interface DayPlanChange { plan: DayPlanSnapshot; saved: boolean; base: DayPlanSnapshot }
-
-/**
- * Makes this page's changes on the newest copy of this owner's plan saved on
- * this device, when that copy is for the same day and fits this workspace,
- * and saves the result. The draft holds every change this page has not saved
- * yet and the new one, so a change another tab saved meanwhile is kept, even
- * before its storage event arrives here, and none of this page's is lost or
- * written over it. Without changes it saves the draft's own plan unless a
- * saved copy that fits is there. Null when the changes change nothing and no
- * saved copy fits.
- */
-export function changeDayPlan(
-  draft: DayPlanDraft,
-  fits: (plan: DayPlanSnapshot) => boolean,
-  storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
-): DayPlanChange | null {
-  const latest = readDayPlan(draft.base.dayKey, draft.base.owner, storage);
-  const base = latest && fits(latest) ? latest : draft.base;
-  const next = replayChanges(base, draft.changes);
-  if (next) return { plan: next, saved: saveDayPlan(next, storage), base };
-  if (base === latest) return { plan: latest, saved: true, base };
-  return draft.changes.length ? null : { plan: base, saved: saveDayPlan(base, storage), base };
-}
 
 /** The time the learner chose last, on any day, so tomorrow starts from it. */
 export function lastDayBudget(storage: Pick<Storage, "getItem"> = localStorage): number {

@@ -57,42 +57,48 @@ Productivity opens on **Plan for today** (`lib/dayPlan.ts`, `TodayPlan.tsx`). It
 the next-step engine's blocks and the due reviews to 30, 60, 90 or 120 minutes in
 priority order, at the learner's median timed answer, or 90 seconds a question (said on
 screen) until 6 answers are timed. The plan is a snapshot for the study day, kept on the
-device per workspace owner (`axom.dayPlan.v2:owner:`, the owner identity saved quiz
-copies use) and read back only by that owner; question IDs never decide whose plan it
-is. While a signed-in account's workspace has not opened, the panel waits and neither
-shows nor saves a plan; a change made after the account or workspace changed is not
-saved. The chosen time is a separate device preference (`axom.dayBudget.v1`). Answers
-after a block was added move it forward without reshuffling, a question waits in one
-block at a time and comes back the same day only as a retry after a miss in the newest
-block holding it (`releasedQuestions`), so each miss offers one retry; blocks can be
-skipped and put back, and more waits behind "Add the next block". A day keeps at most 24
-blocks (`MAX_SAVED_DAY_BLOCKS`), the reader's own limit: adding and replanning stop
-there, finished and skipped blocks are never dropped to make room, and the panel says
-the plan is full. Every change is made to the newest copy saved on the device for the
-owner and day when that copy fits this workspace (`changeDayPlan`), so a skip, block or
-replan from another tab is kept even before its storage event arrives. A fresh plan
-never replaces a saved copy that fits, and a copy from another tab that does not fit
-this day or workspace is left alone until the learner changes something here, so two
-tabs never take turns replacing each other. A save counts only when it reads back as
-written, and a plan the reader would refuse is never written. When a save fails, the
+device in its own browser database (`axom-day-plan`, `lib/dayPlanStore.ts`), one copy
+per workspace owner (`axom.dayPlan.v2:owner:`, the owner identity saved quiz copies
+use), and read back only by that owner; question IDs never decide whose plan it is.
+While a signed-in account's workspace has not opened, the panel waits and neither shows
+nor saves a plan; a change made after the account or workspace changed is not saved. The
+chosen time is a separate device preference (`axom.dayBudget.v1`). Answers after a block
+was added move it forward without reshuffling, a question waits in one block at a time
+and comes back the same day only as a retry after a miss in the newest block holding it
+(`releasedQuestions`), so each miss offers one retry; blocks can be skipped and put
+back, and more waits behind "Add the next block". A day keeps at most 24 blocks
+(`MAX_SAVED_DAY_BLOCKS`), the reader's own limit: adding and replanning stop there,
+finished and skipped blocks are never dropped to make room, and the panel says the plan
+is full. Opening the plan and every change are each one database transaction that reads
+the newest copy saved for the owner and day, makes the change on it (on this page's plan
+when that copy does not fit this workspace) and writes the result (`openDayPlan`,
+`changeDayPlan`). Browsers run these transactions one at a time, in order, across tabs,
+so two tabs changing the plan at the same moment both keep their change and two tabs
+opening it at once keep one plan. Other tabs hear of a save on the `axom.dayPlan`
+broadcast channel, which carries only the key. A fresh plan never replaces a saved copy
+that fits, and a copy from another tab that does not fit this day or workspace is left
+alone until the learner changes something here, so two tabs never take turns replacing
+each other. A plan the reader would refuse is never written. When a save fails, the
 panel keeps the change on screen, says it lasts only while the page is open and offers
 "Try saving again". Until a save works the page keeps every change it could not save,
 also when another tab saves or clears the plan, and makes them again in order on the
 newest saved copy (`replayChanges`) when the learner tries again or changes something,
-so they are never written over another tab's newer copy. Local storage has no
-transaction across tabs, so two saves in the same moment can still race. "Finish the
-block you started" reads only this owner's unfinished run. With nothing to plan (nothing
-answered and no course in progress) it hands over to Up next. The next-step engine
-(`lib/studyPlan.ts`) reads answers through the study record (`countedAttemptEvents`):
-only records with their own ID, never an answer dated later than now or unreadable,
-ordered by time whatever offset the time is written with, and numbered by exposure as
-the record numbers them, answers at the same instant in the record's order. Course
-passes and card reviews follow the same time rule (`countedTime`) wherever the plan
-reads them: today's counts, the course in progress and whether a course block is done.
-"Recorded by AXOM today" is the Study report's own day (`studyDay`): every answer, then
-accuracy over scored answers to practice-ready questions, so held keys and shared IDs
-read the same on both screens. Tests: `studyRecord.test.ts`, `studyPlan.test.ts`,
-`dayPlan.test.ts`, `StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`.
+so they are never written over another tab's newer copy. Plans that earlier versions
+kept in local storage are read when the database holds no copy that fits, and are never
+changed. Local safety backups do not hold this database; a lost plan is drawn again from
+the study record. "Finish the block you started" reads only this owner's unfinished run.
+With nothing to plan (nothing answered and no course in progress) it hands over to Up
+next. The next-step engine (`lib/studyPlan.ts`) reads answers through the study record
+(`countedAttemptEvents`): only records with their own ID, never an answer dated later
+than now or unreadable, ordered by time whatever offset the time is written with, and
+numbered by exposure as the record numbers them, answers at the same instant in the
+record's order. Course passes and card reviews follow the same time rule (`countedTime`)
+wherever the plan reads them: today's counts, the course in progress and whether a
+course block is done. "Recorded by AXOM today" is the Study report's own day
+(`studyDay`): every answer, then accuracy over scored answers to practice-ready
+questions, so held keys and shared IDs read the same on both screens. Tests:
+`studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`, `dayPlanStore.test.ts`,
+`StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`, `e2e/productivity-plan-tabs.spec.ts`.
 
 **Practice by module** and the Dashboard widget read the bank through
 `lib/qbankReport.ts`. Only

@@ -25,6 +25,28 @@ const plan = (page: Page) => page.getByRole("region", { name: "Plan for today" }
 const skip = (page: Page, title: string) => plan(page).getByRole("button", { name: `Skip for today: ${title}` });
 const putBack = (page: Page, title: string) => plan(page).getByRole("button", { name: `Put back: ${title}` });
 
+/** From here every write to the plan's database in this tab fails at once, as when the device is out of room. */
+async function refusePlanSaves(page: Page) {
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    (window as unknown as { restorePlanSaves: () => void }).restorePlanSaves = () => { IDBObjectStore.prototype.put = put; };
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      if (this.transaction.db.name === "axom-day-plan") throw new DOMException("Invented quota", "QuotaExceededError");
+      return put.call(this, value, key);
+    };
+  });
+}
+
+/** Presses the named buttons in two tabs at the same instant, scheduled in each tab for one shared moment. */
+async function pressTogether(presses: Array<[Page, string]>) {
+  const at = Date.now() + 400;
+  await Promise.all(presses.map(([tab, label]) => tab.evaluate(([name, when]) => new Promise<void>((resolve, reject) => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find(entry => entry.getAttribute("aria-label") === name);
+    if (!button) return reject(new Error(`No button ${name}`));
+    setTimeout(() => { button.click(); resolve(); }, Math.max(0, (when as number) - Date.now()));
+  }), [label, at] as const)));
+}
+
 test("Plan for today keeps a skip made in each of two tabs, even when one tab never heard of the other", async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const errors: string[] = [];
@@ -38,15 +60,19 @@ test("Plan for today keeps a skip made in each of two tabs, even when one tab ne
     .map(label => label.replace("Skip for today: ", ""));
   expect(new Set(titles).size).toBe(3);
 
-  // The second tab shares this device's storage but is never told about the first tab's saves:
-  // a listener added before the app's own holds back every storage event for the plan.
+  // The second tab shares this device's plan but is never told about the first tab's saves:
+  // a listener added before the app's own holds back every message on the plan's channel.
   const other = await context.newPage();
   await other.setViewportSize({ width: 1440, height: 900 });
   watchErrors(other, errors);
   await other.addInitScript(() => {
-    window.addEventListener("storage", event => {
-      if (event.key?.startsWith("axom.dayPlan.v2:")) event.stopImmediatePropagation();
-    }, true);
+    const Channel = window.BroadcastChannel;
+    window.BroadcastChannel = class extends Channel {
+      constructor(name: string) {
+        super(name);
+        if (name === "axom.dayPlan") this.addEventListener("message", event => event.stopImmediatePropagation());
+      }
+    };
   });
   await other.goto("/#productivity");
   await expect(skip(other, titles[0])).toBeVisible();
@@ -72,6 +98,44 @@ test("Plan for today keeps a skip made in each of two tabs, even when one tab ne
   expect(errors).toEqual([]);
 });
 
+test("Plan for today keeps both changes when two tabs press at the same instant", async ({ page, context }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const errors: string[] = [];
+  watchErrors(page, errors);
+  await seedOnboarded(page);
+  await seedMisses(page);
+  await page.goto("/#productivity");
+  const skips = plan(page).getByRole("button", { name: /^Skip for today: / });
+  await expect(skips).toHaveCount(3);
+  const titles = (await skips.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label") ?? "")))
+    .map(label => label.replace("Skip for today: ", ""));
+  const other = await context.newPage();
+  await other.setViewportSize({ width: 1440, height: 900 });
+  watchErrors(other, errors);
+  await other.goto("/#productivity");
+  await expect(skip(other, titles[1])).toBeVisible();
+
+  // Both presses land at the same moment, so both saves are in flight at once.
+  await pressTogether([[page, `Skip for today: ${titles[0]}`], [other, `Skip for today: ${titles[1]}`]]);
+  for (const tab of [page, other]) {
+    await expect(putBack(tab, titles[0])).toBeVisible();
+    await expect(putBack(tab, titles[1])).toBeVisible();
+  }
+  await pressTogether([[page, `Put back: ${titles[0]}`], [other, `Skip for today: ${titles[2]}`]]);
+  for (const tab of [page, other]) {
+    await expect(skip(tab, titles[0])).toBeVisible();
+    await expect(putBack(tab, titles[1])).toBeVisible();
+    await expect(putBack(tab, titles[2])).toBeVisible();
+  }
+  for (const tab of [page, other]) {
+    await tab.reload({ waitUntil: "networkidle" });
+    await expect(skip(tab, titles[0])).toBeVisible();
+    await expect(putBack(tab, titles[1])).toBeVisible();
+    await expect(putBack(tab, titles[2])).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});
+
 test("Plan for today keeps a change it could not save when another tab saves, and saves both when tried again", async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const errors: string[] = [];
@@ -90,14 +154,7 @@ test("Plan for today keeps a change it could not save when another tab saves, an
   await expect(skip(other, titles[1])).toBeVisible();
 
   // This tab can no longer save the plan, as when the device is out of room. Its skip stays on screen with the note.
-  await page.evaluate(() => {
-    const setItem = Storage.prototype.setItem;
-    (window as unknown as { restorePlanSaves: () => void }).restorePlanSaves = () => { Storage.prototype.setItem = setItem; };
-    Storage.prototype.setItem = function (name: string, value: string) {
-      if (name.startsWith("axom.dayPlan.v2:owner:")) throw new DOMException("Invented quota", "QuotaExceededError");
-      return setItem.call(this, name, value);
-    };
-  });
+  await refusePlanSaves(page);
   await skip(page, titles[0]).click();
   const note = plan(page).getByRole("status").filter({ hasText: "This plan could not be saved on this device" });
   await expect(note).toBeVisible();
@@ -132,14 +189,28 @@ test("Plan for today stops at 24 blocks, still opens after a reload, and says wh
   await page.goto("/#productivity");
   await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(3);
   // Fill the day to the limit, as another tab could have, and reload: the full plan is read back.
-  await page.evaluate(() => {
-    const key = Object.keys(localStorage).find(name => name.startsWith("axom.dayPlan.v2:owner:"));
-    if (!key) throw new Error("No saved plan");
-    const saved = JSON.parse(localStorage.getItem(key) ?? "null") as { blocks: Array<{ id: string; addedAt: number }> };
-    const first = saved.blocks[0];
-    saved.blocks = Array.from({ length: 24 }, (_, index) => ({ ...first, id: `${first.id}-${index}`, addedAt: first.addedAt + index }));
-    localStorage.setItem(key, JSON.stringify(saved));
-  });
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open("axom-day-plan");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const store = db.transaction("plans", "readwrite").objectStore("plans");
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        const key = keys.result.find(name => String(name).startsWith("axom.dayPlan.v2:owner:"));
+        if (!key) return reject(new Error("No saved plan"));
+        const read = store.get(key);
+        read.onsuccess = () => {
+          const saved = JSON.parse(String(read.result)) as { blocks: Array<{ id: string; addedAt: number }> };
+          const first = saved.blocks[0];
+          saved.blocks = Array.from({ length: 24 }, (_, index) => ({ ...first, id: `${first.id}-${index}`, addedAt: first.addedAt + index }));
+          store.put(JSON.stringify(saved), key);
+        };
+      };
+      store.transaction.oncomplete = () => { db.close(); resolve(); };
+      store.transaction.onabort = () => { db.close(); reject(store.transaction.error); };
+    };
+  }));
   await page.reload({ waitUntil: "networkidle" });
   const full = plan(page).getByText("Plan for today is full at 24 blocks.");
   await expect(full).toBeVisible();
@@ -148,13 +219,7 @@ test("Plan for today stops at 24 blocks, still opens after a reload, and says wh
   await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(24);
 
   // From here every save of the plan fails. The skip stays on screen, and the panel says it lasts only while the page is open.
-  await page.evaluate(() => {
-    const setItem = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (name: string, value: string) {
-      if (name.startsWith("axom.dayPlan.v2:owner:")) throw new DOMException("Invented quota", "QuotaExceededError");
-      return setItem.call(this, name, value);
-    };
-  });
+  await refusePlanSaves(page);
   await plan(page).getByRole("button", { name: /^Skip for today: / }).first().click();
   await expect(plan(page).getByRole("status").filter({ hasText: "This plan could not be saved on this device" })).toBeVisible();
   await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);

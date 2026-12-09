@@ -1,0 +1,365 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IDBFactory, IDBObjectStore as FakeObjectStore } from "fake-indexeddb";
+import {
+  addNextBlock, createDayPlan, dayPlanKey, replanDay,
+  type BlockClaims, type DayBlock, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot,
+} from "./dayPlan";
+import {
+  changeDayPlan, DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, DayPlanSession, loadDayPlan, openDayPlan, settleDayPlanWorkForTests,
+  type DayPlanCheck,
+} from "./dayPlanStore";
+
+// Invented plans and owners only.
+const DAY = "2026-12-09";
+const GUEST: DayPlanOwner = { accountOwner: "device", profileUserId: "invented-guest" };
+const ACCOUNT_A: DayPlanOwner = { accountOwner: "account:invented-a", profileUserId: "invented-guest" };
+const block = (id: string, minutes: number, patch: Partial<DayBlock> = {}): DayBlock => ({
+  id, kind: "retry-missed", title: `Invented ${id}`, reason: "Invented reason.", minutes, questionIds: [`${id}-q`], actionLabel: "Start", ...patch,
+});
+const threeBlocks = (owner: DayPlanOwner = GUEST, at = 10) => createDayPlan([block("a", 5), block("b", 5), block("c", 5)], 60, DAY, at, owner);
+const always: DayPlanCheck = { fits: () => true, current: () => true };
+const skip = (id: string): DayPlanEdit => base => base.blocks.some(entry => entry.id === id) && !base.skipped.includes(id)
+  ? { ...base, skipped: [...base.skipped, id] } : null;
+/** One change made on a plan, as a page's draft. */
+const one = (base: DayPlanSnapshot, change: DayPlanEdit) => ({ base, changes: [change] });
+
+/** Straight to the database, as another tab or the browser itself would see it. */
+function rawStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DAY_PLAN_DB, 1);
+    request.onupgradeneeded = () => { request.result.createObjectStore(DAY_PLAN_STORE); };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction(DAY_PLAN_STORE, mode);
+      const result = run(transaction.objectStore(DAY_PLAN_STORE));
+      transaction.oncomplete = () => { db.close(); resolve(result.result); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  });
+}
+const storedRaw = async (owner: DayPlanOwner): Promise<unknown> => rawStore("readonly", store => store.get(dayPlanKey(owner)));
+const stored = async (owner: DayPlanOwner = GUEST) => JSON.parse(String(await storedRaw(owner) ?? "null")) as DayPlanSnapshot | null;
+const keep = (plan: DayPlanSnapshot | object, owner: DayPlanOwner = GUEST) => rawStore("readwrite", store => store.put(JSON.stringify(plan), dayPlanKey(owner)));
+const storedKeys = () => rawStore("readonly", store => store.getAllKeys());
+
+/** Every write of the plan from here on fails as the browser reports it: refused at once, or the transaction aborted at commit. */
+function refuseWrites(how: "at once" | "at commit" = "at once") {
+  const put = FakeObjectStore.prototype.put;
+  return vi.spyOn(FakeObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+    if (this.name !== DAY_PLAN_STORE) return put.call(this, value, key);
+    if (how === "at once") throw new DOMException("Invented quota", "QuotaExceededError");
+    const request = put.call(this, value, key);
+    this.transaction.abort();
+    return request;
+  });
+}
+
+/**
+ * Starts another tab's whole operation once, inside this tab's transaction: as this tab asks for the newest copy
+ * ("get"), or as it writes its change ("put"). Either way it lies between this tab's read and its write.
+ */
+function startInside<T>(point: "get" | "put", other: () => Promise<T>) {
+  const original = FakeObjectStore.prototype[point] as (...args: unknown[]) => IDBRequest;
+  let started: Promise<T> | null = null;
+  const spy = vi.spyOn(FakeObjectStore.prototype, point).mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+    started ??= other();
+    return original.apply(this, args);
+  } as never);
+  return { spy, other: () => started };
+}
+
+beforeEach(() => {
+  globalThis.indexedDB = new IDBFactory();
+  localStorage.clear();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("opening the day", () => {
+  it("saves the starting plan when nothing is saved, and keeps a saved copy that fits without writing", async () => {
+    const start = threeBlocks();
+    expect(await openDayPlan(DAY, GUEST, start, always)).toEqual({ plan: start, saved: true, wrote: true });
+    expect(await stored()).toEqual(start);
+    const later = threeBlocks(GUEST, 99);
+    expect(await openDayPlan(DAY, GUEST, later, always)).toEqual({ plan: start, saved: true, wrote: false });
+    expect(await stored()).toEqual(start);
+  });
+
+  it("replaces a copy that does not fit this workspace or day, and says when there is nothing to plan", async () => {
+    await keep({ ...threeBlocks(), dayKey: "2026-12-08" });
+    const start = threeBlocks(GUEST, 20);
+    expect(await openDayPlan(DAY, GUEST, start, always)).toMatchObject({ plan: start, wrote: true });
+    const reopened = await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 30), { ...always, fits: plan => plan.blocks[0].id === "a@30" });
+    expect(reopened).toMatchObject({ saved: true, wrote: true });
+    expect(reopened?.plan?.blocks.map(entry => entry.id)).toEqual(["a@30", "b@30", "c@30"]);
+    globalThis.indexedDB = new IDBFactory();
+    expect(await openDayPlan(DAY, GUEST, null, always)).toEqual({ plan: null, saved: true, wrote: false });
+    expect(await storedKeys()).toEqual([]);
+  });
+
+  it("starts from a copy the earlier local storage kept when it fits, and leaves that copy as it was", async () => {
+    const older = { ...threeBlocks(GUEST, 5), skipped: ["b@5"] };
+    localStorage.setItem(dayPlanKey(GUEST), JSON.stringify(older));
+    expect(await openDayPlan(DAY, GUEST, threeBlocks(), always)).toEqual({ plan: older, saved: true, wrote: true });
+    expect(await stored()).toEqual(older);
+    expect(localStorage.getItem(dayPlanKey(GUEST))).toBe(JSON.stringify(older));
+    // One that does not fit this workspace is passed over.
+    globalThis.indexedDB = new IDBFactory();
+    const start = threeBlocks();
+    expect(await openDayPlan(DAY, GUEST, start, { ...always, fits: plan => plan.blocks[0].id !== "a@5" })).toMatchObject({ plan: start });
+  });
+
+  it("keeps one plan when two tabs open the day at the same moment", async () => {
+    const opened = await Promise.all([openDayPlan(DAY, GUEST, threeBlocks(GUEST, 10), always), openDayPlan(DAY, GUEST, threeBlocks(GUEST, 11), always)]);
+    // Whichever began first saved its plan; the other opened on that plan and wrote nothing.
+    expect(opened.map(entry => entry?.wrote).sort()).toEqual([false, true]);
+    expect(opened[0]?.plan).toEqual(opened[1]?.plan);
+    expect(await stored()).toEqual(opened[0]?.plan);
+  });
+
+  it.each(["get", "put"] as const)("keeps the first tab's plan when the second tab opens between the first tab's read and write (at %s)", async point => {
+    const barrier = startInside(point, () => openDayPlan(DAY, GUEST, threeBlocks(GUEST, 11), always));
+    const first = await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 10), always);
+    const second = await barrier.other();
+    barrier.spy.mockRestore();
+    expect(first).toMatchObject({ wrote: true });
+    expect(second).toEqual({ plan: first!.plan, saved: true, wrote: false });
+    expect(await stored()).toEqual(first!.plan);
+  });
+
+  it("writes nothing once the page has moved on, and keeps the plan on the page when the database cannot be used", async () => {
+    expect(await openDayPlan(DAY, GUEST, threeBlocks(), { ...always, current: () => false })).toBeNull();
+    expect(await storedKeys()).toEqual([]);
+    refuseWrites();
+    const start = threeBlocks();
+    expect(await openDayPlan(DAY, GUEST, start, always)).toEqual({ plan: start, saved: false, wrote: false });
+    vi.restoreAllMocks();
+    expect(await storedKeys()).toEqual([]);
+    Reflect.deleteProperty(globalThis, "indexedDB");
+    expect(await openDayPlan(DAY, GUEST, start, always)).toEqual({ plan: start, saved: false, wrote: false });
+    await expect(loadDayPlan(DAY, GUEST)).rejects.toThrow();
+  });
+});
+
+describe("a change made in one tab keeps the other tab's change", () => {
+  /** Two tabs showing the same saved plan, neither yet told of the other's saves. */
+  async function twoTabs() {
+    const plan = threeBlocks();
+    await keep(plan);
+    return { tabA: plan, tabB: plan };
+  }
+
+  it("keeps a skip made in each tab, one after the other", async () => {
+    const { tabA, tabB } = await twoTabs();
+    expect(await changeDayPlan(one(tabA, skip("a@10")), always)).toMatchObject({ saved: true, wrote: true, plan: { skipped: ["a@10"] } });
+    expect(await changeDayPlan(one(tabB, skip("b@10")), always)).toMatchObject({ saved: true, wrote: true, plan: { skipped: ["a@10", "b@10"] } });
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual(["a@10", "b@10"]);
+  });
+
+  it.each([
+    ["get", "a@10", "b@10"], ["get", "b@10", "a@10"],
+    ["put", "a@10", "b@10"], ["put", "b@10", "a@10"],
+  ] as const)("keeps both acknowledged skips when the other tab's whole change starts between this tab's read and write (at %s, %s first)", async (point, firstId, secondId) => {
+    const { tabA } = await twoTabs();
+    const barrier = startInside(point, () => changeDayPlan(one(tabA, skip(secondId)), always));
+    const first = await changeDayPlan(one(tabA, skip(firstId)), always);
+    const second = await barrier.other();
+    barrier.spy.mockRestore();
+    expect(first).toMatchObject({ saved: true, plan: { skipped: [firstId] } });
+    expect(second).toMatchObject({ saved: true, plan: { skipped: [firstId, secondId] } });
+    // Both were acknowledged, and both are what a reload reads.
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual([firstId, secondId]);
+  });
+
+  it("keeps every change when many tabs change the plan at the same moment", async () => {
+    const plan = createDayPlan(Array.from({ length: 6 }, (_, index) => block(`m${index}`, 1)), 60, DAY, 10, GUEST);
+    await keep(plan);
+    const ids = plan.blocks.map(entry => entry.id);
+    const results = await Promise.all(ids.map(id => changeDayPlan(one(plan, skip(id)), always)));
+    expect(results.every(result => result?.saved)).toBe(true);
+    expect([...(await loadDayPlan(DAY, GUEST))!.skipped].sort()).toEqual([...ids].sort());
+  });
+
+  it("keeps the other tab's skip through a replan, and its blocks when a block is added", async () => {
+    const { tabA, tabB } = await twoTabs();
+    await changeDayPlan(one(tabA, skip("a@10")), always);
+    // The replan reads the skip from the newest copy, so the skipped block stays.
+    const statuses = (base: DayPlanSnapshot): BlockClaims => new Map(base.blocks.map(entry => [entry.id, { status: base.skipped.includes(entry.id) ? "skipped" as const : "open" as const, missedIds: [] }]));
+    const replanned = (await changeDayPlan(one(tabB, base => replanDay(base, [block("a", 5), block("d", 5)], 60, statuses(base), 20)), always))!;
+    expect(replanned.plan.skipped).toEqual(["a@10"]);
+    expect(replanned.plan.blocks.map(entry => entry.id)).toEqual(["a@10", "d@20"]);
+    // Tab A adds a block without having seen the replan: both are kept, and no question is planned twice.
+    const added = (await changeDayPlan(one(tabA, base => addNextBlock(base, [block("d", 5), block("e", 5)], 30)), always))!;
+    expect(added.plan.blocks.map(entry => entry.id)).toEqual(["a@10", "d@20", "e@30"]);
+    expect((await loadDayPlan(DAY, GUEST))?.blocks.map(entry => entry.id)).toEqual(["a@10", "d@20", "e@30"]);
+  });
+
+  it("builds on this page's own plan when the saved copy does not fit, or is for another day", async () => {
+    const { tabA } = await twoTabs();
+    await keep(createDayPlan([block("x", 5)], 60, DAY, 5, GUEST));
+    const own = (await changeDayPlan(one(tabA, skip("a@10")), { ...always, fits: plan => plan.blocks.some(entry => entry.id === "a@10") }))!;
+    expect(own.plan.blocks.map(entry => entry.id)).toEqual(["a@10", "b@10", "c@10"]);
+    expect(own.plan.skipped).toEqual(["a@10"]);
+    expect(own.base).toBe(tabA);
+    await keep({ ...tabA, dayKey: "2026-12-08", skipped: ["c@10"] });
+    expect(await changeDayPlan(one(tabA, skip("b@10")), always)).toMatchObject({ saved: true, plan: { dayKey: DAY, skipped: ["b@10"] } });
+  });
+
+  it("makes changes this page could not save again on the newest copy, so neither tab's change is lost or written over", async () => {
+    const { tabA, tabB } = await twoTabs();
+    const refusing = refuseWrites();
+    const first = (await changeDayPlan(one(tabA, skip("a@10")), always))!;
+    expect(first).toMatchObject({ saved: false, wrote: false, plan: { skipped: ["a@10"] } });
+    refusing.mockRestore();
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual([]);
+    // Tab B saves its own skip meanwhile.
+    await changeDayPlan(one(tabB, skip("b@10")), always);
+    // While saving still fails, tab A shows both skips and the saved copy keeps tab B's.
+    const held = { base: first.base, changes: [skip("a@10")] };
+    refuseWrites("at commit");
+    expect(await changeDayPlan(held, always)).toMatchObject({ saved: false, plan: { skipped: ["b@10", "a@10"] } });
+    vi.restoreAllMocks();
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual(["b@10"]);
+    // Saving works again: tab A's next change makes its unsaved skip again on tab B's copy, and all three are saved.
+    const next = await changeDayPlan({ ...held, changes: [...held.changes, skip("c@10")] }, always);
+    expect(next).toMatchObject({ saved: true, plan: { skipped: ["b@10", "a@10", "c@10"] } });
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual(["b@10", "a@10", "c@10"]);
+  });
+
+  it("saves a plan that could not be saved before, unless a copy that fits has been saved since", async () => {
+    const fresh = threeBlocks();
+    expect(await changeDayPlan({ base: fresh, changes: [] }, always)).toEqual({ plan: fresh, saved: true, base: fresh, wrote: true });
+    expect(await loadDayPlan(DAY, GUEST)).toEqual(fresh);
+    const other = createDayPlan([block("b", 5)], 60, DAY, 20, GUEST);
+    await keep(other);
+    expect(await changeDayPlan({ base: fresh, changes: [] }, always)).toEqual({ plan: other, saved: true, base: other, wrote: false });
+    expect(await loadDayPlan(DAY, GUEST)).toEqual(other);
+  });
+
+  it("shows the newest copy when the change has nothing left to do", async () => {
+    const { tabA, tabB } = await twoTabs();
+    const replanned = (await changeDayPlan(one(tabA, base => replanDay(base, [block("d", 5)], 60, new Map(), 20)), always))!;
+    // Tab B skips a block tab A's replan already took out: nothing is written, and B is shown A's plan.
+    expect(await changeDayPlan(one(tabB, skip("b@10")), always)).toEqual({ plan: replanned.plan, saved: true, base: replanned.plan, wrote: false });
+    expect(await loadDayPlan(DAY, GUEST)).toEqual(replanned.plan);
+    globalThis.indexedDB = new IDBFactory();
+    expect(await changeDayPlan(one(tabA, skip("missing")), always)).toBeNull();
+  });
+
+  it("never writes a plan its own reader would refuse, so the last readable copy stays", async () => {
+    const { tabA } = await twoTabs();
+    const kept = await storedRaw(GUEST);
+    const tooMany: DayPlanEdit = base => ({ ...base, blocks: Array.from({ length: 25 }, (_, index) => ({ ...base.blocks[0], id: `x${index}`, addedAt: index })) });
+    expect(await changeDayPlan(one(tabA, tooMany), always)).toMatchObject({ saved: false, wrote: false });
+    expect(await changeDayPlan(one(tabA, base => ({ ...base, budget: 45 })), always)).toMatchObject({ saved: false, wrote: false });
+    expect(await storedRaw(GUEST)).toBe(kept);
+  });
+
+  it("writes nothing for a change whose page moved on to another owner, workspace or day", async () => {
+    const { tabA } = await twoTabs();
+    const kept = await storedRaw(GUEST);
+    // The owner changes after the newest copy was read and before the write: the check at the write sees it.
+    let checks = 0;
+    const movesOn: DayPlanCheck = { fits: () => true, current: () => ++checks < 1 };
+    expect(await changeDayPlan(one(tabA, skip("a@10")), movesOn)).toBeNull();
+    expect(checks).toBe(1);
+    expect(await storedRaw(GUEST)).toBe(kept);
+    expect(await storedKeys()).toEqual([dayPlanKey(GUEST)]);
+  });
+
+  it("keeps each owner's plan to itself", async () => {
+    const guestPlan = threeBlocks();
+    const accountPlan = threeBlocks(ACCOUNT_A, 20);
+    await openDayPlan(DAY, GUEST, guestPlan, always);
+    await openDayPlan(DAY, ACCOUNT_A, accountPlan, always);
+    await changeDayPlan(one(accountPlan, skip("a@20")), always);
+    expect(await loadDayPlan(DAY, GUEST)).toEqual(guestPlan);
+    expect((await loadDayPlan(DAY, ACCOUNT_A))?.skipped).toEqual(["a@20"]);
+    // A copy kept under one owner's key that names another owner is never read.
+    await keep(accountPlan, GUEST);
+    expect(await loadDayPlan(DAY, GUEST)).toBeNull();
+  });
+
+  it("makes the change on this page's own plan when the database cannot be used at all", async () => {
+    const { tabA } = await twoTabs();
+    Reflect.deleteProperty(globalThis, "indexedDB");
+    expect(await changeDayPlan(one(tabA, skip("a@10")), always)).toEqual({ plan: { ...tabA, skipped: ["a@10"] }, saved: false, base: tabA, wrote: false });
+  });
+});
+
+describe("a page's plan", () => {
+  const sessions: DayPlanSession[] = [];
+  const open = (start: DayPlanSnapshot | null, isCurrent = () => true) => {
+    const session = new DayPlanSession(GUEST, DAY, `slot-${sessions.length}`, isCurrent);
+    sessions.push(session);
+    session.open(start, () => true);
+    return session;
+  };
+  afterEach(() => {
+    for (const session of sessions.splice(0)) session.dispose();
+  });
+
+  it("makes quick changes in the order they were made, each on the outcome of the one before", async () => {
+    const page = open(threeBlocks());
+    page.change(skip("a@10"), () => true);
+    page.change(skip("b@10"), () => true);
+    page.change(base => base.skipped.includes("a@10") ? { ...base, skipped: base.skipped.filter(id => id !== "a@10") } : null, () => true);
+    await settleDayPlanWorkForTests();
+    expect(page.getView()).toMatchObject({ ready: true, plan: { skipped: ["b@10"] } });
+    expect(page.getView().draft).toBeUndefined();
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual(["b@10"]);
+  });
+
+  it("shows another tab's save once it hears of it, with its own unsaved changes made on it", async () => {
+    const pageA = open(threeBlocks());
+    await settleDayPlanWorkForTests();
+    const pageB = open(threeBlocks(GUEST, 99));
+    await settleDayPlanWorkForTests();
+    expect(pageB.getView().plan).toEqual(pageA.getView().plan);
+    const refusing = refuseWrites();
+    pageB.change(skip("c@10"), () => true);
+    await settleDayPlanWorkForTests();
+    refusing.mockRestore();
+    expect(pageB.getView()).toMatchObject({ plan: { skipped: ["c@10"] }, draft: { changes: [expect.any(Function)] } });
+    pageA.change(skip("a@10"), () => true);
+    await vi.waitFor(() => expect(pageB.getView().plan?.skipped).toEqual(["a@10", "c@10"]));
+    expect(pageB.getView().draft?.base.skipped).toEqual(["a@10"]);
+    expect(await pageB.retry(() => true)).toBe(true);
+    expect(pageB.getView().draft).toBeUndefined();
+    await vi.waitFor(() => expect(pageA.getView().plan?.skipped).toEqual(["a@10", "c@10"]));
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual(["a@10", "c@10"]);
+  });
+
+  it("tells other tabs only that the plan was saved, and does nothing more once closed", async () => {
+    const heard: unknown[] = [];
+    const listener = new BroadcastChannel(DAY_PLAN_CHANNEL);
+    listener.onmessage = event => heard.push(event.data);
+    try {
+      const page = open(threeBlocks());
+      await vi.waitFor(() => expect(heard).toEqual([{ key: dayPlanKey(GUEST) }]));
+      page.dispose();
+      page.change(skip("a@10"), () => true);
+      await settleDayPlanWorkForTests();
+      expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual([]);
+    } finally {
+      listener.close();
+    }
+  });
+
+  it("keeps the plan on the page with a note when it cannot be saved, and reports a retry that still fails", async () => {
+    refuseWrites();
+    const page = open(threeBlocks());
+    await settleDayPlanWorkForTests();
+    expect(page.getView()).toMatchObject({ ready: true, plan: { skipped: [] }, draft: { changes: [] } });
+    page.change(skip("a@10"), () => true);
+    await settleDayPlanWorkForTests();
+    expect(page.getView().draft?.changes).toHaveLength(1);
+    expect(await page.retry(() => true)).toBe(false);
+    vi.restoreAllMocks();
+    expect(await page.retry(() => true)).toBe(true);
+    expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual(["a@10"]);
+  });
+});

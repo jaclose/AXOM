@@ -6,11 +6,11 @@ import { ICON_SIZE } from "../../lib/iconSize";
 import { buildStudyRecord } from "../../lib/studyRecord";
 import { observedDay, readActiveRun, type ObservedDay } from "../../lib/studyPlan";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, changeDayPlan, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
-  lastDayBudget, MAX_SAVED_DAY_BLOCKS, MIN_TIMED_ANSWERS, planFitsRecord, planIsFull, readDayPlan, replanDay, replayChanges, saveDayBudget,
-  saveDayPlan, trackerPassesSince, unclaimedBlocks,
-  type BlockProgress, type DayPlanChange, type DayPlanDraft, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot, type PlannedBlock,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
+  lastDayBudget, MAX_SAVED_DAY_BLOCKS, MIN_TIMED_ANSWERS, planFitsRecord, planIsFull, replanDay, saveDayBudget, trackerPassesSince, unclaimedBlocks,
+  type BlockProgress, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot, type PlannedBlock,
 } from "../../lib/dayPlan";
+import { DayPlanSession, type DayPlanView } from "../../lib/dayPlanStore";
 import { quizRecoveryOwner } from "../../lib/quizRecovery";
 import { getQuestionAttachmentScope, subscribeQuestionAttachmentScope, type QuestionAttachmentScope } from "../../lib/questionAttachmentScope";
 import { getWorkspaceReplacementVersion, hasWorkspaceHydrationReceipt, subscribeWorkspaceHydrationReceipt } from "../../lib/workspaceHydrationReceipt";
@@ -52,20 +52,7 @@ function blockMeta(block: PlannedBlock, progress: BlockProgress): string {
 }
 
 /** Whose plan this is, and the workspace and study day it was drawn from. */
-interface PlanHolder { owner: DayPlanOwner; slot: string }
-
-/** The plan this page shows for its slot, and how it stands on this device. */
-interface HeldPlan {
-  slot: string | null;
-  plan: DayPlanSnapshot | null;
-  /**
-   * This page's changes that could not be saved, and the plan they were first made on. They last only while the
-   * page is open; trying again, or the next change, makes them again on the newest saved copy and saves them with it.
-   */
-  draft?: DayPlanDraft;
-  /** Read because another tab saved it: a fresh plan made in its place stays on this page until the learner changes something. */
-  fromOtherTab?: boolean;
-}
+interface PlanHolder { owner: DayPlanOwner; dayKey: string; slot: string }
 
 /**
  * The signed-in account once its workspace is open here (the receipt the
@@ -78,14 +65,19 @@ function planHolder(scope: QuestionAttachmentScope, replacementVersion: number, 
   if (scope.accountId !== undefined && !hasWorkspaceHydrationReceipt(scope.accountId, journal)) return null;
   const owner = quizRecoveryOwner(profileUserId);
   if (!owner || owner.accountOwner !== scope.owner) return null;
-  return { owner, slot: `${scope.generation}:${replacementVersion}:${dayKey}:${dayPlanKey(owner)}` };
+  return { owner, dayKey, slot: `${scope.generation}:${replacementVersion}:${dayKey}:${dayPlanKey(owner)}` };
 }
 
-/** The slot as it is right now, for writes made after the page was drawn. */
-function slotNow(): string | null {
+/** The holder as it is right now, for work done after the page was drawn. */
+function holderNow(): PlanHolder | null {
   const state = useStore.getState();
-  return planHolder(getQuestionAttachmentScope(), getWorkspaceReplacementVersion(), state.profile?.userId, state.journal, state.activeDayKey)?.slot ?? null;
+  return planHolder(getQuestionAttachmentScope(), getWorkspaceReplacementVersion(), state.profile?.userId, state.journal, state.activeDayKey);
 }
+const slotNow = (): string | null => holderNow()?.slot ?? null;
+
+const OPENING: DayPlanView = { ready: false, plan: null };
+const openingView = () => OPENING;
+const noSubscription = () => () => undefined;
 
 /**
  * The plan for today: the record's next steps and due reviews fitted to the
@@ -107,58 +99,30 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const activeRun = useMemo(() => runTotal ? { total: runTotal } : null, [runTotal]);
   const pace = useMemo(() => dayPace(record), [record]);
   const candidates = useMemo(() => candidateBlocks(state, record, activeRun, pace, clock), [state, record, activeRun, pace, clock]);
-  const [held, setHeld] = useState<HeldPlan>(() => ({ slot, plan: holder ? readDayPlan(dayKey, holder.owner) : null }));
-  let shown = held;
-  if (held.slot !== slot) {
-    // Another owner, workspace or day: drop the plan held for the last one before anything is drawn, and read this one's.
-    shown = { slot, plan: holder ? readDayPlan(dayKey, holder.owner) : null };
-    setHeld(shown);
-  }
+  // One session per owner, workspace and day. Another slot drops the plan held for the last one before anything is drawn.
+  const [session, setSession] = useState<DayPlanSession | null>(null);
+  useEffect(() => {
+    const now = holderNow();
+    if (!slot || now?.slot !== slot) return;
+    const opened = new DayPlanSession(now.owner, now.dayKey, slot, () => slotNow() === slot);
+    setSession(opened);
+    return () => opened.dispose();
+  }, [slot]);
+  const live = session?.slot === slot ? session : null;
+  const view = useSyncExternalStore(live?.subscribe ?? noSubscription, live?.getView ?? openingView, live?.getView ?? openingView);
+  const fits = useCallback((target: DayPlanSnapshot) => planFitsRecord(target, record), [record]);
+  useEffect(() => { live?.follow(fits); }, [live, fits]);
   const [error, setError] = useState("");
-  const usable = shown.plan && shown.plan.dayKey === dayKey && planFitsRecord(shown.plan, record) ? shown.plan : null;
+  const usable = view.plan && view.plan.dayKey === dayKey && fits(view.plan) ? view.plan : null;
   // No plan for this owner today, or one naming questions this workspace no longer holds, starts a fresh plan at the last chosen time.
-  const fromOtherTab = Boolean(shown.fromOtherTab);
-  const fresh = useMemo(() => !holder || usable || !candidates.length ? null : {
-    slot: holder.slot, owner: holder.owner, record, fromOtherTab,
-    plan: createDayPlan(candidates, lastDayBudget(), dayKey, Date.now(), holder.owner),
-  }, [holder, usable, candidates, dayKey, record, fromOtherTab]);
-  const plan = usable ?? fresh?.plan ?? null;
+  const startingPlan = useMemo(() => !holder || usable || !candidates.length ? null
+    : createDayPlan(candidates, lastDayBudget(), dayKey, Date.now(), holder.owner), [holder, usable, candidates, dayKey]);
   useEffect(() => {
-    // A plan drawn for a workspace that has since changed is never saved.
-    if (!fresh || slotNow() !== fresh.slot) return;
-    const latest = readDayPlan(fresh.plan.dayKey, fresh.owner);
-    if (latest && planFitsRecord(latest, fresh.record)) {
-      // Another tab saved today's plan since this page read it: carry on from that copy instead of replacing it.
-      setHeld({ slot: fresh.slot, plan: latest });
-      return;
-    }
-    if (fresh.fromOtherTab) {
-      // Another tab's copy does not fit this workspace or day. Keep this page's plan here until the learner
-      // changes something, so two tabs never keep replacing each other's plan.
-      setHeld({ slot: fresh.slot, plan: fresh.plan, fromOtherTab: true });
-      return;
-    }
-    setHeld(saveDayPlan(fresh.plan) ? { slot: fresh.slot, plan: fresh.plan } : { slot: fresh.slot, plan: fresh.plan, draft: { base: fresh.plan, changes: [] } });
-  }, [fresh]);
-  useEffect(() => {
-    if (!holder) return;
-    // Another tab of the same owner saved the plan: carry on from its copy instead of overwriting it.
-    const key = dayPlanKey(holder.owner);
-    const onStorage = (event: StorageEvent) => {
-      if ((event.key !== null && event.key !== key) || slotNow() !== holder.slot) return;
-      const incoming = readDayPlan(dayKey, holder.owner);
-      setHeld(current => {
-        if (current.slot !== holder.slot || !current.draft) return { slot: holder.slot, plan: incoming, fromOtherTab: true };
-        // This page holds changes it could not save. Keep them and the note, made on the newer copy when it fits here;
-        // a copy that does not fit, or none at all, never replaces them.
-        if (!incoming || !planFitsRecord(incoming, record)) return current;
-        const plan = replayChanges(incoming, current.draft.changes);
-        return plan ? { slot: holder.slot, plan, draft: { base: incoming, changes: current.draft.changes } } : { slot: holder.slot, plan: incoming };
-      });
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [holder, dayKey, record]);
+    // Opening reads the saved copy and saves the fresh plan only when no copy that fits is there, in one transaction.
+    if (live && !(view.ready && (usable || !startingPlan))) live.open(startingPlan, fits);
+  }, [live, view.ready, usable, startingPlan, fits]);
+  // While the day opens again, the fresh plan it will save is shown; a change waits for the opening and is made on its outcome.
+  const plan = usable ?? (view.ready ? startingPlan : null);
 
   const tracker = state.tracker;
   const progressFor = useCallback((target: DayPlanSnapshot | null) => {
@@ -172,27 +136,20 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const observed = useMemo(() => observedDay(state, dayKey, record), [state, dayKey, record]);
   const context = capturePracticeLaunchContext(state.questions ?? []);
 
-  /** Shows the plan after a change and, when it could not be saved, keeps every unsaved change for the next try. */
-  function keep(result: DayPlanChange | null, changes: readonly DayPlanEdit[]): DayPlanChange | null {
-    if (result && slot) setHeld(result.saved ? { slot, plan: result.plan } : { slot, plan: result.plan, draft: { base: result.base, changes } });
-    return result;
-  }
   /**
    * Makes a change on this page and saves it, unless the owner or workspace changed since it was drawn. The change,
-   * after any this page could not save yet, is made on the newest copy saved on this device, so a change made in
-   * another tab is kept too and none of this page's is lost.
+   * after any this page could not save yet, is made on the newest copy saved on this device, in the same
+   * transaction that saves it, so a change made in another tab is kept too and none of this page's is lost.
    */
   function persist(change: DayPlanEdit): boolean {
-    if (!plan || !slot || slotNow() !== slot) return false;
-    const changes = [...(shown.draft?.changes ?? []), change];
-    keep(changeDayPlan({ base: shown.draft?.base ?? plan, changes }, latest => planFitsRecord(latest, record)), changes);
+    if (!live || !plan || slotNow() !== slot) return false;
+    live.change(change, fits);
     return true;
   }
-  function saveAgain() {
-    const draft = shown.draft;
-    if (!draft || !slot || slotNow() !== slot) return;
-    const result = keep(changeDayPlan(draft, latest => planFitsRecord(latest, record)), draft.changes);
-    setError(result && !result.saved ? "Saving still did not work on this device." : "");
+  async function saveAgain() {
+    if (!live || !view.draft || slotNow() !== slot) return;
+    const saved = await live.retry(fits);
+    if (slotNow() === slot) setError(saved ? "" : "Saving still did not work on this device.");
   }
   function choose(budget: number) {
     if (!plan || budget === plan.budget) return;
@@ -236,6 +193,8 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
       <p className="today-plan-note">Plan for today is waiting for this account's workspace to open on this device.</p>
     </div>;
   }
+  // The saved plan is read in a moment. Nothing is drawn until then, so a fresh plan never flashes in its place.
+  if (!view.ready) return null;
 
   if (!plan) {
     const empty = !(state.questions ?? []).length && !(state.tracker ?? []).length;
@@ -307,9 +266,9 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
     </ol>
 
     {error && <p role="alert" className="today-plan-error">{error}</p>}
-    {shown.draft && <div className="today-plan-more">
+    {view.draft && <div className="today-plan-more">
       <p role="status">This plan could not be saved on this device, so changes to it last only while this page is open.</p>
-      <button type="button" className="gbtn sm" onClick={saveAgain}><Save size={ICON_SIZE.microInline} aria-hidden="true" /> Try saving again</button>
+      <button type="button" className="gbtn sm" onClick={() => void saveAgain()}><Save size={ICON_SIZE.microInline} aria-hidden="true" /> Try saving again</button>
     </div>}
 
     {later.length > 0 && (planIsFull(plan)
