@@ -32,7 +32,8 @@ development and full verification of a 30k+ question study page.
   read back (a note says when it failed), and each change applies to the newest saved
   copy, so two tabs keep both changes; local storage has no cross-tab transaction.
   The AEGIS privacy finding stays open for JD. Typecheck, lint, 6,540 unit tests
-  (37 skipped) and 9 browser cases pass.
+  (37 skipped) and 11 browser cases pass; `productivity-plan-tabs.spec.ts` uses two
+  real tabs, one never told of the other's saves.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs
