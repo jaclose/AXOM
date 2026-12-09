@@ -93,8 +93,10 @@ of its own day. A page stops waiting after 20 seconds: a transaction it can stil
 writes nothing, and one already committing is waited for. Safety snapshots and portable exports do not hold it; plans that earlier
 versions kept in localStorage are read, never changed, and the single copy per owner an
 earlier build of the database kept is removed only in the transaction that carries it over
-to its own day; any other such copy is kept. A page that moved on changes nothing, also when
-it moves on while its opening lists the saved days. See [Plan
+to its own day; any other such copy is kept. A page that moved on changes nothing: inside
+the transaction it checks that it is still current right before it places a write, and again
+once the saved days are listed, before it removes old ones. What it placed while current
+commits with the transaction; nothing is undone when it moves on later. See [Plan
 for today](../features/questions.md).
 
 A later failed fallback save preserves the marker for the last successful fallback;

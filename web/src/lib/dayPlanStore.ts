@@ -43,7 +43,7 @@ export const storedPlanKey = (owner: DayPlanOwner, dayKey: string): string => `$
 export interface DayPlanCheck {
   /** Whether a saved copy fits this page's workspace. */
   fits: (plan: DayPlanSnapshot) => boolean;
-  /** False once the owner, workspace or study day changed since the page was drawn: nothing is written then. */
+  /** False once the owner, workspace or study day changed since the page was drawn: nothing more is written or removed then; what was placed before still commits. */
   current: () => boolean;
 }
 
