@@ -24,7 +24,7 @@ const DAY_PLAN_DB_VERSION = 1;
 export const DAY_PLAN_STORE = "plans";
 /** Other tabs hear of a save here. A message names only the saved key. */
 export const DAY_PLAN_CHANNEL = "axom.dayPlan";
-/** Plans are kept for each owner's newest seven study days; older ones are removed when a day opens. */
+/** Each owner's plans for the newest seven study days that have one are kept; older ones are removed when a day opens. */
 export const KEPT_PLAN_DAYS = 7;
 /** How long a page waits on the plan's database to open or end a transaction: the stall limit the local vault uses. */
 export const DAY_PLAN_STALL_MS = 20_000;
@@ -155,9 +155,14 @@ export function loadDayPlan(dayKey: string, owner: DayPlanOwner): Promise<DayPla
 /**
  * In the opening transaction of a page that has not moved on: removes this
  * owner's plans beyond its newest kept study days, never the day being
- * opened. Other owners' plans, and the copy an earlier build kept, are never
- * touched here. A page that moves on while the saved days are listed removes
- * nothing; a plan it already wrote in this transaction is still saved.
+ * opened. Only plans the database holds are counted, the opened day's own
+ * once this transaction has written it, so a day opened with nothing to plan
+ * takes no place. Other owners' plans, and the copy an earlier build kept,
+ * are never touched here. A page that moves on while the saved days are
+ * listed removes nothing; a plan it already wrote in this transaction is
+ * still saved. A change never removes a plan: a day whose plan is first saved
+ * by a change, after its opening could not save, is counted at the next
+ * opening.
  */
 function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: string, current: () => boolean): void {
   const dayPrefix = `${dayPlanKey(owner)}:day:`;
@@ -166,7 +171,7 @@ function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: s
   request.onsuccess = () => {
     // The owner, workspace or day may have changed while the keys were being read.
     if (!current()) return;
-    const days = [...new Set([...request.result.map(String).filter(name => name.startsWith(dayPrefix)), openedKey])].sort();
+    const days = request.result.map(String).filter(name => name.startsWith(dayPrefix)).sort();
     for (const name of days.slice(0, -KEPT_PLAN_DAYS)) if (name !== openedKey) store.delete(name);
   };
 }

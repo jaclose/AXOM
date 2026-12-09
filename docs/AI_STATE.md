@@ -24,29 +24,20 @@ development and full verification of a 30k+ question study page.
   run is unchanged.
 - After a miss the plan, not Up next, owns Productivity's next step, so
   `e2e/study-loop-recovery.spec.ts` now checks the retry in the plan.
-- Plan for today reads answers through the study record (`countedAttemptEvents`,
-  `studyDay`). It is saved per workspace owner (`axom.dayPlan.v2:owner:`), waits while
-  an account's workspace opens and never saves across a switch (FORGE R569); a missed
-  question gets one retry per miss; passes and card reviews follow the same time rule
-  (`countedTime`, APEX), and answer times one rule: finite seconds above zero, at most
-  an hour (`countedAnswerSeconds`, APEX duration parity). A day keeps at most 24 blocks
-  (FORGE R570); changes that could not be saved stay on screen with "Try saving again"
-  and are made again on the newest copy (MOTHERSHIP). After the MAINTENANCE P0 review
-  the plan lives in its own browser database (`lib/dayPlanStore.ts`): opening and each
-  change are one transaction on the newest copy, so two tabs pressing at once both keep
-  their change, and each study day has its own copy, so a tab still on yesterday never
-  overwrites today's (MOTHERSHIP); the newest seven days are kept. A page stops waiting
-  on the database after 20 s and keeps the change unsaved (MOTHERSHIP), and the course
-  step offers only the course last worked in (APEX). New questions claim that course only
-  when the catalog proves it, and only its own questions as the Course Tracker counts
-  them; otherwise they come from the module answered most recently (APEX). Earlier local
-  copies are read, never changed; the earlier build's single copy is removed only with its carry-over, a
-  page that moved on changes nothing, also mid-opening, and refused local storage no
-  longer stops the plan (Maintenance, MOTHERSHIP); local safety backups do not hold the
-  plan. The AEGIS privacy finding and the rollback contract (FORGE R575) stay open for JD.
-  Typecheck, lint, 6,619 unit tests (37 skipped) and 24 browser cases pass. The
-  same-moment two-tab case lost a skip in 6 of 6 runs on `5e5fb75` and passes 10 of 10
-  since `a713afa`.
+- Plan for today ([questions](features/questions.md)) reads answers, passes, card
+  reviews and answer times by the study record's rules (`countedAttemptEvents`,
+  `countedTime`, `countedAnswerSeconds`; APEX, Maintenance). It is saved per workspace
+  owner (`axom.dayPlan.v2:owner:`, FORGE R569) and study day in its own browser database
+  (`lib/dayPlanStore.ts`; MAINTENANCE P0, MOTHERSHIP): each opening or change is one
+  transaction on the newest copy, so two tabs both keep their change. A day keeps at most
+  24 blocks (FORGE R570); unsaved changes stay on screen with "Try saving again"; waits
+  stop after 20 s; a page that moved on changes nothing; earlier copies are read, never
+  changed. The course step stays in the course last worked in, new questions claim it
+  only when the catalog proves it, and a course block finishes only on a pass on one of
+  its own rows (APEX). Only saved plans count among the newest seven days kept (FORGE
+  R580). The AEGIS privacy finding, the rollback contract (FORGE R575) and the retention
+  policy itself (FORGE R580 to R582) stay open for JD. Typecheck, lint, 6,630 unit tests
+  (37 skipped) and the 9 plan browser cases pass.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs

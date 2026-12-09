@@ -377,6 +377,20 @@ describe("course work", () => {
   });
 });
 
+describe("saved days", () => {
+  it("keeps the newest seven saved days when it opens a day with nothing to plan", async () => {
+    const days = Array.from({ length: 9 }, (_, index) => `2026-11-${String(20 + index).padStart(2, "0")}`);
+    for (const day of days) {
+      await planStore("readwrite", store => browserPut.call(store, JSON.stringify({ version: 2, owner: localOwner(), dayKey: day, budget: 60, blocks: [], skipped: [] }),
+        storedPlanKey(localOwner(), day)) as IDBRequest<IDBValidKey>);
+    }
+    render(<TodayPlan fallback={<p>Invented fallback</p>} />);
+    await settle();
+    expect(screen.getByText("Invented fallback")).toBeTruthy();
+    expect(await savedPlanKeys()).toEqual(days.slice(-7).map(day => storedPlanKey(localOwner(), day)).sort());
+  });
+});
+
 describe("whose plan it is", () => {
   const SURE_TITLE = "Recheck 3 answers you were sure of";
   /** An account signs in. Its workspace is not open yet, so nothing of a plan is shown or saved. */

@@ -433,6 +433,38 @@ describe("a page still on an earlier study day", () => {
     expect(await storedKeys()).toEqual([storedPlanKey(GUEST, "2026-11-01"), ...kept, ...others].sort());
   });
 
+  it.each([7, 9])("keeps the newest seven saved days, byte for byte, when it opens a day with nothing to plan (%i saved)", async count => {
+    const days = Array.from({ length: count }, (_, index) => `2026-11-${String(20 + index).padStart(2, "0")}`);
+    for (const day of days) await keep({ ...threeBlocks(), dayKey: day });
+    await keep({ ...threeBlocks(ACCOUNT_A), dayKey: "2026-10-01" }, ACCOUNT_A);
+    await keepSingle("invented bytes an earlier build kept");
+    const kept = [...days.slice(-KEPT_PLAN_DAYS).map(day => storedPlanKey(GUEST, day)), storedPlanKey(ACCOUNT_A, "2026-10-01"), dayPlanKey(GUEST)].sort();
+    const bytes = await Promise.all(kept.map(key => rawStore("readonly", store => store.get(key))));
+    // Nothing is saved for the day, so it takes no place among the seven.
+    expect(await openDayPlan(DAY, GUEST, null, always)).toEqual({ plan: null, saved: true, wrote: false });
+    expect(await storedKeys()).toEqual(kept);
+    expect(await Promise.all(kept.map(key => rawStore("readonly", store => store.get(key))))).toEqual(bytes);
+  });
+
+  it("removes nothing when an opening fails or a change first saves the day, and counts that day at the next opening", async () => {
+    const days = Array.from({ length: KEPT_PLAN_DAYS }, (_, index) => `2026-11-${String(20 + index).padStart(2, "0")}`);
+    for (const day of days) await keep({ ...threeBlocks(), dayKey: day });
+    await keep({ ...threeBlocks(ACCOUNT_A), dayKey: "2026-10-01" }, ACCOUNT_A);
+    const before = await storedKeys();
+    const start = threeBlocks(GUEST, 20);
+    for (const how of ["at once", "at commit"] as const) {
+      const refused = refuseWrites(how);
+      expect(await openDayPlan(DAY, GUEST, start, always)).toEqual({ plan: start, saved: false, wrote: false });
+      refused.mockRestore();
+      expect(await storedKeys()).toEqual(before);
+    }
+    // The page saves its plan with its next change, and the change removes nothing: eight days are kept until a day opens.
+    expect(await changeDayPlan(one(start, skip("a@20")), always)).toMatchObject({ saved: true, wrote: true });
+    expect(await storedKeys()).toEqual([...before, storedPlanKey(GUEST, DAY)].sort());
+    expect(await openDayPlan(DAY, GUEST, null, always)).toMatchObject({ plan: { skipped: ["a@20"] }, saved: true, wrote: false });
+    expect(await storedKeys()).toEqual([...days.slice(1), DAY].map(day => storedPlanKey(GUEST, day)).concat(storedPlanKey(ACCOUNT_A, "2026-10-01")).sort());
+  });
+
   it.each([
     ["a day that already has a plan", "saved"],
     ["a day with nothing to plan", "nothing"],
@@ -467,9 +499,9 @@ describe("a page still on an earlier study day", () => {
     const written = opening === "start" ? [storedPlanKey(GUEST, DAY)] : [];
     expect(await storedKeys()).toEqual([...before, ...written].sort());
     expect(await Promise.all(before.map(key => rawStore("readonly", store => store.get(key))))).toEqual(bytes);
-    // A page that has not moved on removes the three oldest days, and nothing else.
+    // A page that has not moved on keeps the newest seven saved days, and removes nothing else. A day with nothing to plan takes no place.
     await open(() => true);
-    const removed = older.slice(0, 3).map(day => storedPlanKey(GUEST, day));
+    const removed = older.slice(0, opening === "nothing" ? 2 : 3).map(day => storedPlanKey(GUEST, day));
     expect(await storedKeys()).toEqual([...before, ...written].filter(key => !removed.includes(key)).sort());
   });
 });
