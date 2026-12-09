@@ -10,7 +10,8 @@ import type { QuestionRecord } from "./questions";
 import { uniquePracticeQuestions } from "./exam/nextPractice";
 import { questionScope, trackerPathScope } from "./course-engine/scope";
 import { canonicalModuleKey } from "./course-engine/vocabulary";
-import { attemptEvents, median, type AttemptEvent } from "./learning-intelligence/attempts";
+import { median, type AttemptEvent } from "./learning-intelligence/attempts";
+import { buildStudyRecord, countedAttemptEvents, studyDay, type StudyRecord } from "./studyRecord";
 import { localDateKey } from "./dailyRollover";
 import { canonicalStudyLogs } from "./targetContributions";
 import { quizPracticeLogId } from "./quizPracticeProgress";
@@ -35,11 +36,14 @@ export interface StudyAction {
   actionLabel: string;
 }
 
+/** One study day as AXOM recorded it. The Question Bank numbers are the Study report's own for that day. */
 export interface ObservedDay {
-  /** Answers AXOM recorded in the Question Bank on this day. */
+  /** Every answer the study record counts on this day, repeats included. */
   answered: number;
+  /** Scored answers to practice-ready questions: a held question's key is in doubt, so it is not scored. */
+  scored: number;
   correct: number;
-  /** Whole percent of scored answers, or null when none was scored. */
+  /** Whole percent of the scored answers, or null when none was scored. */
   accuracy: number | null;
   trackerPasses: number;
   cardReviews: number;
@@ -51,7 +55,6 @@ export interface ObservedDay {
 
 export interface StudyPlan {
   actions: StudyAction[];
-  observed: ObservedDay;
   /** True when the workspace holds nothing a plan could be read from. */
   empty: boolean;
 }
@@ -109,7 +112,9 @@ function lastTouched(item: TrackerItem): number {
 const practice = (questions: readonly QuestionRecord[]): StudyLaunch => ({ type: "practice", questionIds: questions.map((question) => question.id) });
 
 /**
- * Up to four next actions, most pressing first, and what AXOM itself saw today.
+ * Up to four next actions, most pressing first, read from the answers the
+ * study record counts (`countedAttemptEvents`), so the plan never acts on an
+ * answer Reports leaves out. What AXOM saw on a day is `observedDay`.
  * The order is fixed and readable: finish what is open, recheck what you were
  * sure of and got wrong, retry your misses, continue the course you are in,
  * meet new questions there, then clear your flags. A question appears in one
@@ -120,7 +125,7 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
   const questions = state.questions ?? [];
   const tracker = state.tracker ?? [];
   const setsById = new Map((state.questionSets ?? []).map((set) => [set.id, set]));
-  const events = recordedAttemptEvents(questions, now);
+  const events = countedAttemptEvents(questions, now);
   const lastScored = new Map<string, AttemptEvent>();
   for (const event of events) if (event.correct !== undefined) lastScored.set(event.questionId, event);
   const answeredIds = new Set(events.map((event) => event.questionId));
@@ -228,38 +233,25 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
   const kept = options.kinds ? actions.filter((action) => options.kinds!.includes(action.kind)) : actions;
   return {
     actions: kept.slice(0, options.limit ?? MAX_ACTIONS),
-    observed: observedDay(state, state.activeDayKey, events),
     empty: questions.length === 0 && tracker.length === 0,
   };
 }
 
 /**
- * The answers the plan reads: those with a readable time that is not after
- * `now`, oldest first by time. It is the study record's rule
- * (`studyRecord.ts`), so the plan never counts an answer Reports leaves out.
- * Stored attempts are not changed.
+ * What the app itself recorded on one study day, kept apart from what the
+ * learner typed in. Question Bank answers come from the study record
+ * (`studyDay`), so the answers, scored answers and accuracy are the Study
+ * report's own for that day. Pass the record the screen already holds.
  */
-export function recordedAttemptEvents(questions: readonly QuestionRecord[], now: Date): AttemptEvent[] {
-  const until = now.getTime();
-  return attemptEvents(questions)
-    .map((event) => ({ event, time: Date.parse(event.at) }))
-    .filter(({ time }) => Number.isFinite(time) && time <= until)
-    .sort((left, right) => left.time - right.time)
-    .map(({ event }) => event);
-}
-
-/** What the app itself recorded on one study day, kept apart from what the learner typed in. */
-export function observedDay(state: NoctyriumState, dayKey: string, events: readonly AttemptEvent[] = recordedAttemptEvents(state.questions ?? [], new Date())): ObservedDay {
+export function observedDay(state: NoctyriumState, dayKey: string, record: StudyRecord = buildStudyRecord(state.questions ?? [], new Date(), state.questionSets ?? [])): ObservedDay {
+  const answers = studyDay(record, dayKey);
   const onDay = (at: string): boolean => {
     const time = Date.parse(at);
     return Number.isFinite(time) && localDateKey(new Date(time)) === dayKey;
   };
-  const today = events.filter((event) => onDay(event.at));
-  const scored = today.filter((event) => event.correct !== undefined);
-  const correct = scored.filter((event) => event.correct).length;
-  const latestOnDay = (records: readonly { id: string; at: string }[]): number => {
+  const latestOnDay = (entries: readonly { id: string; at: string }[]): number => {
     const latest = new Map<string, string>();
-    for (const record of records) if (!latest.has(record.id) || record.at > latest.get(record.id)!) latest.set(record.id, record.at);
+    for (const entry of entries) if (!latest.has(entry.id) || entry.at > latest.get(entry.id)!) latest.set(entry.id, entry.at);
     return [...latest.values()].filter(onDay).length;
   };
   const runLogs = new Set((state.quizSessions ?? []).map((session) => quizPracticeLogId(session.id)));
@@ -271,7 +263,8 @@ export function observedDay(state: NoctyriumState, dayKey: string, events: reado
     else reportedMinutes += log.minutes;
   }
   return {
-    answered: today.length, correct, accuracy: scored.length ? Math.round((correct / scored.length) * 100) : null,
+    answered: answers.answers, scored: answers.scored, correct: answers.correct,
+    accuracy: answers.accuracy === undefined ? null : Math.round(answers.accuracy * 100),
     trackerPasses: latestOnDay((state.tracker ?? []).flatMap((item) => item.passEvents ?? [])),
     cardReviews: latestOnDay(state.cardReviews ?? []),
     observedMinutes: Math.round(observedMinutes), reportedMinutes: Math.round(reportedMinutes),

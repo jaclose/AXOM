@@ -7,6 +7,7 @@ import { localDateKey } from "../../lib/dailyRollover";
 import { DAY_PLAN_KEY } from "../../lib/dayPlan";
 import { takeRecommendedPractice } from "../../lib/exam/practiceLaunch";
 import type { QuestionAttempt, QuestionRecord } from "../../lib/questions";
+import { StudyReportPanel } from "../reports/StudyReportPanel";
 import { budgetLabel, TodayPlan } from "./TodayPlan";
 
 // Invented questions only. Local noon on a fixed day, so the study day never straddles midnight.
@@ -169,6 +170,28 @@ describe("plan for today", () => {
     act(() => answerNow([only.id]));
     expect(screen.getByText(/Done for today: 1 block finished\./)).toBeTruthy();
     expect(screen.getByText(/Nothing else is waiting in your record/)).toBeTruthy();
+  });
+});
+
+describe("recorded today", () => {
+  it("shows the Study report's own numbers for today, with held keys and shared IDs read the same way", () => {
+    const earlierToday = (status: "correct" | "incorrect"): QuestionAttempt => ({ at: new Date(NOW.getTime() - 3_600_000).toISOString(), status, answerKey: status === "correct" ? "A" : "B" });
+    useStore.setState({ questions: [
+      question("Invented Renal", [earlierToday("correct")]),
+      // Volume counts a held question's answer; accuracy does not, because its key is in doubt.
+      question("Invented Renal", [earlierToday("incorrect")], { needsReview: true }),
+      // A shared ID cannot be told apart, so neither screen reads these answers at all.
+      question("Invented Renal", [earlierToday("incorrect")], { id: "shared" }),
+      question("Invented Renal", [earlierToday("correct")], { id: "shared" }),
+      question("Invented Renal"),
+    ] });
+    render(<><TodayPlan /><StudyReportPanel /></>);
+    expect(screen.getByLabelText("Recorded today").textContent).toContain("2 answers, 1 scored, 100% correct");
+    fireEvent.click(within(screen.getByRole("group", { name: "Period" })).getByRole("button", { name: "Today" }));
+    const tile = (label: string) => screen.getByText(label).closest(".study-tile")!;
+    expect(tile("Answered").querySelector("b")?.textContent).toBe("2");
+    expect(tile("Correct").querySelector("b")?.textContent).toBe("100%");
+    expect(tile("Correct").textContent).toContain("1 of 1 scored");
   });
 });
 

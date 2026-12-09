@@ -61,9 +61,12 @@ day (`axom.dayPlan.v1`): answers after a block was added move it forward without
 reshuffling, a question waits in one block at a time and comes back the same day only
 as a retry after a miss, blocks can be skipped and put back, and more waits behind
 "Add the next block". With nothing to plan (nothing answered and no course in progress)
-it hands over to Up next. The next-step engine (`lib/studyPlan.ts`) reads answers by the
-study record's rule: an answer dated later than now or unreadable is left out, and
-answers are ordered by time, whatever offset the time is written with. Tests:
+it hands over to Up next. The next-step engine (`lib/studyPlan.ts`) reads answers
+through the study record (`countedAttemptEvents`): only records with their own ID,
+never an answer dated later than now or unreadable, ordered by time whatever offset
+the time is written with. "Recorded by AXOM today" is the Study report's own day
+(`studyDay`): every answer, then accuracy over scored answers to practice-ready
+questions, so held keys and shared IDs read the same on both screens. Tests:
 `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`, `StudyReportPanel.test.tsx`,
 `TodayPlan.test.tsx`.
 

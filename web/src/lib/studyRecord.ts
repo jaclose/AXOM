@@ -18,7 +18,7 @@
 //
 // Pure and read-only: nothing here is stored.
 // ===========================================================================
-import { attemptEvents, median } from "./learning-intelligence/attempts";
+import { attemptEvents, median, type AttemptEvent } from "./learning-intelligence/attempts";
 import { uniquePracticeQuestions } from "./exam/nextPractice";
 import { questionScope } from "./course-engine/scope";
 import { isoDate } from "./scoring";
@@ -87,6 +87,40 @@ function sourceLabel(question: QuestionRecord, setTitle: string | undefined): st
   return trimmed(question.bank) ?? trimmed(setTitle) ?? trimmed(question.sourceFile?.name);
 }
 
+/**
+ * The records any screen reads answers from: a non-blank ID that no other
+ * record shares. A blank or shared ID cannot be started or told apart, so its
+ * answers are counted nowhere.
+ */
+export function questionsWithOwnId(questions: readonly QuestionRecord[]): QuestionRecord[] {
+  const counts = new Map<string, number>();
+  for (const question of questions) counts.set(question.id, (counts.get(question.id) ?? 0) + 1);
+  return questions.filter(question => question.id.trim() && counts.get(question.id) === 1);
+}
+
+/** An answer's time, or undefined when it cannot be read. */
+function readableTime(at: string): number | undefined {
+  const time = Date.parse(at);
+  return Number.isFinite(time) ? time : undefined;
+}
+
+/**
+ * The answers this record counts, as attempt events, for readers that work
+ * from events (the next-step engine): records with their own ID, answers with
+ * a readable time that is not after `now`, oldest first by time. Stored
+ * attempts are not changed.
+ */
+export function countedAttemptEvents(questions: readonly QuestionRecord[], now: Date): AttemptEvent[] {
+  const nowMs = now.getTime();
+  return attemptEvents(questionsWithOwnId(questions))
+    .flatMap(event => {
+      const time = readableTime(event.at);
+      return time !== undefined && time <= nowMs ? [{ event, time }] : [];
+    })
+    .sort((left, right) => left.time - right.time)
+    .map(({ event }) => event);
+}
+
 export function buildStudyRecord(
   questions: readonly QuestionRecord[],
   now: Date = new Date(),
@@ -95,18 +129,16 @@ export function buildStudyRecord(
   const nowMs = now.getTime();
   const setsById = new Map(sets.map(set => [set.id, set]));
   const readyIds = new Set(uniquePracticeQuestions(questions).map(question => question.id));
-  const counts = new Map<string, number>();
-  for (const question of questions) counts.set(question.id, (counts.get(question.id) ?? 0) + 1);
+  const identified = questionsWithOwnId(questions);
+  const unidentified = questions.length - identified.length;
 
   const studyQuestions: StudyQuestion[] = [];
-  let unidentified = 0;
   let future = 0;
-  for (const question of questions) {
-    if (!question.id.trim() || counts.get(question.id) !== 1) { unidentified += 1; continue; }
+  for (const question of identified) {
     const answers: StudyAnswer[] = [];
     for (const event of attemptEvents([question])) {
-      const at = Date.parse(event.at);
-      if (!Number.isFinite(at)) continue;
+      const at = readableTime(event.at);
+      if (at === undefined) continue;
       if (at > nowMs) { future += 1; continue; }
       const seconds = event.seconds && event.seconds > 0 ? Math.min(event.seconds, MAX_ANSWER_SECONDS) : undefined;
       answers.push({
@@ -209,6 +241,19 @@ const tallyOf = (answers: readonly StudyAnswer[]): StudyTally => {
   return { scored: scored.length, correct, ...(scored.length ? { accuracy: correct / scored.length } : {}) };
 };
 
+/** One local day: every answer, repeats included, and the scored answers to practice-ready questions. */
+export interface StudyDay extends StudyTally { day: string; answers: number }
+
+function tallyDay(record: StudyRecord, answers: readonly StudyAnswer[], day: string): StudyDay {
+  const onDay = answers.filter(answer => answer.day === day);
+  return { day, answers: onDay.length, ...tallyOf(onDay.filter(answer => record.byId.get(answer.questionId)?.ready)) };
+}
+
+/** One local day exactly as the Study report reads it, for screens that show a single day. */
+export function studyDay(record: StudyRecord, day: string): StudyDay {
+  return tallyDay(record, record.answers, day);
+}
+
 export interface PeriodSummary {
   period: StudyPeriod;
   /** Every answer in the period, repeats included. */
@@ -230,7 +275,7 @@ export interface PeriodSummary {
   /** How often the learner was right by how sure they said they were. */
   certainty: Array<{ certainty: AnswerCertainty } & StudyTally>;
   /** Answers per local day, oldest first; absent for all time. */
-  byDay?: Array<{ day: string; answers: number } & StudyTally>;
+  byDay?: StudyDay[];
   /** Practice-ready questions, and how many have ever been answered by now. */
   ready: number;
   covered: number;
@@ -247,10 +292,7 @@ export function summarizePeriod(record: StudyRecord, period: StudyPeriod): Perio
     const tally = tallyOf(scoredReady(inPeriod).filter(answer => answer.certainty === level));
     return tally.scored ? [{ certainty: level, ...tally }] : [];
   });
-  const byDay = period.days?.map(day => {
-    const answers = inPeriod.filter(answer => answer.day === day);
-    return { day, answers: answers.length, ...tallyOf(scoredReady(answers)) };
-  });
+  const byDay = period.days?.map(day => tallyDay(record, inPeriod, day));
   return {
     period,
     answers: inPeriod.length,

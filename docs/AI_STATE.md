@@ -24,10 +24,11 @@ development and full verification of a 30k+ question study page.
   run is unchanged.
 - After a miss the plan, not Up next, owns Productivity's next step, so
   `e2e/study-loop-recovery.spec.ts` now checks the retry in the plan.
-- The next-step engine (`lib/studyPlan.ts`) now reads answers by the study record's
-  rule (later-dated or unreadable answers left out, ordered by time), answering the
-  APEX chronology parity finding; its 2,013 related unit tests and 7 Productivity
-  browser cases pass.
+- Plan for today reads answers through the study record (APEX chronology and
+  Maintenance identity/score parity): the engine reads `countedAttemptEvents` (own
+  IDs, no later-dated or unreadable answers, time order) and "Recorded by AXOM today"
+  is `studyDay`, the Study report's own day. Typecheck, lint, 6,505 unit tests
+  (37 skipped), 9 browser cases and a 390/1440 browser comparison pass.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs

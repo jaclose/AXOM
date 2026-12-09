@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildStudyRecord, groupPerformance, revisitBlock, revisitQueue, STUDY_BLOCK_LIMIT, studyPeriod, summarizePeriod,
+  buildStudyRecord, countedAttemptEvents, groupPerformance, questionsWithOwnId, revisitBlock, revisitQueue, STUDY_BLOCK_LIMIT, studyDay,
+  studyPeriod, summarizePeriod,
 } from "./studyRecord";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 
@@ -51,6 +52,49 @@ describe("study record", () => {
     expect(record.questions.map(entry => entry.source)).toEqual(["Term 2 bank", "Renal block set", "renal.pdf"]);
     // A question with no module of its own inherits its set's module.
     expect(record.questions[1].module).toBe("Renal");
+  });
+});
+
+describe("one reading for every screen", () => {
+  it("reads answers only from records whose ID is their own and not blank", () => {
+    const own = question([{ status: "correct", at: at(0) }]);
+    const shared = [question([], { id: "same" }), question([], { id: "same" })];
+    expect(questionsWithOwnId([own, ...shared, question([], { id: "" }), question([], { id: "  " })])).toEqual([own]);
+  });
+
+  it("gives readers that work from events exactly the answers the record counts, in the same order", () => {
+    const later = new Date(NOW.getTime() + 3_600_000).toISOString();
+    // Two answers an hour apart, the earlier written at +02:00: its text sorts later, its time does not.
+    const noon = new Date(2026, 11, 9, 12, 0, 0);
+    const plusTwo = new Date(noon.getTime() + 3_600_000).toISOString().replace("Z", "+02:00");
+    const questions = [
+      question([{ status: "incorrect", at: at(0, 9) }, { status: "correct", at: later }]),
+      question([{ status: "correct", at: at(0, 8) }], { needsReview: true }),
+      question([{ status: "incorrect", at: "not-a-date" }, { status: "correct", at: at(1) }]),
+      question([{ status: "correct", at: at(0, 7) }], { id: "same" }),
+      question([{ status: "incorrect", at: at(0, 7) }], { id: "same" }),
+      question([{ status: "correct", at: at(0, 6) }], { id: " " }),
+      question([{ status: "incorrect", at: plusTwo }]),
+      question([{ status: "correct", at: noon.toISOString() }]),
+    ];
+    const record = buildStudyRecord(questions, NOW);
+    // One counted answer each from the five records with their own ID; later-dated, unreadable, shared and blank are left out.
+    expect(record.answers).toHaveLength(5);
+    expect(countedAttemptEvents(questions, NOW).map(event => [event.questionId, Date.parse(event.at), event.correct]))
+      .toEqual(record.answers.map(answer => [answer.questionId, answer.at, answer.correct]));
+  });
+
+  it("reads one day exactly as the period summary does", () => {
+    const record = buildStudyRecord([
+      question([{ status: "correct", at: at(0, 9) }, { status: "incorrect", at: at(0, 11) }]),
+      question([{ status: "incorrect", at: at(0, 10) }], { needsReview: true }),
+      question([{ status: "correct", at: at(1) }]),
+    ], NOW);
+    const today = summarizePeriod(record, studyPeriod("today", NOW));
+    const day = studyDay(record, today.period.days![0]);
+    expect(day).toEqual(today.byDay![0]);
+    expect(day).toMatchObject({ answers: today.answers, scored: today.overall.scored, correct: today.overall.correct });
+    expect(day).toMatchObject({ answers: 3, scored: 2, correct: 1, accuracy: 0.5 });
   });
 });
 

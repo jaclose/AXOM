@@ -4,7 +4,7 @@ import { useStore } from "../../lib/store";
 import { useClockNow } from "../../lib/clock";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { buildStudyRecord } from "../../lib/studyRecord";
-import { observedDay, readActiveRun, recordedAttemptEvents } from "../../lib/studyPlan";
+import { observedDay, readActiveRun, type ObservedDay } from "../../lib/studyPlan";
 import {
   addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, createDayPlan, DAY_BUDGETS, dayPace, lastDayBudget,
   MIN_TIMED_ANSWERS, planFitsRecord, readDayPlan, replanDay, saveDayPlan, trackerPassesSince, unclaimedBlocks,
@@ -20,6 +20,13 @@ export function budgetLabel(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;
   const hours = minutes / 60;
   return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} ${hours === 1 ? "hour" : "hours"}`;
+}
+
+/** The day's Question Bank answers in the Study report's terms: every answer, then accuracy over the scored ones. */
+function answersLine({ answered, scored, accuracy }: Pick<ObservedDay, "answered" | "scored" | "accuracy">): string {
+  if (!answered) return "";
+  if (accuracy === null) return plural(answered, "answer");
+  return `${plural(answered, "answer")}${scored < answered ? `, ${scored.toLocaleString()} scored` : ""}, ${accuracy}% correct`;
 }
 
 /** Minutes a block still needs: a practice block shrinks with every question answered. */
@@ -74,7 +81,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   // A question answered wrong in its block is free again, so the plan can offer it as a retry.
   const released = useMemo(() => new Set([...progress.values()].flatMap(entry => entry.status === "skipped" ? [] : entry.missedIds)), [progress]);
   const later = useMemo(() => plan ? unclaimedBlocks(candidates, plan, released) : [], [plan, candidates, released]);
-  const observed = useMemo(() => observedDay(state, dayKey, recordedAttemptEvents(state.questions ?? [], clock)), [state, dayKey, clock]);
+  const observed = useMemo(() => observedDay(state, dayKey, record), [state, dayKey, record]);
   const context = capturePracticeLaunchContext(state.questions ?? []);
 
   function persist(next: DayPlanSnapshot) {
@@ -103,7 +110,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const today = sawAnything && <dl className="today-plan-observed" aria-label="Recorded today">
     <div><dt><Eye size={ICON_SIZE.microInline} aria-hidden="true" /> Recorded by AXOM today</dt>
       <dd>{[
-        observed.answered ? `${plural(observed.answered, "question")} answered${observed.accuracy === null ? "" : `, ${observed.accuracy}% correct`}` : "",
+        answersLine(observed),
         observed.trackerPasses ? `${plural(observed.trackerPasses, "course pass", "course passes")}` : "",
         observed.cardReviews ? `${plural(observed.cardReviews, "card review")}` : "",
         observed.observedMinutes ? `${observed.observedMinutes} min timed` : "",

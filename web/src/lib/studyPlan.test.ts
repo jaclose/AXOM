@@ -5,6 +5,7 @@ import { quizPracticeLogId } from "./quizPracticeProgress";
 import type { NoctyriumState, StudyLog, TrackerItem } from "./types";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 import { buildStudyPlan, observedDay } from "./studyPlan";
+import { buildStudyRecord, studyPeriod, summarizePeriod } from "./studyRecord";
 
 const NOW = new Date("2026-11-15T15:00:00");
 const daysAgo = (days: number, hour = 10) => new Date(NOW.getTime() - days * 86_400_000 + (hour - 15) * 3_600_000).toISOString();
@@ -26,12 +27,14 @@ const ids = (plan: ReturnType<typeof buildStudyPlan>, index: number) => {
   const launch = plan.actions[index].launch;
   return launch.type === "practice" ? launch.questionIds : [];
 };
+/** The day as the plan reads it, from a record taken at NOW, as Plan for today passes its own. */
+const seen = (state: NoctyriumState) => observedDay(state, state.activeDayKey, buildStudyRecord(state.questions ?? [], NOW, state.questionSets ?? []));
 
 describe("study plan", () => {
   it("says so when there is nothing to plan from, and invents no action", () => {
-    const plan = buildStudyPlan(workspace({}), NOW);
-    expect(plan).toMatchObject({ actions: [], empty: true });
-    expect(plan.observed).toEqual({ answered: 0, correct: 0, accuracy: null, trackerPasses: 0, cardReviews: 0, observedMinutes: 0, reportedMinutes: 0 });
+    const state = workspace({});
+    expect(buildStudyPlan(state, NOW)).toEqual({ actions: [], empty: true });
+    expect(seen(state)).toEqual({ answered: 0, scored: 0, correct: 0, accuracy: null, trackerPasses: 0, cardReviews: 0, observedMinutes: 0, reportedMinutes: 0 });
   });
 
   it("puts an unfinished block first and sends the learner back to it", () => {
@@ -140,7 +143,8 @@ describe("a partly restored workspace", () => {
     const partial = { questions: [question("m", {}, [wrong(1)])], activeDayKey: localDateKey(NOW) } as unknown as NoctyriumState;
     const plan = buildStudyPlan(partial, NOW);
     expect(plan.actions.map((action) => action.kind)).toEqual(["retry-missed"]);
-    expect(plan.observed.trackerPasses).toBe(0);
+    // Without a record passed in, the day builds its own from whatever the workspace holds.
+    expect(observedDay(partial, partial.activeDayKey)).toMatchObject({ trackerPasses: 0, cardReviews: 0, observedMinutes: 0, reportedMinutes: 0 });
   });
 });
 
@@ -155,7 +159,39 @@ describe("what AXOM saw today", () => {
       logs: [log({ id: "focus", type: "Pomodoro", minutes: 50 }), log({ id: quizPracticeLogId("run-1"), type: "Question Bank", minutes: 18 }),
         log({ id: "typed", type: "Lecture", minutes: 40 }), log({ id: "yesterday", type: "Pomodoro", minutes: 25, dayKey: "2026-11-14" })],
     });
-    expect(observedDay(state, state.activeDayKey)).toEqual({ answered: 3, correct: 2, accuracy: 67, trackerPasses: 1, cardReviews: 1, observedMinutes: 68, reportedMinutes: 40 });
+    expect(seen(state)).toEqual({ answered: 3, scored: 3, correct: 2, accuracy: 67, trackerPasses: 1, cardReviews: 1, observedMinutes: 68, reportedMinutes: 40 });
+  });
+});
+
+describe("the day reads the Study report's own numbers", () => {
+  // Maintenance's parity cases: the plan's day line and the Study report's Today must agree, held keys and shared IDs included.
+  const later = new Date(NOW.getTime() + 3_600_000).toISOString();
+  const cases: Array<[string, QuestionRecord[], [number, number, number, number | null]]> = [
+    ["questions with their own ID", [question("u1", {}, [right(0)]), question("u2", {}, [wrong(0)])], [2, 2, 1, 50]],
+    ["a shared ID", [question("dup", {}, [right(0)]), question("dup", {}, [wrong(0)])], [0, 0, 0, null]],
+    ["a blank ID", [question("", {}, [right(0)])], [0, 0, 0, null]],
+    ["a whitespace ID", [question("  ", {}, [wrong(0)])], [0, 0, 0, null]],
+    ["a held key answered wrong beside a ready right", [question("held", { correctKey: undefined }, [wrong(0)]), question("ready", {}, [right(0)])], [2, 1, 1, 100]],
+    ["a question under review answered wrong beside a ready right", [question("review", { needsReview: true }, [wrong(0)]), question("ready", {}, [right(0)])], [2, 1, 1, 100]],
+    ["an answer dated later than now", [question("f", {}, [right(0), wrong(0, { at: later })])], [1, 1, 1, 100]],
+    ["an unreadable time", [question("i", {}, [wrong(0, { at: "not-a-date" })])], [0, 0, 0, null]],
+  ];
+
+  it.each(cases)("%s", (_name, questions, [answered, scored, correct, accuracy]) => {
+    const state = workspace({ questions });
+    const report = summarizePeriod(buildStudyRecord(questions, NOW), studyPeriod("today", NOW));
+    const reportAccuracy = report.overall.accuracy === undefined ? null : Math.round(report.overall.accuracy * 100);
+    expect(seen(state)).toMatchObject({ answered, scored, correct, accuracy });
+    expect([report.answers, report.overall.scored, report.overall.correct, reportAccuracy]).toEqual([answered, scored, correct, accuracy]);
+  });
+
+  it("times its blocks only from answers the record counts", () => {
+    // Six timed answers make a pace. Five on questions with their own ID fall one short, and answers on a shared ID must not complete it.
+    const timed = (id: string) => question(id, {}, [wrong(1, { timeSpentSeconds: 60 })]);
+    const retryMinutes = (questions: QuestionRecord[]) => buildStudyPlan(workspace({ questions }), NOW).actions
+      .find((action) => action.kind === "retry-missed")?.minutes;
+    expect(retryMinutes(["a", "b", "c", "d", "e"].map(timed).concat(timed("dup"), timed("dup"), timed("dup")))).toBeUndefined();
+    expect(retryMinutes(["a", "b", "c", "d", "e", "f"].map(timed))).toBe(6);
   });
 });
 
@@ -170,16 +206,16 @@ describe("answers dated later than now or unreadable", () => {
     const state = workspace({ questions: [question("q", {}, [wrong(0, { at: at(-3) }), right(0, { at: at(1) })])] });
     const plan = buildStudyPlan(state, NOW);
     expect(retryIds(plan)).toEqual(["q"]);
-    expect(plan.observed).toMatchObject({ answered: 1, correct: 0 });
+    expect(seen(state)).toMatchObject({ answered: 1, correct: 0 });
   });
 
   it("does not invent a retry from a later-dated or unreadable miss", () => {
-    const later = buildStudyPlan(workspace({ questions: [question("q", {}, [right(0, { at: at(-3) }), wrong(0, { at: at(1), certainty: "sure" })])] }), NOW);
-    expect(retryIds(later)).toEqual([]);
-    expect(later.observed).toMatchObject({ answered: 1, correct: 1 });
-    const unreadable = buildStudyPlan(workspace({ questions: [question("q", {}, [right(0, { at: at(-3) }), wrong(0, { at: "not-a-date" })])] }), NOW);
-    expect(retryIds(unreadable)).toEqual([]);
-    expect(unreadable.observed).toMatchObject({ answered: 1, correct: 1 });
+    const laterState = workspace({ questions: [question("q", {}, [right(0, { at: at(-3) }), wrong(0, { at: at(1), certainty: "sure" })])] });
+    expect(retryIds(buildStudyPlan(laterState, NOW))).toEqual([]);
+    expect(seen(laterState)).toMatchObject({ answered: 1, correct: 1 });
+    const unreadableState = workspace({ questions: [question("q", {}, [right(0, { at: at(-3) }), wrong(0, { at: "not-a-date" })])] });
+    expect(retryIds(buildStudyPlan(unreadableState, NOW))).toEqual([]);
+    expect(seen(unreadableState)).toMatchObject({ answered: 1, correct: 1 });
   });
 
   it("still offers a question as new when its only answer is dated later", () => {
@@ -188,11 +224,12 @@ describe("answers dated later than now or unreadable", () => {
   });
 
   it("orders misses by time even when they are written with different offsets", () => {
-    // 13:00 at +02:00 is 11:00 UTC, an hour before the other miss, although its text sorts later.
-    const day = NOW.toISOString().slice(0, 10);
+    // Two misses an hour apart, the earlier written at +02:00: its text sorts later, its time does not. Built from NOW, so any time zone reads the same.
+    const laterMiss = new Date(NOW.getTime() - 2 * 3_600_000);
+    const earlierAtPlusTwo = new Date(laterMiss.getTime() + 3_600_000).toISOString().replace("Z", "+02:00");
     const plan = buildStudyPlan(workspace({ questions: [
-      question("earlier", {}, [wrong(0, { at: `${day}T13:00:00+02:00` })]),
-      question("later", {}, [wrong(0, { at: `${day}T12:00:00Z` })]),
+      question("earlier", {}, [wrong(0, { at: earlierAtPlusTwo })]),
+      question("later", {}, [wrong(0, { at: laterMiss.toISOString() })]),
     ] }), NOW);
     expect(retryIds(plan)).toEqual(["later", "earlier"]);
   });
