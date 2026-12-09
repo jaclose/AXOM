@@ -6,8 +6,8 @@ import {
   type BlockClaims, type DayBlock, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot,
 } from "./dayPlan";
 import {
-  changeDayPlan, DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, DayPlanSession, loadDayPlan, openDayPlan, settleDayPlanWorkForTests,
-  type DayPlanCheck,
+  changeDayPlan, DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, DayPlanSession, KEPT_PLAN_DAYS, loadDayPlan, openDayPlan,
+  settleDayPlanWorkForTests, storedPlanKey, type DayPlanCheck,
 } from "./dayPlanStore";
 
 // Invented plans and owners only.
@@ -39,10 +39,14 @@ function rawStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => I
     };
   });
 }
-const storedRaw = async (owner: DayPlanOwner): Promise<unknown> => rawStore("readonly", store => store.get(dayPlanKey(owner)));
-const stored = async (owner: DayPlanOwner = GUEST) => JSON.parse(String(await storedRaw(owner) ?? "null")) as DayPlanSnapshot | null;
-const keep = (plan: DayPlanSnapshot | object, owner: DayPlanOwner = GUEST) => rawStore("readwrite", store => store.put(JSON.stringify(plan), dayPlanKey(owner)));
-const storedKeys = () => rawStore("readonly", store => store.getAllKeys());
+const storedRaw = async (owner: DayPlanOwner, day = DAY): Promise<unknown> => rawStore("readonly", store => store.get(storedPlanKey(owner, day)));
+const stored = async (owner: DayPlanOwner = GUEST, day = DAY) => JSON.parse(String(await storedRaw(owner, day) ?? "null")) as DayPlanSnapshot | null;
+/** Keeps a copy where the database holds the plan for `day`: by default the day the copy names, or today. */
+const keep = (plan: DayPlanSnapshot | object, owner: DayPlanOwner = GUEST, day?: string) => {
+  const named = (plan as { dayKey?: unknown }).dayKey;
+  return rawStore("readwrite", store => store.put(JSON.stringify(plan), storedPlanKey(owner, day ?? (typeof named === "string" ? named : DAY))));
+};
+const storedKeys = async () => (await rawStore("readonly", store => store.getAllKeys())).map(String).sort();
 
 /** Every write of the plan from here on fails as the browser reports it: refused at once, or the transaction aborted at commit. */
 function refuseWrites(how: "at once" | "at commit" = "at once") {
@@ -88,10 +92,14 @@ describe("opening the day", () => {
     expect(await stored()).toEqual(start);
   });
 
-  it("replaces a copy that does not fit this workspace or day, and says when there is nothing to plan", async () => {
-    await keep({ ...threeBlocks(), dayKey: "2026-12-08" });
+  it("replaces a copy that does not fit this workspace or day, leaves other days' plans alone, and says when there is nothing to plan", async () => {
+    const yesterday = { ...threeBlocks(), dayKey: "2026-12-08", skipped: ["a@10"] };
+    await keep(yesterday);
+    // A copy kept where today's plan goes that names another day is not today's plan.
+    await keep({ ...threeBlocks(), dayKey: "2026-12-07" }, GUEST, DAY);
     const start = threeBlocks(GUEST, 20);
     expect(await openDayPlan(DAY, GUEST, start, always)).toMatchObject({ plan: start, wrote: true });
+    expect(await stored(GUEST, "2026-12-08")).toEqual(yesterday);
     const reopened = await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 30), { ...always, fits: plan => plan.blocks[0].id === "a@30" });
     expect(reopened).toMatchObject({ saved: true, wrote: true });
     expect(reopened?.plan?.blocks.map(entry => entry.id)).toEqual(["a@30", "b@30", "c@30"]);
@@ -204,7 +212,7 @@ describe("a change made in one tab keeps the other tab's change", () => {
     expect(own.plan.blocks.map(entry => entry.id)).toEqual(["a@10", "b@10", "c@10"]);
     expect(own.plan.skipped).toEqual(["a@10"]);
     expect(own.base).toBe(tabA);
-    await keep({ ...tabA, dayKey: "2026-12-08", skipped: ["c@10"] });
+    await keep({ ...tabA, dayKey: "2026-12-08", skipped: ["c@10"] }, GUEST, DAY);
     expect(await changeDayPlan(one(tabA, skip("b@10")), always)).toMatchObject({ saved: true, plan: { dayKey: DAY, skipped: ["b@10"] } });
   });
 
@@ -267,7 +275,7 @@ describe("a change made in one tab keeps the other tab's change", () => {
     expect(await changeDayPlan(one(tabA, skip("a@10")), movesOn)).toBeNull();
     expect(checks).toBe(1);
     expect(await storedRaw(GUEST)).toBe(kept);
-    expect(await storedKeys()).toEqual([dayPlanKey(GUEST)]);
+    expect(await storedKeys()).toEqual([storedPlanKey(GUEST, DAY)]);
   });
 
   it("keeps each owner's plan to itself", async () => {
@@ -287,6 +295,93 @@ describe("a change made in one tab keeps the other tab's change", () => {
     const { tabA } = await twoTabs();
     Reflect.deleteProperty(globalThis, "indexedDB");
     expect(await changeDayPlan(one(tabA, skip("a@10")), always)).toEqual({ plan: { ...tabA, skipped: ["a@10"] }, saved: false, base: tabA, wrote: false });
+  });
+});
+
+describe("a page still on an earlier study day", () => {
+  const YESTERDAY = "2026-12-08";
+  const earlier = (owner: DayPlanOwner = GUEST) => createDayPlan([block("a", 5), block("b", 5), block("c", 5)], 60, YESTERDAY, 10, owner);
+
+  it("opens, changes and saves its own day's plan, and never touches a later day's", async () => {
+    const today = { ...threeBlocks(), skipped: ["b@10"] };
+    await keep(today);
+    const todays = await storedRaw(GUEST);
+    const yesterday = earlier();
+    expect(await openDayPlan(YESTERDAY, GUEST, yesterday, always)).toEqual({ plan: yesterday, saved: true, wrote: true });
+    expect(await changeDayPlan(one(yesterday, skip("a@10")), always))
+      .toMatchObject({ saved: true, wrote: true, plan: { dayKey: YESTERDAY, skipped: ["a@10"] } });
+    // Trying again with nothing left to save writes nothing.
+    expect(await changeDayPlan({ base: yesterday, changes: [] }, always)).toMatchObject({ saved: true, wrote: false, plan: { skipped: ["a@10"] } });
+    expect(await storedRaw(GUEST)).toBe(todays);
+    expect(await stored(GUEST, YESTERDAY)).toMatchObject({ dayKey: YESTERDAY, skipped: ["a@10"] });
+    // Today's page still opens today's plan as it was saved.
+    expect(await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 30), always)).toEqual({ plan: today, saved: true, wrote: false });
+  });
+
+  it("starts from its own day's earlier local copy, leaves that copy as it was, and never brings it back over a later day's plan", async () => {
+    const yesterday = { ...earlier(), skipped: ["a@10"] };
+    localStorage.setItem(dayPlanKey(GUEST), JSON.stringify(yesterday));
+    const today = { ...threeBlocks(), skipped: ["b@10"] };
+    await keep(today);
+    const todays = await storedRaw(GUEST);
+    expect(await openDayPlan(YESTERDAY, GUEST, earlier(), always)).toEqual({ plan: yesterday, saved: true, wrote: true });
+    expect(await storedRaw(GUEST)).toBe(todays);
+    expect(localStorage.getItem(dayPlanKey(GUEST))).toBe(JSON.stringify(yesterday));
+    expect(await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 30), always)).toEqual({ plan: today, saved: true, wrote: false });
+  });
+
+  it("hears only its own day's saves, and its saves never reach a later day's page", async () => {
+    const todayPage = new DayPlanSession(GUEST, DAY, "slot-today", () => true);
+    const yesterdayPage = new DayPlanSession(GUEST, YESTERDAY, "slot-yesterday", () => true);
+    try {
+      todayPage.open(threeBlocks(), () => true);
+      yesterdayPage.open(earlier(), () => true);
+      await settleDayPlanWorkForTests();
+      yesterdayPage.change(skip("a@10"), () => true);
+      todayPage.change(skip("b@10"), () => true);
+      await settleDayPlanWorkForTests();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await settleDayPlanWorkForTests();
+      expect(todayPage.getView().plan).toMatchObject({ dayKey: DAY, skipped: ["b@10"] });
+      expect(yesterdayPage.getView().plan).toMatchObject({ dayKey: YESTERDAY, skipped: ["a@10"] });
+      expect((await loadDayPlan(DAY, GUEST))?.skipped).toEqual(["b@10"]);
+      expect((await loadDayPlan(YESTERDAY, GUEST))?.skipped).toEqual(["a@10"]);
+    } finally {
+      todayPage.dispose();
+      yesterdayPage.dispose();
+    }
+  });
+
+  it("carries over the day's plan from the single copy an earlier build kept, before the local copy, and then removes that copy", async () => {
+    const single = { ...threeBlocks(), skipped: ["a@10"] };
+    const local = { ...threeBlocks(), skipped: ["b@10"] };
+    localStorage.setItem(dayPlanKey(GUEST), JSON.stringify(local));
+    await rawStore("readwrite", store => store.put(JSON.stringify(single), dayPlanKey(GUEST)));
+    expect(await openDayPlan(DAY, GUEST, threeBlocks(), always)).toMatchObject({ plan: { skipped: ["a@10"] }, saved: true, wrote: true });
+    expect((await stored())?.skipped).toEqual(["a@10"]);
+    expect(await storedKeys()).toEqual([storedPlanKey(GUEST, DAY)]);
+    expect(localStorage.getItem(dayPlanKey(GUEST))).toBe(JSON.stringify(local));
+    // A single copy for another day is not carried into this one.
+    await rawStore("readwrite", store => store.put(JSON.stringify({ ...single, dayKey: YESTERDAY, skipped: ["c@10"] }), dayPlanKey(GUEST)));
+    expect(await openDayPlan("2026-12-10", GUEST, { ...threeBlocks(), dayKey: "2026-12-10" }, always)).toMatchObject({ plan: { dayKey: "2026-12-10", skipped: [] }, saved: true, wrote: true });
+    expect(await storedKeys()).toEqual([storedPlanKey(GUEST, DAY), storedPlanKey(GUEST, "2026-12-10")]);
+  });
+
+  it("keeps each owner's newest seven days, removes older ones and the single copy an earlier build kept, and never another owner's", async () => {
+    const older = Array.from({ length: 9 }, (_, index) => `2026-11-${String(22 + index).padStart(2, "0")}`);
+    for (const day of older) await keep({ ...threeBlocks(), dayKey: day });
+    await keep({ ...threeBlocks(ACCOUNT_A), dayKey: "2026-10-01" }, ACCOUNT_A);
+    await rawStore("readwrite", store => store.put(JSON.stringify(threeBlocks()), dayPlanKey(GUEST)));
+    const before = await storedKeys();
+    // An opening whose page moved on before it could save removes nothing either.
+    expect(await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 20), { ...always, current: () => false })).toBeNull();
+    expect(await storedKeys()).toEqual(before);
+    await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 20), always);
+    const kept = [...older, DAY].slice(-KEPT_PLAN_DAYS).map(day => storedPlanKey(GUEST, day));
+    expect(await storedKeys()).toEqual([...kept, storedPlanKey(ACCOUNT_A, "2026-10-01")].sort());
+    // Reopening a day older than all of them keeps that day too.
+    await openDayPlan("2026-11-01", GUEST, { ...threeBlocks(GUEST, 40), dayKey: "2026-11-01" }, always);
+    expect(await storedKeys()).toEqual([storedPlanKey(GUEST, "2026-11-01"), ...kept, storedPlanKey(ACCOUNT_A, "2026-10-01")].sort());
   });
 });
 
@@ -339,7 +434,7 @@ describe("a page's plan", () => {
     listener.onmessage = event => heard.push(event.data);
     try {
       const page = open(threeBlocks());
-      await vi.waitFor(() => expect(heard).toEqual([{ key: dayPlanKey(GUEST) }]));
+      await vi.waitFor(() => expect(heard).toEqual([{ key: storedPlanKey(GUEST, DAY) }]));
       page.dispose();
       page.change(skip("a@10"), () => true);
       await settleDayPlanWorkForTests();

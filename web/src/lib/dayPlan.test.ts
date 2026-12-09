@@ -56,6 +56,10 @@ describe("plan for today", () => {
     expect(dayPace(timedAs(Array(6).fill(99_999)))).toEqual({ seconds: 3600, measured: true });
     for (const stray of [Number.POSITIVE_INFINITY, Number.NaN, 0, -60, "60", true, null]) expect(dayPace(timedAs(Array(6).fill(stray)))).toEqual(assumed);
     expect(dayPace(timedAs([60, 60, 60, 60, 60, "60"]))).toEqual(assumed);
+    // Six very quick answers still give a measured pace, never one of zero seconds.
+    expect(dayPace(timedAs(Array(6).fill(0.25)))).toEqual({ seconds: 1, measured: true });
+    expect(dayPace(timedAs(Array(6).fill(0.6)))).toEqual({ seconds: 1, measured: true });
+    expect(dayPace(timedAs(Array(6).fill(1.4)))).toEqual({ seconds: 1, measured: true });
   });
 
   it("orders blocks by what matters most and adds due reviews after misses, each question once", () => {

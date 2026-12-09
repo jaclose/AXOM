@@ -8,7 +8,8 @@
 // The plan names the learner's own questions and weak areas, so it is saved
 // per workspace owner, the same owner identity saved quiz copies use, and is
 // read back only by that owner. It is kept in its own browser database
-// (dayPlanStore.ts); the chosen time is a separate device preference.
+// (dayPlanStore.ts), one copy per owner and study day; the chosen time is a
+// separate device preference.
 // Everything here is pure apart from the preference and the reader for copies
 // the earlier local storage kept; nothing is written to the workspace.
 // ===========================================================================
@@ -18,7 +19,7 @@ import { countedTime, revisitQueue, STUDY_BLOCK_LIMIT, type StudyRecord } from "
 import { median } from "./learning-intelligence/attempts";
 import { quizRecoveryOwnerSuffix, sameQuizRecoveryOwner, type QuizRecoveryOwner } from "./quizRecovery";
 
-/** Saved plans: one per workspace owner on this device, under this key in the plan's database. */
+/** Saved plans of a workspace owner: earlier local storage kept one copy under this key; the plan's database keeps one per study day under this key and the day. */
 export const DAY_PLAN_PREFIX = "axom.dayPlan.v2:owner:";
 /** A device preference, not study data: the time the learner chose last. */
 export const DAY_BUDGET_KEY = "axom.dayBudget.v1";
@@ -79,7 +80,8 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
 export function dayPace(record: StudyRecord): DayPace {
   const timed = record.answers.flatMap(answer => answer.seconds ? [answer.seconds] : []);
   const typical = timed.length >= MIN_TIMED_ANSWERS ? median(timed) : undefined;
-  return typical ? { seconds: Math.round(typical), measured: true } : { seconds: ASSUMED_SECONDS_PER_QUESTION, measured: false };
+  // A measured pace is never shown or planned as zero seconds, however short the timed answers were.
+  return typical ? { seconds: Math.max(1, Math.round(typical)), measured: true } : { seconds: ASSUMED_SECONDS_PER_QUESTION, measured: false };
 }
 
 export const questionMinutes = (count: number, pace: DayPace): number => Math.max(1, Math.ceil((count * pace.seconds) / 60));

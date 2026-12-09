@@ -1,6 +1,7 @@
 // ===========================================================================
 // Where Plan for today is kept: a small browser database of its own, with one
-// copy per workspace owner. Opening the day and every change is a single
+// copy per workspace owner and study day, so a page still on an earlier day
+// never touches a later day's plan. Opening the day and every change is a single
 // readwrite transaction that reads the newest copy, makes this page's changes
 // on it and writes the result. A browser runs readwrite transactions on one
 // store one at a time, in the order they began, for every tab of the site, so
@@ -21,6 +22,11 @@ const DAY_PLAN_DB_VERSION = 1;
 export const DAY_PLAN_STORE = "plans";
 /** Other tabs hear of a save here. A message names only the saved key. */
 export const DAY_PLAN_CHANNEL = "axom.dayPlan";
+/** Plans are kept for each owner's newest seven study days; older ones are removed when a day opens. */
+export const KEPT_PLAN_DAYS = 7;
+
+/** Where one owner's plan for one study day is kept in the database. */
+export const storedPlanKey = (owner: DayPlanOwner, dayKey: string): string => `${dayPlanKey(owner)}:day:${dayKey}`;
 
 /** What a page checks inside the transaction, at the moment it would write. */
 export interface DayPlanCheck {
@@ -98,27 +104,50 @@ function put(store: IDBObjectStore, transaction: IDBTransaction, plan: DayPlanSn
 /** This owner's plan for the study day as the database holds it now, or null. Rejects when it cannot be read. */
 export function loadDayPlan(dayKey: string, owner: DayPlanOwner): Promise<DayPlanSnapshot | null> {
   return transact("readonly", store => {
-    const request = store.get(dayPlanKey(owner));
+    const request = store.get(storedPlanKey(owner, dayKey));
     return () => parseDayPlan(storedText(request.result), dayKey, owner);
   });
 }
 
 /**
- * Opens this owner's plan for the day in one transaction: the saved copy when
- * it fits this workspace, otherwise a copy the earlier local storage kept
- * when that fits, otherwise `start`, which is then saved. Null when the page
+ * In the opening transaction: removes this owner's plans beyond its newest
+ * kept study days, never the day being opened, and the one copy per owner an
+ * earlier build of this store kept, once read. Other owners' plans are never
+ * touched.
+ */
+function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: string): void {
+  const ownerKey = dayPlanKey(owner);
+  const dayPrefix = `${ownerKey}:day:`;
+  store.delete(ownerKey);
+  // The store holds a few small plans per owner, so every key is listed and this owner's days are picked out by name.
+  const request = store.getAllKeys();
+  request.onsuccess = () => {
+    const days = [...new Set([...request.result.map(String).filter(name => name.startsWith(dayPrefix)), openedKey])].sort();
+    for (const name of days.slice(0, -KEPT_PLAN_DAYS)) if (name !== openedKey) store.delete(name);
+  };
+}
+
+/**
+ * Opens this owner's plan for the day in one transaction: the day's saved
+ * copy when it fits this workspace, otherwise the day's plan from the one
+ * copy an earlier build of this store kept, then from the earlier local
+ * storage, when that fits, otherwise `start`, which is then saved. Another
+ * day's plan is never read or written. Null when the page
  * moved on before it could save. When the database cannot be used, the plan
  * stays on this page only (`saved` is false).
  */
 export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: DayPlanSnapshot | null, check: DayPlanCheck): Promise<DayPlanOpening | null> {
-  const startingPlan = () => {
+  const startingPlan = (earlier: DayPlanSnapshot | null = null) => {
+    if (earlier && check.fits(earlier)) return earlier;
     const local = readLocalDayPlan(dayKey, owner);
     return local && check.fits(local) ? local : start;
   };
   const step = { moved: false };
   try {
     return await transact("readwrite", (store, transaction) => {
-      const key = dayPlanKey(owner);
+      const key = storedPlanKey(owner, dayKey);
+      // An earlier build of this store kept one copy per owner. Its plan for this day is carried over, then the copy is removed.
+      const single = store.get(dayPlanKey(owner));
       const request = store.get(key);
       let opening: DayPlanOpening | null = null;
       request.onsuccess = () => {
@@ -127,7 +156,7 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
           opening = { plan: latest, saved: true, wrote: false };
           return;
         }
-        const plan = startingPlan();
+        const plan = startingPlan(parseDayPlan(storedText(single.result), dayKey, owner));
         if (!plan) {
           opening = { plan: null, saved: true, wrote: false };
           return;
@@ -141,6 +170,7 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
         if (!isReadableDayPlan(plan) || !put(store, transaction, plan, key)) return;
         opening = { plan, saved: true, wrote: true };
       };
+      keepNewestDays(store, owner, key);
       return () => opening;
     });
   } catch {
@@ -151,11 +181,11 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
 }
 
 /**
- * Makes this page's changes on the newest copy of the plan and saves the
- * result, in one transaction, so a change another tab saved meanwhile is kept
- * and none of this page's is lost or written over. The newest copy is used
- * when it is for the same day and fits this workspace, otherwise the draft's
- * own plan. Without changes it saves the draft's own plan unless a copy that
+ * Makes this page's changes on the newest copy of the day's plan and saves
+ * the result, in one transaction, so a change another tab saved meanwhile is
+ * kept and none of this page's is lost or written over. Only the draft's own
+ * day is read and written. The newest copy is used when it fits this
+ * workspace, otherwise the draft's own plan. Without changes it saves the draft's own plan unless a copy that
  * fits is there. Null when the changes change nothing and no saved copy
  * fits, or when the page moved on before it could save. When the database
  * cannot be used, `saved` is false; the plan is then made on the newest copy
@@ -166,7 +196,7 @@ export async function changeDayPlan(draft: DayPlanDraft, check: DayPlanCheck): P
   const step: { moved: boolean; made: DayPlanSaved | null } = { moved: false, made: null };
   try {
     return await transact("readwrite", (store, transaction) => {
-      const key = dayPlanKey(owner);
+      const key = storedPlanKey(owner, dayKey);
       const request = store.get(key);
       request.onsuccess = () => {
         const latest = parseDayPlan(storedText(request.result), dayKey, owner);
@@ -250,7 +280,7 @@ export class DayPlanSession {
       this.channel = null;
     }
     if (this.channel) this.channel.onmessage = (event: MessageEvent) => {
-      if ((event.data as { key?: unknown } | null)?.key === dayPlanKey(owner)) void this.run(() => this.refresh());
+      if ((event.data as { key?: unknown } | null)?.key === storedPlanKey(owner, dayKey)) void this.run(() => this.refresh());
     };
   }
 
@@ -340,7 +370,7 @@ export class DayPlanSession {
 
   private announce(): void {
     try {
-      this.channel?.postMessage({ key: dayPlanKey(this.owner) });
+      this.channel?.postMessage({ key: storedPlanKey(this.owner, this.dayKey) });
     } catch {
       // Other tabs still make their next change on this copy; they only show it later.
     }

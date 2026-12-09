@@ -34,10 +34,12 @@ development and full verification of a 30k+ question study page.
   and are made again on the newest copy (MOTHERSHIP). After the MAINTENANCE P0 review
   the plan lives in its own browser database (`lib/dayPlanStore.ts`): opening and each
   change are one transaction on the newest copy, so two tabs pressing at once both keep
-  their change. Earlier local copies are read, never changed; local safety backups do
-  not hold the plan. The AEGIS privacy finding stays open for JD. Typecheck, lint, 6,569
-  unit tests (37 skipped) and 19 browser cases pass. The same-moment two-tab case lost a
-  skip in 6 of 6 runs on `5e5fb75` and passes 10 of 10 now.
+  their change, and each study day has its own copy, so a tab still on yesterday never
+  overwrites today's (MOTHERSHIP); the newest seven days are kept. Earlier local copies
+  are read, never changed; local safety backups do not hold the plan. The AEGIS privacy
+  finding stays open for JD. Typecheck, lint, 6,575 unit tests (37 skipped) and the 11
+  Productivity browser cases pass. The same-moment two-tab case lost a skip in 6 of 6
+  runs on `5e5fb75` and passes 10 of 10 since `a713afa`.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs

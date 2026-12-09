@@ -87,10 +87,12 @@ canonical quiz history keeps its existing backup and account behavior. See
 [daily challenges](../features/academic-library.md#verified-daily-challenges).
 
 Plan for today is device-only and outside the workspace schema. It lives in its own
-`axom-day-plan` database, one copy per workspace owner, and each opening or change is
-one readwrite transaction on the newest copy. Safety snapshots and portable exports do
-not hold it; plans that earlier versions kept in localStorage are read, never changed.
-See [Plan for today](../features/questions.md).
+`axom-day-plan` database, one copy per workspace owner and study day (the newest seven
+days kept), and each opening or change is one readwrite transaction on the newest copy
+of its own day. Safety snapshots and portable exports do not hold it; plans that earlier
+versions kept in localStorage are read, never changed, and the single copy per owner an
+earlier build of the database kept is carried over to its day, then removed. See [Plan
+for today](../features/questions.md).
 
 A later failed fallback save preserves the marker for the last successful fallback;
 otherwise a reload could prefer an older vault record. Reviewed imports wait for both

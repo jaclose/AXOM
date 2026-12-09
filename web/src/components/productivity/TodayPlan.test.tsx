@@ -5,8 +5,8 @@ import { IDBFactory, IDBObjectStore as FakeObjectStore } from "fake-indexeddb";
 import { makeSeed } from "../../lib/seed";
 import { useStore } from "../../lib/store";
 import { localDateKey } from "../../lib/dailyRollover";
-import { DAY_BUDGET_KEY, DAY_PLAN_PREFIX, dayPlanKey } from "../../lib/dayPlan";
-import { DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, settleDayPlanWorkForTests } from "../../lib/dayPlanStore";
+import { DAY_BUDGET_KEY, DAY_PLAN_PREFIX } from "../../lib/dayPlan";
+import { DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, settleDayPlanWorkForTests, storedPlanKey } from "../../lib/dayPlanStore";
 import { STORAGE_KEYS } from "../../lib/brand";
 import { activeQuizOwnerKey, quizRecoveryOwner, type QuizRecoveryOwner } from "../../lib/quizRecovery";
 import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
@@ -66,13 +66,15 @@ function planStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => 
     };
   });
 }
-const savedRaw = (owner: QuizRecoveryOwner = localOwner()) => planStore("readonly", store => store.get(dayPlanKey(owner)));
-const savedPlan = async (owner: QuizRecoveryOwner = localOwner()) => JSON.parse(String(await savedRaw(owner) ?? "null"));
+/** The study day the page plans for now. */
+const today = () => useStore.getState().activeDayKey;
+const savedRaw = (owner: QuizRecoveryOwner = localOwner(), day = today()) => planStore("readonly", store => store.get(storedPlanKey(owner, day)));
+const savedPlan = async (owner: QuizRecoveryOwner = localOwner(), day = today()) => JSON.parse(String(await savedRaw(owner, day) ?? "null"));
 const savedPlanKeys = async () => ((await planStore("readonly", store => store.getAllKeys())) ?? []).map(String).filter(key => key.startsWith(DAY_PLAN_PREFIX)).sort();
 /** Writes a copy straight into the database, as another tab does, even while this page's own writes are refused. */
 const writeSaved = (value: unknown, owner: QuizRecoveryOwner = localOwner()) =>
-  planStore("readwrite", store => browserPut.call(store, JSON.stringify(value), dayPlanKey(owner)) as IDBRequest<IDBValidKey>);
-const clearSaved = (owner: QuizRecoveryOwner = localOwner()) => planStore("readwrite", store => store.delete(dayPlanKey(owner)));
+  planStore("readwrite", store => browserPut.call(store, JSON.stringify(value), storedPlanKey(owner, today())) as IDBRequest<IDBValidKey>);
+const clearSaved = (owner: QuizRecoveryOwner = localOwner()) => planStore("readwrite", store => store.delete(storedPlanKey(owner, today())));
 
 /** Lets every queued plan operation finish, and the page draw its outcome. */
 async function settle() {
@@ -90,7 +92,7 @@ let overheard: BroadcastChannel;
 async function otherTabSaves(value: unknown, owner: QuizRecoveryOwner = localOwner()) {
   await writeSaved(value, owner);
   const heard = new Promise(resolve => { overheard.onmessage = resolve; });
-  otherTab.postMessage({ key: dayPlanKey(owner) });
+  otherTab.postMessage({ key: storedPlanKey(owner, today()) });
   await heard;
   await new Promise(resolve => setTimeout(resolve, 0));
   await settle();
@@ -224,6 +226,28 @@ describe("plan for today", () => {
     expect(await savedPlan()).toMatchObject({ dayKey: "2026-12-10", skipped: [] });
   });
 
+  it("leaves today's saved plan alone while this page is still on an earlier day, and shows it again once the day rolls over", async () => {
+    seedRecord();
+    render(<TodayPlan />);
+    await settle();
+    await press(screen.getByRole("button", { name: "Skip for today: Recheck 3 answers you were sure of" }));
+    const todaysCopy = await savedRaw();
+    cleanup();
+    // This page's study day has not rolled over yet, as in a tab left open overnight.
+    act(() => { useStore.setState({ activeDayKey: "2026-12-08" }); });
+    render(<TodayPlan />);
+    await settle();
+    expect(blocks()[0].getAttribute("aria-current")).toBe("step");
+    await press(screen.getByRole("button", { name: "Skip for today: Recheck 3 answers you were sure of" }));
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+    expect(await savedPlan(localOwner(), "2026-12-08")).toMatchObject({ dayKey: "2026-12-08", skipped: [expect.any(String)] });
+    expect(await savedRaw(localOwner(), localDateKey(NOW))).toBe(todaysCopy);
+    act(() => { useStore.setState({ activeDayKey: localDateKey(NOW) }); });
+    await settle();
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+    expect(await savedRaw(localOwner(), localDateKey(NOW))).toBe(todaysCopy);
+  });
+
   it("hands over to the general next step when the record holds nothing to plan", async () => {
     render(<TodayPlan fallback={<p>Invented fallback</p>} />);
     await settle();
@@ -335,7 +359,7 @@ describe("whose plan it is", () => {
     await openWorkspace("invented-a", questionsA);
     expect(blocks()[0].querySelector("h3")?.textContent).toBe(SURE_TITLE);
     expect(blocks()[0].textContent).toContain("Skipped for today");
-    expect(await savedPlanKeys()).toEqual([dayPlanKey(accountOwner("invented-a")), dayPlanKey(accountOwner("invented-b"))].sort());
+    expect(await savedPlanKeys()).toEqual([storedPlanKey(accountOwner("invented-a"), today()), storedPlanKey(accountOwner("invented-b"), today())].sort());
   });
 
   it("gives an account with nothing to plan the hand-over, never the last account's plan", async () => {
@@ -350,7 +374,7 @@ describe("whose plan it is", () => {
     expect(screen.getByText("Invented fallback")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Plan for today" })).toBeNull();
     expect(screen.queryByText(SURE_TITLE)).toBeNull();
-    expect(await savedPlanKeys()).toEqual([dayPlanKey(accountOwner("invented-a"))]);
+    expect(await savedPlanKeys()).toEqual([storedPlanKey(accountOwner("invented-a"), today())]);
   });
 
   it("keeps a guest's plan apart from the account that signs in, and gives it back after sign-out and reload", async () => {
@@ -392,7 +416,7 @@ describe("whose plan it is", () => {
     window.addEventListener("click", () => setQuestionAttachmentAccount("invented-b"), { capture: true, once: true });
     await press(screen.getByRole("button", { name: `Skip for today: ${SURE_TITLE}` }));
     expect(await savedPlan(accountOwner("invented-a"))).toEqual(before);
-    expect(await savedPlanKeys()).toEqual([dayPlanKey(accountOwner("invented-a"))]);
+    expect(await savedPlanKeys()).toEqual([storedPlanKey(accountOwner("invented-a"), today())]);
     expect(waiting()).toBeTruthy();
   });
 
