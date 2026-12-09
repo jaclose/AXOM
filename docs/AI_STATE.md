@@ -41,7 +41,7 @@ development and full verification of a 30k+ question study page.
   never changed; the earlier build's single copy is removed only with its carry-over, a
   page that moved on changes nothing, and refused local storage no longer stops the plan
   (Maintenance, MOTHERSHIP); local safety backups do not hold the plan. The AEGIS privacy finding
-  and the rollback contract (FORGE R575) stay open for JD. Typecheck, lint, 6,584 unit
+  and the rollback contract (FORGE R575) stay open for JD. Typecheck, lint, 6,594 unit
   tests (37 skipped) and 21 browser cases pass. The same-moment two-tab case lost a skip
   in 6 of 6 runs on `5e5fb75` and passes 10 of 10 since `a713afa`.
 
