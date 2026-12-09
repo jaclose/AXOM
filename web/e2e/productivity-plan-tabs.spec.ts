@@ -72,6 +72,57 @@ test("Plan for today keeps a skip made in each of two tabs, even when one tab ne
   expect(errors).toEqual([]);
 });
 
+test("Plan for today keeps a change it could not save when another tab saves, and saves both when tried again", async ({ page, context }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const errors: string[] = [];
+  watchErrors(page, errors);
+  await seedOnboarded(page);
+  await seedMisses(page);
+  await page.goto("/#productivity");
+  const skips = plan(page).getByRole("button", { name: /^Skip for today: / });
+  await expect(skips).toHaveCount(3);
+  const titles = (await skips.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label") ?? "")))
+    .map(label => label.replace("Skip for today: ", ""));
+  const other = await context.newPage();
+  await other.setViewportSize({ width: 1440, height: 900 });
+  watchErrors(other, errors);
+  await other.goto("/#productivity");
+  await expect(skip(other, titles[1])).toBeVisible();
+
+  // This tab can no longer save the plan, as when the device is out of room. Its skip stays on screen with the note.
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    (window as unknown as { restorePlanSaves: () => void }).restorePlanSaves = () => { Storage.prototype.setItem = setItem; };
+    Storage.prototype.setItem = function (name: string, value: string) {
+      if (name.startsWith("axom.dayPlan.v2:owner:")) throw new DOMException("Invented quota", "QuotaExceededError");
+      return setItem.call(this, name, value);
+    };
+  });
+  await skip(page, titles[0]).click();
+  const note = plan(page).getByRole("status").filter({ hasText: "This plan could not be saved on this device" });
+  await expect(note).toBeVisible();
+  // The other tab, which can save, skips another block. Its save reaches this tab, which keeps its own skip and the note.
+  await skip(other, titles[1]).click();
+  await expect(putBack(other, titles[1])).toBeVisible();
+  await expect(putBack(page, titles[1])).toBeVisible();
+  await expect(putBack(page, titles[0])).toBeVisible();
+  await expect(note).toBeVisible();
+  await expect(skip(other, titles[0])).toBeVisible();
+
+  // Saving works again here, and trying again saves both skips.
+  await page.evaluate(() => (window as unknown as { restorePlanSaves: () => void }).restorePlanSaves());
+  await plan(page).getByRole("button", { name: "Try saving again" }).click();
+  await expect(note).toHaveCount(0);
+  await expect(putBack(other, titles[0])).toBeVisible();
+  for (const tab of [page, other]) {
+    await tab.reload({ waitUntil: "networkidle" });
+    await expect(putBack(tab, titles[0])).toBeVisible();
+    await expect(putBack(tab, titles[1])).toBeVisible();
+    await expect(skip(tab, titles[2])).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});
+
 test("Plan for today stops at 24 blocks, still opens after a reload, and says when a change could not be saved", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const errors: string[] = [];

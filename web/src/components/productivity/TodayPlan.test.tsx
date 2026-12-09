@@ -466,6 +466,84 @@ describe("two tabs, a full day and a plan that cannot be saved", () => {
     expect(screen.queryByText(UNSAVED)).toBeNull();
   });
 
+  /** From here every save of the plan fails, as when the device is out of room. Returns the browser's own write. */
+  function refusePlanSaves() {
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation((name: string, value: string) => {
+      if (name === planKey()) throw new DOMException("Invented quota", "QuotaExceededError");
+      setItem.call(localStorage, name, value);
+    });
+    return { spy, write: (value: unknown) => setItem.call(localStorage, planKey(), JSON.stringify(value)) };
+  }
+  const idOf = (plan: { blocks: Array<{ id: string; title: string }> }, title: string) => plan.blocks.find(entry => entry.title === title)!.id;
+
+  it("keeps changes it could not save when another tab saves, and saves both once it can", () => {
+    seedRecord();
+    render(<TodayPlan />);
+    const mine = savedPlan();
+    const { spy, write } = refusePlanSaves();
+    try {
+      skipIn(panels()[0], SURE);
+      expect(screen.getByText(UNSAVED)).toBeTruthy();
+      // Another tab saves its own skip, and its storage event arrives here.
+      write({ ...mine, skipped: [idOf(mine, CARDIO)] });
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key: planKey() })); });
+      // This page keeps its skip and the note, and shows the other tab's skip too. The saved copy is the other tab's.
+      expect(screen.getByRole("button", { name: `Put back: ${SURE}` })).toBeTruthy();
+      expect(screen.getByRole("button", { name: `Put back: ${CARDIO}` })).toBeTruthy();
+      expect(screen.getByText(UNSAVED)).toBeTruthy();
+      expect(savedPlan().skipped).toEqual([idOf(mine, CARDIO)]);
+      // Trying again while saving still fails says so and changes nothing.
+      fireEvent.click(screen.getByRole("button", { name: "Try saving again" }));
+      expect(screen.getByRole("alert").textContent).toBe("Saving still did not work on this device.");
+      expect(savedPlan().skipped).toEqual([idOf(mine, CARDIO)]);
+    } finally {
+      spy.mockRestore();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Try saving again" }));
+    expect(savedPlan().skipped).toEqual([idOf(mine, CARDIO), idOf(mine, SURE)]);
+    expect(screen.queryByText(UNSAVED)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("never writes changes it could not save over a newer copy, even when the other tab's event never arrives", () => {
+    seedRecord();
+    render(<TodayPlan />);
+    const mine = savedPlan();
+    const third = mine.blocks.map((entry: { title: string }) => entry.title).find((title: string) => title !== SURE && title !== CARDIO)!;
+    const { spy, write } = refusePlanSaves();
+    try {
+      skipIn(panels()[0], SURE);
+      expect(screen.getByText(UNSAVED)).toBeTruthy();
+      write({ ...mine, skipped: [idOf(mine, CARDIO)] });
+    } finally {
+      spy.mockRestore();
+    }
+    // Saving works again and the learner skips one more block: all three skips are saved, the other tab's first.
+    skipIn(panels()[0], third);
+    expect(savedPlan().skipped).toEqual([idOf(mine, CARDIO), idOf(mine, SURE), idOf(mine, third)]);
+    expect(screen.getAllByText("Skipped for today")).toHaveLength(3);
+    expect(screen.queryByText(UNSAVED)).toBeNull();
+  });
+
+  it("keeps changes it could not save when another tab clears this device's storage", () => {
+    seedRecord();
+    render(<TodayPlan />);
+    const { spy } = refusePlanSaves();
+    try {
+      skipIn(panels()[0], SURE);
+      localStorage.removeItem(planKey());
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null })); });
+      expect(screen.getByRole("button", { name: `Put back: ${SURE}` })).toBeTruthy();
+      expect(screen.getByText(UNSAVED)).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Try saving again" }));
+    expect(savedPlan().skipped).toEqual([idOf(savedPlan(), SURE)]);
+    expect(screen.queryByText(UNSAVED)).toBeNull();
+  });
+
   it("shows a full day instead of offering one more block", () => {
     seedRecord();
     render(<TodayPlan />);

@@ -29,11 +29,12 @@ development and full verification of a 30k+ question study page.
   an account's workspace opens and never saves across a switch (FORGE R569); a missed
   question gets one retry per miss; passes and card reviews follow the same time rule
   (`countedTime`, APEX). After FORGE R570 a day keeps at most 24 blocks, every save is
-  read back (a note says when it failed), and each change applies to the newest saved
-  copy, so two tabs keep both changes; local storage has no cross-tab transaction.
-  The AEGIS privacy finding stays open for JD. Typecheck, lint, 6,540 unit tests
-  (37 skipped) and 11 browser cases pass; `productivity-plan-tabs.spec.ts` uses two
-  real tabs, one never told of the other's saves.
+  read back (a note and "Try saving again" when it failed), and each change applies to
+  the newest saved copy, so two tabs keep both changes; changes that could not be saved
+  are kept and made again on the newest copy (MOTHERSHIP). Local storage has no
+  cross-tab transaction. The AEGIS privacy finding stays open for JD. Typecheck, lint,
+  6,546 unit tests (37 skipped) and 12 browser cases pass;
+  `productivity-plan-tabs.spec.ts` uses two real tabs.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs

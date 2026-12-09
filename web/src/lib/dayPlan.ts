@@ -316,29 +316,50 @@ export function saveDayPlan(plan: DayPlanSnapshot, storage: Pick<Storage, "getIt
   }
 }
 
-/** A change made on this page, as it now stands, and whether it is saved on this device. */
-export interface DayPlanChange { plan: DayPlanSnapshot; saved: boolean }
+/** One change the learner made to today's plan, made on whichever copy is newest. Null when it changes nothing there. */
+export type DayPlanEdit = (base: DayPlanSnapshot) => DayPlanSnapshot | null;
 
 /**
- * Applies a change made on this page and saves the result. The change is
- * made to the newest copy of this owner's plan saved on this device when that
- * copy is for the same day and fits this workspace, so a change another tab
- * made is kept even before its storage event arrives here. A page holding
- * changes it could not save changes its own copy instead, so those are not
- * lost. Null when there is nothing to change and nothing newer to show.
+ * Changes made on this page, oldest first, and the plan they were first made
+ * on. While a save fails they stay here, so none of them is lost and each
+ * can be made again on a newer saved copy.
+ */
+export interface DayPlanDraft { base: DayPlanSnapshot; changes: readonly DayPlanEdit[] }
+
+/** Makes the changes in order. Null when none of them changes anything. */
+export function replayChanges(base: DayPlanSnapshot, changes: readonly DayPlanEdit[]): DayPlanSnapshot | null {
+  let plan = base;
+  for (const change of changes) plan = change(plan) ?? plan;
+  return plan === base ? null : plan;
+}
+
+/**
+ * The plan after a change made on this page, whether it is saved on this
+ * device, and the copy the changes were made on.
+ */
+export interface DayPlanChange { plan: DayPlanSnapshot; saved: boolean; base: DayPlanSnapshot }
+
+/**
+ * Makes this page's changes on the newest copy of this owner's plan saved on
+ * this device, when that copy is for the same day and fits this workspace,
+ * and saves the result. The draft holds every change this page has not saved
+ * yet and the new one, so a change another tab saved meanwhile is kept, even
+ * before its storage event arrives here, and none of this page's is lost or
+ * written over it. Without changes it saves the draft's own plan unless a
+ * saved copy that fits is there. Null when the changes change nothing and no
+ * saved copy fits.
  */
 export function changeDayPlan(
-  onScreen: DayPlanSnapshot,
-  change: (base: DayPlanSnapshot) => DayPlanSnapshot | null,
+  draft: DayPlanDraft,
   fits: (plan: DayPlanSnapshot) => boolean,
-  unsavedHere = false,
   storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
 ): DayPlanChange | null {
-  const latest = unsavedHere ? null : readDayPlan(onScreen.dayKey, onScreen.owner, storage);
-  const base = latest && fits(latest) ? latest : onScreen;
-  const next = change(base);
-  if (!next) return base === onScreen ? null : { plan: base, saved: true };
-  return { plan: next, saved: saveDayPlan(next, storage) };
+  const latest = readDayPlan(draft.base.dayKey, draft.base.owner, storage);
+  const base = latest && fits(latest) ? latest : draft.base;
+  const next = replayChanges(base, draft.changes);
+  if (next) return { plan: next, saved: saveDayPlan(next, storage), base };
+  if (base === latest) return { plan: latest, saved: true, base };
+  return draft.changes.length ? null : { plan: base, saved: saveDayPlan(base, storage), base };
 }
 
 /** The time the learner chose last, on any day, so tomorrow starts from it. */

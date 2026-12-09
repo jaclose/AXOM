@@ -70,26 +70,29 @@ blocks (`MAX_SAVED_DAY_BLOCKS`), the reader's own limit: adding and replanning s
 there, finished and skipped blocks are never dropped to make room, and the panel says
 the plan is full. Every change is made to the newest copy saved on the device for the
 owner and day when that copy fits this workspace (`changeDayPlan`), so a skip, block or
-replan from another tab is kept even before its storage event arrives; a page whose own
-changes could not be saved builds on its own copy. A fresh plan never replaces a saved
-copy that fits, and a copy from another tab that does not fit this day or workspace is
-left alone until the learner changes something here, so two tabs never take turns
-replacing each other. A save counts only when it reads back as written, and a plan the
-reader would refuse is never written; otherwise the panel keeps the change on screen and
-says it lasts only while the page is open. Local storage has no transaction across tabs,
-so two saves in the same moment can still race. "Finish the block you started" reads
-only this owner's unfinished run. With nothing to plan (nothing answered and no course
-in progress) it hands over to Up next. The next-step engine (`lib/studyPlan.ts`) reads
-answers through the study record (`countedAttemptEvents`): only records with their own
-ID, never an answer dated later than now or unreadable, ordered by time whatever offset
-the time is written with, and numbered by exposure as the record numbers them, answers
-at the same instant in the record's order. Course passes and card reviews follow the
-same time rule (`countedTime`) wherever the plan reads them: today's counts, the course
-in progress and whether a course block is done. "Recorded by AXOM today" is the Study
-report's own day (`studyDay`): every answer, then accuracy over scored answers to
-practice-ready questions, so held keys and shared IDs read the same on both screens.
-Tests: `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`,
-`StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`.
+replan from another tab is kept even before its storage event arrives. A fresh plan
+never replaces a saved copy that fits, and a copy from another tab that does not fit
+this day or workspace is left alone until the learner changes something here, so two
+tabs never take turns replacing each other. A save counts only when it reads back as
+written, and a plan the reader would refuse is never written. When a save fails, the
+panel keeps the change on screen, says it lasts only while the page is open and offers
+"Try saving again". Until a save works the page keeps every change it could not save,
+also when another tab saves or clears the plan, and makes them again in order on the
+newest saved copy (`replayChanges`) when the learner tries again or changes something,
+so they are never written over another tab's newer copy. Local storage has no
+transaction across tabs, so two saves in the same moment can still race. "Finish the
+block you started" reads only this owner's unfinished run. With nothing to plan (nothing
+answered and no course in progress) it hands over to Up next. The next-step engine
+(`lib/studyPlan.ts`) reads answers through the study record (`countedAttemptEvents`):
+only records with their own ID, never an answer dated later than now or unreadable,
+ordered by time whatever offset the time is written with, and numbered by exposure as
+the record numbers them, answers at the same instant in the record's order. Course
+passes and card reviews follow the same time rule (`countedTime`) wherever the plan
+reads them: today's counts, the course in progress and whether a course block is done.
+"Recorded by AXOM today" is the Study report's own day (`studyDay`): every answer, then
+accuracy over scored answers to practice-ready questions, so held keys and shared IDs
+read the same on both screens. Tests: `studyRecord.test.ts`, `studyPlan.test.ts`,
+`dayPlan.test.ts`, `StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`.
 
 **Practice by module** and the Dashboard widget read the bank through
 `lib/qbankReport.ts`. Only
