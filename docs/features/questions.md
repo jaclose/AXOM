@@ -103,7 +103,11 @@ numbered by exposure as the record numbers them, answers at the same instant in 
 record's order, and timed by the record's rule, so the pace of the next step and of the
 day never reads a time Reports leaves out. Course passes and card reviews follow the
 same time rule (`countedTime`) wherever the plan reads them: today's counts, the course
-in progress and whether a course block is done. "Recorded by AXOM today" is the Study
+in progress and whether a course block is done. The course step offers only rows of the
+course last worked in: the same term and course folders before the module, in any letter
+case, and the same module however it is spelled (`trackerCourse`). A module of the same
+name elsewhere is another course, rows filed under the module alone are never joined
+with filed ones, and a row with no week is in no course. "Recorded by AXOM today" is the Study
 report's own day (`studyDay`): every answer, then accuracy over scored answers to
 practice-ready questions, so held keys and shared IDs read the same on both screens.
 Tests: `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`,

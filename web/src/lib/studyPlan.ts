@@ -102,6 +102,22 @@ function lastTouched(item: TrackerItem, nowMs: number): number {
   return times.length ? Math.max(...times) : -Infinity;
 }
 
+/**
+ * The course a tracker row is filed in: the folders before its module, in
+ * any letter case, and the module's canonical name. A module of the same name
+ * in another term or course is another course, and rows filed under the
+ * module alone are never joined with rows filed under a term or course. A
+ * row without a week, or whose module has no name, is in no course here.
+ */
+function trackerCourse(path: string): string | undefined {
+  const segments = path.split("/").map((segment) => segment.trim()).filter(Boolean);
+  const weekIndex = segments.findIndex((segment) => /^(?:week|wk)\s*\d{1,2}$/i.test(segment));
+  const scope = trackerPathScope(path);
+  const module = canonicalModuleKey(scope.module ?? "");
+  if (weekIndex < 1 || !scope.week || !module) return undefined;
+  return JSON.stringify([...segments.slice(0, weekIndex - 1).map((segment) => segment.toLowerCase()), module]);
+}
+
 const practice = (questions: readonly QuestionRecord[]): StudyLaunch => ({ type: "practice", questionIds: questions.map((question) => question.id) });
 
 /**
@@ -184,12 +200,15 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
   const open = tracker.filter((item) => !item.archivedAt);
   const touched = new Map(open.map((item) => [item, lastTouched(item, now.getTime())]));
   const latest = [...open].sort((left, right) => touched.get(right)! - touched.get(left)!)[0];
-  const current = latest && Number.isFinite(touched.get(latest)!) ? trackerPathScope(latest.path) : {};
+  const worked = latest && Number.isFinite(touched.get(latest)!) ? latest : undefined;
+  const current = worked ? trackerPathScope(worked.path) : {};
   const currentKey = current.module ? canonicalModuleKey(current.module) : "";
-  if (current.module) {
+  // Only rows of that same course: its term and course folders as well as its module.
+  const currentCourse = worked ? trackerCourse(worked.path) : undefined;
+  if (current.module && currentCourse !== undefined) {
     const untouched = open.filter((item) => item.passes === 0 && item.ankiPasses === 0
       && (!item.recommendationSnoozedUntil || Date.parse(item.recommendationSnoozedUntil) <= now.getTime())
-      && canonicalModuleKey(trackerPathScope(item.path).module ?? "") === currentKey);
+      && trackerCourse(item.path) === currentCourse);
     const weeks = untouched.map((item) => trackerPathScope(item.path).week).filter((week): week is number => week !== undefined);
     const week = weeks.length ? Math.min(...weeks) : undefined;
     const inWeek = week === undefined ? untouched : untouched.filter((item) => trackerPathScope(item.path).week === week);

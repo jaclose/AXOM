@@ -94,6 +94,52 @@ describe("study plan", () => {
     expect(ids(plan, 1)).toEqual(["new-1", "new-2"]);
   });
 
+  describe("the course step stays in the term and course last worked in", () => {
+    const passedYesterday = { passes: 1, updated: daysAgo(1), passEvents: [{ id: "p1", method: "study" as const, at: daysAgo(1) }] };
+    const courseStep = (tracker: TrackerItem[]) => buildStudyPlan(workspace({ tracker }), NOW).actions.find((action) => action.kind === "continue-course");
+
+    it("never offers a module of the same name in another course or term, even at an earlier week", () => {
+      const action = courseStep([
+        row("done", "T1/Course A/GOER/Week 1", passedYesterday),
+        row("foreign-course", "T1/Course B/GOER/Week 1", { label: "Foreign course" }),
+        row("foreign-term", "T2/Course A/GOER/Week 1", { label: "Foreign term" }),
+        row("local", "T1/Course A/GOER/Week 2/Lectures", { label: "Local lecture" }),
+      ]);
+      expect(action?.title).toBe("Continue GOER, Week 2");
+      expect(action?.reason).toContain("1 activity is not started");
+      expect(action?.reason).toContain("Local lecture");
+      expect(action?.reason).not.toContain("Foreign");
+    });
+
+    it("offers nothing when only the same module elsewhere is unfinished", () => {
+      expect(courseStep([
+        row("done", "T1/Course A/GOER/Week 1", passedYesterday),
+        row("foreign-course", "T1/Course B/GOER/Week 2"),
+        row("foreign-term", "T2/Course A/GOER/Week 1"),
+      ])).toBeUndefined();
+    });
+
+    it("keeps rows filed under a term or course apart from rows filed under the module alone", () => {
+      expect(courseStep([
+        row("done", "GOER/Week 1", passedYesterday),
+        row("filed", "T1/Course A/GOER/Week 1", { label: "Filed" }),
+        row("plain", "GOER/Week 2", { label: "Plain" }),
+      ])?.reason).toMatch(/^1 activity is not started in the earliest unfinished week: Plain\./);
+      expect(courseStep([
+        row("done", "T1/Course A/GOER/Week 1", passedYesterday),
+        row("plain", "GOER/Week 1"),
+      ])).toBeUndefined();
+    });
+
+    it("reads the same course whatever the letter case or the module's spelling", () => {
+      expect(courseStep([
+        row("done", "T1/Course A/FTM 1/Week 1", passedYesterday),
+        row("variant", "t1/course a/ftm-1/Week 2", { label: "Same course" }),
+        row("other-week", "T1/Course A/FTM1/Wk 3", { label: "Later week" }),
+      ])).toMatchObject({ title: "Continue FTM 1, Week 2", reason: expect.stringContaining("Same course") });
+    });
+  });
+
   it("does not guess a course when no tracker work was ever recorded", () => {
     const plan = buildStudyPlan(workspace({ tracker: [row("a", "T5/GOER/Week 1"), row("b", "T5/GOER/Week 2")], questions: [question("unanswered")] }), NOW);
     expect(plan.actions).toEqual([]);
