@@ -6,7 +6,7 @@ import { ICON_SIZE } from "../../lib/iconSize";
 import { buildStudyRecord } from "../../lib/studyRecord";
 import { observedDay, readActiveRun, type ObservedDay } from "../../lib/studyPlan";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, courseRows, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
   lastDayBudget, MAX_SAVED_DAY_BLOCKS, MIN_TIMED_ANSWERS, planFitsRecord, planIsFull, replanDay, saveDayBudget, trackerPassesSince, unclaimedBlocks,
   type BlockProgress, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot, type PlannedBlock,
 } from "../../lib/dayPlan";
@@ -48,7 +48,9 @@ function blockMeta(block: PlannedBlock, progress: BlockProgress): string {
     return progress.status === "done" ? `Done · ${count}` : `About ${minutesLeft(block, progress)} min · ${count}`;
   }
   if (progress.status === "done") return block.kind === "resume-run" ? "Done · no unfinished block is saved" : "Done · a course pass is recorded";
-  return block.kind === "continue-course" ? `One ${block.minutes} min focus sprint` : `About ${block.minutes} min`;
+  if (block.kind !== "continue-course") return `About ${block.minutes} min`;
+  // Course work saved before blocks named their rows cannot tell which pass is its own, so it waits for a replan.
+  return `One ${block.minutes} min focus sprint${courseRows(block) ? "" : " · Replan so AXOM can mark it done"}`;
 }
 
 /** Whose plan this is, and the workspace and study day it was drawn from. */
@@ -127,7 +129,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const tracker = state.tracker;
   const progressFor = useCallback((target: DayPlanSnapshot | null) => {
     const skipped = new Set(target?.skipped ?? []);
-    const passesSince = (at: number) => trackerPassesSince(tracker ?? [], at, record.now);
+    const passesSince = (at: number, rowIds: readonly string[]) => trackerPassesSince(tracker ?? [], rowIds, at, record.now);
     return new Map((target?.blocks ?? []).map(block => [block.id, blockProgress(block, record, { skipped, activeRun, passesSince })]));
   }, [record, activeRun, tracker]);
   const progress = useMemo(() => progressFor(plan), [progressFor, plan]);

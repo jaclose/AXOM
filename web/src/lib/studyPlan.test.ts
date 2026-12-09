@@ -91,7 +91,7 @@ describe("study plan", () => {
       questions: [question("new-1"), question("new-2"), question("seen", {}, [right(4)]), question("elsewhere", { module: "FTM 1" })],
     }), NOW);
     expect(plan.actions.map((action) => action.kind)).toEqual(["continue-course", "new-questions"]);
-    expect(plan.actions[0]).toMatchObject({ title: "Continue GOER, Week 2", launch: { type: "route", route: "tracker" } });
+    expect(plan.actions[0]).toMatchObject({ title: "Continue GOER, Week 2", launch: { type: "route", route: "tracker" }, trackerIds: ["w2a", "w2b"] });
     expect(plan.actions[0].reason).toContain("2 activities are not started in the earliest unfinished week");
     expect(plan.actions[1].title).toBe("Meet 2 new questions in GOER");
     // No catalog course teaches T5/GOER, so these come from the module answered most recently, and say so.
@@ -134,6 +134,19 @@ describe("study plan", () => {
         row("done", "T1/Course A/GOER/Week 1", passedYesterday),
         row("plain", "GOER/Week 1"),
       ])).toBeUndefined();
+    });
+
+    it("names the rows it offers, leaving out a blank id and any id another row shares", () => {
+      expect(courseStep([
+        row("done", "T1/Course A/GOER/Week 1", passedYesterday),
+        row("local", "T1/Course A/GOER/Week 2"), row("  ", "T1/Course A/GOER/Week 2"),
+        row("twice", "T1/Course A/GOER/Week 2"), row("twice", "T1/Course B/GOER/Week 9", { archivedAt: daysAgo(3) }),
+        row("later", "T1/Course A/GOER/Week 3"), row("foreign", "T1/Course B/GOER/Week 2"),
+      ])).toMatchObject({ title: "Continue GOER, Week 2", reason: expect.stringContaining("3 activities are not started"), trackerIds: ["local"] });
+      // When no row it offers has an id of its own, it names none, and Plan for today asks for a replan instead of guessing.
+      const unnamed = courseStep([row("done", "T1/Course A/GOER/Week 1", passedYesterday), row("twice", "T1/Course A/GOER/Week 2"), row("twice", "T1/Course A/GOER/Week 2")]);
+      expect(unnamed?.title).toBe("Continue GOER, Week 2");
+      expect(unnamed).not.toHaveProperty("trackerIds");
     });
 
     it("reads the same course whatever the letter case or the module's spelling", () => {

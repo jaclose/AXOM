@@ -37,6 +37,19 @@ export interface StudyAction {
   minutes?: number;
   launch: StudyLaunch;
   actionLabel: string;
+  /** The Course Tracker rows a course step names, by id. Plan for today counts a pass on one of them, and on no other row. */
+  trackerIds?: string[];
+}
+
+/** Ids held by exactly one tracker row: a pass on such a row can be placed without doubt. */
+export function singleTrackerIds(tracker: readonly Pick<TrackerItem, "id">[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const { id } of tracker) {
+    if (typeof id !== "string" || !id.trim()) continue;
+    (seen.has(id) ? shared : seen).add(id);
+  }
+  return new Set([...seen].filter((id) => !shared.has(id)));
 }
 
 /** One study day as AXOM recorded it. The Question Bank numbers are the Study report's own for that day. */
@@ -248,10 +261,14 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
     const week = weeks.length ? Math.min(...weeks) : undefined;
     const inWeek = week === undefined ? untouched : untouched.filter((item) => trackerPathScope(item.path).week === week);
     if (inWeek.length) {
+      // The step names these rows, so only a pass on one of them finishes it. A row whose id another row shares is left out.
+      const single = singleTrackerIds(tracker);
+      const trackerIds = inWeek.map((item) => item.id).filter((id) => single.has(id));
       actions.push({ id: `continue-course:${currentKey}:${week ?? "all"}`, kind: "continue-course",
         title: `Continue ${current.module}${week ? `, Week ${week}` : ""}`,
         reason: `${plural(inWeek.length, "activity is", "activities are")} not started${week ? " in the earliest unfinished week" : ""}: ${inWeek.slice(0, 2).map((item) => item.label).join("; ")}${inWeek.length > 2 ? "; and more" : ""}. This is the course you last recorded work in.`,
-        launch: { type: "route", route: "tracker" }, actionLabel: "Open Course Tracker" });
+        launch: { type: "route", route: "tracker" }, actionLabel: "Open Course Tracker",
+        ...(trackerIds.length ? { trackerIds } : {}) });
     }
   }
 

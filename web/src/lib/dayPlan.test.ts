@@ -5,11 +5,11 @@ import type { NoctyriumState, TrackerItem } from "./types";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 import { buildStudyRecord } from "./studyRecord";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, COURSE_BLOCK_MINUTES, createDayPlan, DAY_BUDGET_KEY,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, COURSE_BLOCK_MINUTES, courseRows, createDayPlan, DAY_BUDGET_KEY,
   DAY_PLAN_PREFIX, dayPace, dayPlanKey, DEFAULT_DAY_BUDGET, fitToBudget, isReadableDayPlan, lastDayBudget, MAX_PLANNED_BLOCKS, MAX_SAVED_DAY_BLOCKS,
   parseDayPlan, planFitsRecord, planIsFull, readLocalDayPlan, replanDay, saveDayBudget,
   releasedQuestions, replayChanges, trackerPassesSince, unclaimedBlocks, type BlockClaims, type BlockStatus, type DayBlock, type DayPlanEdit, type DayPlanOwner,
-  type DayPlanSnapshot, type ProgressContext,
+  type DayPlanSnapshot, type PlannedBlock, type ProgressContext,
 } from "./dayPlan";
 
 // Invented questions only.
@@ -90,7 +90,7 @@ describe("plan for today", () => {
     ] as TrackerItem[];
     const state = workspace({ tracker });
     const blocks = candidateBlocks(state, buildStudyRecord([], NOW), null, assumed, NOW);
-    expect(blocks).toEqual([expect.objectContaining({ kind: "continue-course", route: "tracker", minutes: COURSE_BLOCK_MINUTES })]);
+    expect(blocks).toEqual([expect.objectContaining({ kind: "continue-course", route: "tracker", minutes: COURSE_BLOCK_MINUTES, trackerIds: ["next"] })]);
   });
 
   it("fits blocks to the time in priority order, always keeps a first step, and stops at a readable size", () => {
@@ -117,21 +117,96 @@ describe("plan for today", () => {
     expect(blockProgress(finished, record, context())).toMatchObject({ status: "done", answered: 1, remainingIds: [] });
   });
 
-  it("finishes an unfinished run when no run is saved, and course work when a pass is recorded after it joined", () => {
+  it("finishes an unfinished run when no run is saved, and course work when a pass on its rows is recorded after it joined", () => {
     const record = buildStudyRecord([], NOW);
     const run = { ...block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" }), id: "run@1", addedAt: 1 };
     expect(blockProgress(run, record, context({ activeRun: { total: 3 } })).status).toBe("open");
     expect(blockProgress(run, record, context()).status).toBe("done");
-    const course = { ...block("course", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" }), id: "course@1", addedAt: 100 };
-    expect(blockProgress(course, record, context({ passesSince: since => since <= 100 ? 0 : 1 })).status).toBe("open");
+    const course = { ...block("course", 25, { kind: "continue-course", questionIds: undefined, route: "tracker", trackerIds: ["row-a"] }), id: "course@1", addedAt: 100 };
+    const asked: Array<[number, readonly string[]]> = [];
+    expect(blockProgress(course, record, context({ passesSince: (since, rows) => { asked.push([since, rows]); return since <= 100 ? 0 : 1; } })).status).toBe("open");
+    expect(asked).toEqual([[100, ["row-a"]]]);
     expect(blockProgress(course, record, context({ passesSince: () => 1 })).status).toBe("done");
     const pass = (id: string, at: string) => ({ id, method: "study" as const, at });
-    const tracker = [{ passEvents: [pass("a", "2026-12-09T10:00:00.000Z"), pass("b", "2026-12-08T10:00:00.000Z")] }];
-    expect(trackerPassesSince(tracker, Date.parse("2026-12-09T00:00:00.000Z"), NOW.getTime())).toBe(1);
+    const tracker = [{ id: "row-a", passEvents: [pass("a", "2026-12-09T10:00:00.000Z"), pass("b", "2026-12-08T10:00:00.000Z")] }];
+    expect(trackerPassesSince(tracker, ["row-a"], Date.parse("2026-12-09T00:00:00.000Z"), NOW.getTime())).toBe(1);
     // A pass dated after now, or with no readable time, never finishes a course block.
-    const later = [{ passEvents: [pass("future", new Date(NOW.getTime() + 3_600_000).toISOString()), pass("unreadable", "zz-invalid")] }];
-    expect(trackerPassesSince(later, NOW.getTime() - 3_600_000, NOW.getTime())).toBe(0);
-    expect(trackerPassesSince([{ passEvents: [pass("now", NOW.toISOString())] }], NOW.getTime() - 1, NOW.getTime())).toBe(1);
+    const later = [{ id: "row-a", passEvents: [pass("future", new Date(NOW.getTime() + 3_600_000).toISOString()), pass("unreadable", "zz-invalid")] }];
+    expect(trackerPassesSince(later, ["row-a"], NOW.getTime() - 3_600_000, NOW.getTime())).toBe(0);
+    expect(trackerPassesSince([{ id: "row-a", passEvents: [pass("now", NOW.toISOString())] }], ["row-a"], NOW.getTime() - 1, NOW.getTime())).toBe(1);
+  });
+
+  describe("course work counts a pass on its own rows only", () => {
+    // Invented rows: the block names a1 and a2, the course's Week 2. Every other row is another week, course or term.
+    const JOINED = NOW.getTime() - 3_600_000;
+    const pass = (id: string, when: string | number = JOINED + 1_000) => ({ id, method: "study" as const, at: typeof when === "number" ? new Date(when).toISOString() : when });
+    const row = (id: string, path: string, passEvents: Array<ReturnType<typeof pass>> = []): TrackerItem => ({
+      id, path, label: `Invented ${id}`, kind: "Lecture", passes: passEvents.length, ankiPasses: 0, yield: "none", updated: at(2), passEvents,
+    } as TrackerItem);
+    const rows = (patch: Record<string, Array<ReturnType<typeof pass>>> = {}, extra: TrackerItem[] = []): TrackerItem[] => [
+      row("a1", "Term 1/AAA 100/GOER/Week 2", patch.a1), row("a2", "Term 1/AAA 100/GOER/Week 2", patch.a2),
+      row("a3", "Term 1/AAA 100/GOER/Week 2", patch.a3), row("week-3", "Term 1/AAA 100/GOER/Week 3", patch["week-3"]),
+      row("course-b", "Term 1/BBB 100/GOER/Week 2", patch["course-b"]), row("term-2", "Term 2/AAA 100/GOER/Week 2", patch["term-2"]),
+      ...extra,
+    ];
+    const course = (trackerIds?: unknown): PlannedBlock => ({
+      ...block("course", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" }),
+      ...(trackerIds === undefined ? {} : { trackerIds: trackerIds as string[] }), id: "course@1", addedAt: JOINED,
+    });
+    const status = (tracker: TrackerItem[], planned: PlannedBlock = course(["a1", "a2"])) => blockProgress(planned, buildStudyRecord([], NOW),
+      context({ passesSince: (since, ids) => trackerPassesSince(tracker, ids, since, NOW.getTime()) })).status;
+
+    it("is done once one of its rows is passed, at or after it joined", () => {
+      expect(status(rows())).toBe("open");
+      expect(status(rows({ a1: [pass("p")] }))).toBe("done");
+      expect(status(rows({ a2: [pass("p", JOINED)] }))).toBe("done");
+      // The same instant, written with another offset.
+      expect(status(rows({ a2: [pass("p", new Date(JOINED).toISOString().replace("Z", "+00:00"))] }))).toBe("done");
+      expect(status(rows({ a1: [pass("p")], a2: [pass("q")] }))).toBe("done");
+    });
+
+    it("stays open for a pass anywhere else, or one it cannot place", () => {
+      for (const elsewhere of ["a3", "week-3", "course-b", "term-2"]) expect(status(rows({ [elsewhere]: [pass("p")] })), elsewhere).toBe("open");
+      expect(status(rows({ a1: [pass("p", JOINED - 1)] }))).toBe("open");
+      expect(status(rows({ a1: [pass("p", NOW.getTime() + 60_000)] }))).toBe("open");
+      expect(status(rows({ a1: [pass("p", "zz-invalid")] }))).toBe("open");
+      // A row that is gone, or whose id another row now shares, cannot be told apart.
+      expect(status(rows().filter(item => item.id !== "a1"), course(["a1"]))).toBe("open");
+      expect(status(rows({ a1: [pass("p")] }, [row("a1", "Term 1/AAA 100/GOER/Week 2")]), course(["a1"]))).toBe("open");
+      expect(status(rows({ a1: [pass("p")] }, [row("a1", "Term 2/CCC 100/DERS/Week 1")]), course(["a1"]))).toBe("open");
+    });
+
+    it("stays open when it names no rows it can use, while the rest of the saved day is still read", () => {
+      const everywhere = rows(Object.fromEntries(["a1", "a2", "a3", "week-3", "course-b", "term-2"].map(id => [id, [pass(`p-${id}`)]])));
+      for (const unusable of [undefined, "a1", [], [""], ["  "], [1], [null], [{ id: "a1" }], { 0: "a1" }]) {
+        expect(courseRows(course(unusable)), JSON.stringify(unusable)).toBeUndefined();
+        expect(status(everywhere, course(unusable)), JSON.stringify(unusable)).toBe("open");
+        const saved = { ...createDayPlan([], 60, "2026-12-09", JOINED, GUEST), blocks: [course(unusable), { ...block("p", 5), id: "p@1", addedAt: JOINED }] };
+        expect(parseDayPlan(JSON.stringify(saved), "2026-12-09", GUEST)?.blocks.map(entry => entry.id)).toEqual(["course@1", "p@1"]);
+      }
+    });
+
+    it("keeps its rows through saving, replanning and adding a block", () => {
+      const tracker = [
+        row("worked", "Term 1/AAA 100/GOER/Week 1", [pass("w", at(1))]),
+        ...rows(),
+        // Two rows share this id, so neither is named.
+        row("shared", "Term 1/AAA 100/GOER/Week 2"), row("shared", "Term 1/AAA 100/GOER/Week 9"),
+      ];
+      const candidates = candidateBlocks(workspace({ tracker }), buildStudyRecord([], NOW), null, assumed, NOW);
+      expect(candidates).toEqual([expect.objectContaining({ kind: "continue-course", title: "Continue GOER, Week 2", trackerIds: ["a1", "a2", "a3"] })]);
+      const plan = createDayPlan(candidates, 60, "2026-12-09", JOINED, GUEST);
+      const read = parseDayPlan(JSON.stringify(plan), "2026-12-09", GUEST)!;
+      expect(read.blocks[0]).toMatchObject({ id: `${candidates[0].id}@${JOINED}`, trackerIds: ["a1", "a2", "a3"] });
+      const passed = [...tracker.filter(item => item.id !== "a2"), row("a2", "Term 1/AAA 100/GOER/Week 2", [pass("p")])];
+      const progress = new Map(read.blocks.map(entry => [entry.id, blockProgress(entry, buildStudyRecord([], NOW),
+        context({ passesSince: (since, ids) => trackerPassesSince(passed, ids, since, NOW.getTime()) }))]));
+      expect(progress.get(read.blocks[0].id)?.status).toBe("done");
+      const replanned = replanDay(read, candidates, 60, progress, JOINED + 5_000);
+      expect(replanned.blocks[0]).toEqual(read.blocks[0]);
+      const added = addNextBlock({ ...read, blocks: [] }, candidates, JOINED + 6_000);
+      expect(added?.blocks[0]).toMatchObject({ trackerIds: ["a1", "a2", "a3"] });
+    });
   });
 
   it("takes questions already in today's plan out of new blocks, until one is answered wrong", () => {

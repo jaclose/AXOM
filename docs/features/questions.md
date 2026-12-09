@@ -119,7 +119,10 @@ in progress and whether a course block is done. The course step offers only rows
 course last worked in: the same term and course folders before the module, in any letter
 case, and the same module however it is spelled (`trackerCourse`). A module of the same
 name elsewhere is another course, rows filed under the module alone are never joined
-with filed ones, and a row with no week is in no course. New questions come from that
+with filed ones, and a row with no week is in no course. A course block names the rows it
+offers by ID (`trackerIds`, leaving out an ID two rows share), and only a pass on one of
+them after the block joined finishes it; a block saved without them stays open and asks
+for a replan. New questions come from that
 course only when the catalog proves which course it is (`trackerCourseOwner`: one course
 of the row's term teaches the module, as in the Course Tracker's week view), and only
 questions the Course Tracker counts toward it: their own or their collection's course, else

@@ -14,7 +14,7 @@
 // the earlier local storage kept; nothing is written to the workspace.
 // ===========================================================================
 import type { NoctyriumState, TrackerItem } from "./types";
-import { buildStudyPlan, type ActiveRun, type StudyActionKind } from "./studyPlan";
+import { buildStudyPlan, singleTrackerIds, type ActiveRun, type StudyActionKind } from "./studyPlan";
 import { countedTime, revisitQueue, STUDY_BLOCK_LIMIT, type StudyRecord } from "./studyRecord";
 import { median } from "./learning-intelligence/attempts";
 import { quizRecoveryOwnerSuffix, sameQuizRecoveryOwner, type QuizRecoveryOwner } from "./quizRecovery";
@@ -52,6 +52,11 @@ export interface DayBlock {
   questionIds?: string[];
   /** Blocks that open a page instead: an unfinished run or course work. */
   route?: "questions" | "tracker";
+  /**
+   * Course work names its Course Tracker rows, by id: only a pass on one of
+   * them finishes it. A block saved without them stays open until replanned.
+   */
+  trackerIds?: string[];
   actionLabel: string;
 }
 
@@ -101,7 +106,7 @@ export function candidateBlocks(state: NoctyriumState, record: StudyRecord, acti
     : {
       id: action.id, kind: action.kind, title: action.title, reason: action.reason, actionLabel: action.actionLabel,
       minutes: action.kind === "resume-run" ? questionMinutes(activeRun?.total ?? 1, pace) : COURSE_BLOCK_MINUTES,
-      route: action.launch.route,
+      route: action.launch.route, ...(action.trackerIds ? { trackerIds: [...action.trackerIds] } : {}),
     });
   // Due reviews are the one kind the next-step engine leaves out. They go after misses and before new work.
   const claimed = new Set(blocks.flatMap(block => block.questionIds ?? []));
@@ -204,15 +209,16 @@ export interface BlockProgress {
 export interface ProgressContext {
   skipped: ReadonlySet<string>;
   activeRun: ActiveRun | null;
-  /** Course passes recorded at or after a moment. */
-  passesSince: (at: number) => number;
+  /** Course passes recorded at or after a moment on the named Course Tracker rows. */
+  passesSince: (at: number, rowIds: readonly string[]) => number;
 }
 
 /**
  * Where a block stands, read from the record: a practice block is done when
  * none of its questions is left to answer, an unfinished run when no run is
- * saved any more, and course work when a course pass is recorded after the
- * block joined the plan.
+ * saved any more, and course work when a pass on one of its own rows is
+ * recorded after the block joined the plan. Course work that names no rows
+ * it can use stays open.
  */
 export function blockProgress(block: PlannedBlock, record: StudyRecord, context: ProgressContext): BlockProgress {
   if (block.questionIds) {
@@ -223,13 +229,32 @@ export function blockProgress(block: PlannedBlock, record: StudyRecord, context:
     const status: BlockStatus = context.skipped.has(block.id) ? "skipped" : remainingIds.length ? "open" : "done";
     return { status, answered, total: block.questionIds.length, remainingIds, missedIds };
   }
-  const finished = block.kind === "resume-run" ? !context.activeRun : context.passesSince(block.addedAt) > 0;
+  const rows = courseRows(block);
+  const finished = block.kind === "resume-run" ? !context.activeRun : rows ? context.passesSince(block.addedAt, rows) > 0 : false;
   return { status: context.skipped.has(block.id) ? "skipped" : finished ? "done" : "open", answered: 0, total: 0, remainingIds: [], missedIds: [] };
 }
 
-/** Course passes recorded at or after `at`, across the whole tracker, by the study record's time rule (never after now). */
-export function trackerPassesSince(tracker: readonly Pick<TrackerItem, "passEvents">[], at: number, nowMs: number): number {
-  return tracker.reduce((count, item) => count + (item.passEvents ?? []).filter(event => (countedTime(event.at, nowMs) ?? -Infinity) >= at).length, 0);
+/**
+ * The rows a course block names, or undefined when it names none the reader
+ * can use: a block saved before blocks named their rows, or a damaged list.
+ * The saved plan itself is still read, so the rest of the day is kept.
+ */
+export function courseRows(block: Pick<DayBlock, "trackerIds">): readonly string[] | undefined {
+  const ids: unknown = block.trackerIds;
+  return Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === "string" && id.trim().length > 0) ? ids as string[] : undefined;
+}
+
+/**
+ * Course passes recorded at or after `at` on the named rows, by the study
+ * record's time rule (never after now). A row whose id another row shares is
+ * not counted, since the pass cannot be placed.
+ */
+export function trackerPassesSince(tracker: readonly Pick<TrackerItem, "id" | "passEvents">[], rowIds: readonly string[], at: number, nowMs: number): number {
+  const named = new Set(rowIds);
+  const single = singleTrackerIds(tracker);
+  return tracker.reduce((count, item) => named.has(item.id) && single.has(item.id)
+    ? count + (item.passEvents ?? []).filter(event => (countedTime(event.at, nowMs) ?? -Infinity) >= at).length
+    : count, 0);
 }
 
 /**

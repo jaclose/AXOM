@@ -13,6 +13,7 @@ import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } fr
 import { recordWorkspaceHydration, resetWorkspaceHydrationReceiptForTests } from "../../lib/workspaceHydrationReceipt";
 import { takeRecommendedPractice } from "../../lib/exam/practiceLaunch";
 import type { QuestionAttempt, QuestionRecord } from "../../lib/questions";
+import type { TrackerItem } from "../../lib/types";
 import { StudyReportPanel } from "../reports/StudyReportPanel";
 import { budgetLabel, TodayPlan } from "./TodayPlan";
 
@@ -311,6 +312,68 @@ describe("plan for today", () => {
     act(() => answerNow([only.id]));
     expect(screen.getByText(/Done for today: 1 block finished\./)).toBeTruthy();
     expect(screen.getByText(/Nothing else is waiting in your record/)).toBeTruthy();
+  });
+});
+
+describe("course work", () => {
+  // Invented rows: the course last worked in is Term 1/AAA 100/GOER, and Week 2 is its earliest unfinished week.
+  const row = (id: string, path: string, passedAt?: string): TrackerItem => ({
+    id, path, label: `Invented ${id}`, kind: "Lecture", passes: passedAt ? 1 : 0, ankiPasses: 0, yield: "none", updated: passedAt ?? ago(20),
+    ...(passedAt ? { passEvents: [{ id: `pass-${id}`, method: "study" as const, at: passedAt }] } : {}),
+  } as TrackerItem);
+  const courseRows = () => [
+    row("worked", "Term 1/AAA 100/GOER/Week 1", ago(1)),
+    row("a1", "Term 1/AAA 100/GOER/Week 2"), row("a2", "Term 1/AAA 100/GOER/Week 2"),
+    row("week-3", "Term 1/AAA 100/GOER/Week 3"), row("course-b", "Term 1/BBB 100/GOER/Week 2"), row("term-2", "Term 2/AAA 100/GOER/Week 2"),
+  ];
+  /** A pass recorded now on one row, the way the Course Tracker records one. */
+  const passNow = (id: string) => act(() => {
+    useStore.setState({ tracker: useStore.getState().tracker.map((item) => item.id === id ? { ...item, passes: item.passes + 1, updated: NOW.toISOString(),
+      passEvents: [...(item.passEvents ?? []), { id: `now-${id}`, method: "study" as const, at: NOW.toISOString() }] } : item) });
+  });
+  const courseBlock = () => blocks().find((item) => item.querySelector("h3")?.textContent === "Continue GOER, Week 2")!;
+
+  it("is done only after a pass on one of its own rows, and still knows its rows after a reload", async () => {
+    useStore.setState({ tracker: courseRows() });
+    const first = render(<TodayPlan />);
+    await settle();
+    expect(courseBlock().textContent).toContain("One 25 min focus sprint");
+    // Passes in a later week, another course and another term are not this block's work.
+    for (const elsewhere of ["week-3", "course-b", "term-2"]) passNow(elsewhere);
+    expect(courseBlock().className).not.toContain("done");
+    expect(courseBlock().getAttribute("aria-current")).toBe("step");
+    expect((await savedPlan()).blocks).toEqual([expect.objectContaining({ kind: "continue-course", trackerIds: ["a1", "a2"] })]);
+    first.unmount();
+    render(<TodayPlan />);
+    await settle();
+    expect(courseBlock().className).not.toContain("done");
+    passNow("a2");
+    expect(courseBlock().className).toContain("done");
+    expect(courseBlock().textContent).toContain("Done · a course pass is recorded");
+    cleanup();
+    render(<TodayPlan />);
+    await settle();
+    expect(courseBlock().className).toContain("done");
+  });
+
+  it("keeps course work saved without its rows open whatever is passed, and names the rows once replanned", async () => {
+    useStore.setState({ tracker: courseRows() });
+    const joined = NOW.getTime() - 60_000;
+    await writeSaved({ version: 2, owner: localOwner(), dayKey: today(), budget: 60, skipped: [], blocks: [{
+      id: `continue-course:goer:2@${joined}`, kind: "continue-course", title: "Continue GOER, Week 2", reason: "Invented earlier reason.",
+      minutes: 25, route: "tracker", actionLabel: "Open Course Tracker", addedAt: joined }] });
+    render(<TodayPlan />);
+    await settle();
+    expect(courseBlock().textContent).toContain("One 25 min focus sprint · Replan so AXOM can mark it done");
+    passNow("a1");
+    expect(courseBlock().className).not.toContain("done");
+    await press(screen.getByRole("button", { name: "Replan from your record now" }));
+    // The fresh block names the row still not started, so the pass made before it does not finish it.
+    expect((await savedPlan()).blocks).toEqual([expect.objectContaining({ kind: "continue-course", trackerIds: ["a2"] })]);
+    expect(courseBlock().className).not.toContain("done");
+    expect(courseBlock().textContent).not.toContain("Replan so AXOM");
+    passNow("a2");
+    expect(courseBlock().className).toContain("done");
   });
 });
 
