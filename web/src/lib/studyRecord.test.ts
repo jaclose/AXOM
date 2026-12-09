@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildStudyRecord, countedAttemptEvents, groupPerformance, questionsWithOwnId, revisitBlock, revisitQueue, STUDY_BLOCK_LIMIT, studyDay,
+  buildStudyRecord, countedAnswerSeconds, countedAttemptEvents, groupPerformance, questionsWithOwnId, revisitBlock, revisitQueue, STUDY_BLOCK_LIMIT, studyDay,
   studyPeriod, summarizePeriod,
 } from "./studyRecord";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
@@ -112,6 +112,32 @@ describe("one reading for every screen", () => {
         .toEqual(record.answers.map(answer => [answer.questionId, answer.at, answer.exposure]));
       expect(new Set(record.answers.map(answer => answer.exposure))).toEqual(new Set([1, 2]));
     }
+  });
+
+  it("reads every answer's time one way for Reports and the next step, and leaves stored times as they were", () => {
+    const stray: unknown[] = [60, 0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -60, "90", true, null, undefined, 99_999, 3600, 30.5];
+    const questions = stray.map((seconds, index) => question([{ status: index % 2 ? "correct" : "incorrect", at: at(0, 8), timeSpentSeconds: seconds as number }]));
+    // A held question's answer counts for time too; a later-dated answer, a shared ID and a blank ID count for nothing.
+    questions.push(
+      question([{ status: "incorrect", at: at(0, 9), timeSpentSeconds: 45 }], { needsReview: true }),
+      question([{ status: "correct", at: new Date(NOW.getTime() + 3_600_000).toISOString(), timeSpentSeconds: 50 }]),
+      question([{ status: "correct", at: at(0, 9), timeSpentSeconds: 55 }], { id: "shared" }),
+      question([{ status: "correct", at: at(0, 9), timeSpentSeconds: 55 }], { id: "shared" }),
+      question([{ status: "correct", at: at(0, 9), timeSpentSeconds: 65 }], { id: " " }),
+    );
+    const before = structuredClone(questions);
+    const record = buildStudyRecord(questions, NOW);
+    const events = countedAttemptEvents(questions, NOW);
+    // A finite number of seconds above zero, at most an hour; anything else is no time.
+    const expected = [60, ...Array<undefined>(9).fill(undefined), 3600, 3600, 30.5, 45];
+    expect(record.answers.map(answer => answer.seconds)).toEqual(expected);
+    expect(events.map(event => event.seconds)).toEqual(expected);
+    expect(countedAnswerSeconds(Number.MIN_VALUE)).toBe(Number.MIN_VALUE);
+    // Every answer still counts, scored and numbered as before, and nothing stored changed.
+    expect(events.map(event => [event.questionId, event.correct, event.exposure]))
+      .toEqual(record.answers.map(answer => [answer.questionId, answer.correct, answer.exposure]));
+    expect(record.answers).toHaveLength(14);
+    expect(questions).toEqual(before);
   });
 
   it("reads one day exactly as the period summary does", () => {

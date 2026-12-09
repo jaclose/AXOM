@@ -43,11 +43,13 @@ context survives tab navigation, but not a full reload; reopening the collection
 recomputes its current gaps. Cancelling recovery does not delete imported work.
 
 Reports, Productivity and the Dashboard read answers through one study record,
-`lib/studyRecord.ts`, so every screen counts the same answers the same way. An answer
-is right when it was right, guessed or not; how sure the learner was is kept apart.
-Volume counts every answer, repeats included. Accuracy, weak areas and the revisit
-list read practice-ready questions only. Reports opens on the **Study report**: Today,
-7 days, 30 days or All time, with answered, correct (repeats included, with the change
+`lib/studyRecord.ts`, so every screen counts the same answers the same way. An answer is
+right when it was right, guessed or not; how sure the learner was is kept apart. Volume
+counts every answer, repeats included. An answer's time counts when it is a finite
+number of seconds above zero, at most an hour (`countedAnswerSeconds`); any other time
+is no time, and the answer itself still counts. Accuracy, weak areas and the revisit
+list read practice-ready questions only. Reports opens on the **Study report**: Today, 7
+days, 30 days or All time, with answered, correct (repeats included, with the change
 against the period before), first try and typical time per answer. Weak areas group by
 module, system, topic or source and rank by the Wilson 95% lower bound after 5 scored
 answers in the period. Revisit now orders sure-but-wrong, missed, due, shaky, then
@@ -90,15 +92,17 @@ the study record. "Finish the block you started" reads only this owner's unfinis
 With nothing to plan (nothing answered and no course in progress) it hands over to Up
 next. The next-step engine (`lib/studyPlan.ts`) reads answers through the study record
 (`countedAttemptEvents`): only records with their own ID, never an answer dated later
-than now or unreadable, ordered by time whatever offset the time is written with, and
+than now or unreadable, ordered by time whatever offset the time is written with,
 numbered by exposure as the record numbers them, answers at the same instant in the
-record's order. Course passes and card reviews follow the same time rule (`countedTime`)
-wherever the plan reads them: today's counts, the course in progress and whether a
-course block is done. "Recorded by AXOM today" is the Study report's own day
-(`studyDay`): every answer, then accuracy over scored answers to practice-ready
-questions, so held keys and shared IDs read the same on both screens. Tests:
-`studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`, `dayPlanStore.test.ts`,
-`StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`, `e2e/productivity-plan-tabs.spec.ts`.
+record's order, and timed by the record's rule, so the pace of the next step and of the
+day never reads a time Reports leaves out. Course passes and card reviews follow the
+same time rule (`countedTime`) wherever the plan reads them: today's counts, the course
+in progress and whether a course block is done. "Recorded by AXOM today" is the Study
+report's own day (`studyDay`): every answer, then accuracy over scored answers to
+practice-ready questions, so held keys and shared IDs read the same on both screens.
+Tests: `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`,
+`dayPlanStore.test.ts`, `StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`,
+`e2e/productivity-plan-tabs.spec.ts`.
 
 **Practice by module** and the Dashboard widget read the bank through
 `lib/qbankReport.ts`. Only

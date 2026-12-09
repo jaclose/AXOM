@@ -108,6 +108,24 @@ describe("study plan", () => {
     expect(enough.actions[0]).toMatchObject({ kind: "retry-missed", minutes: 2 });
   });
 
+  it("reads answer times as the study record does, so a stray time never sets or skews the pace", () => {
+    const misses = [question("m1", {}, [wrong(1)]), question("m2", {}, [wrong(1)])];
+    const retry = (times: unknown[]) => buildStudyPlan(workspace({ questions: [
+      ...times.map((seconds, index) => question(`t-${index}`, {}, [right(index + 2, { timeSpentSeconds: seconds as number })])), ...misses,
+    ] }), NOW).actions[0];
+    // An answer counts for an hour at most: two retries after six very long answers take two hours, not 55.
+    expect(retry(Array(6).fill(99_999))).toMatchObject({ kind: "retry-missed", minutes: 120 });
+    expect(retry([60, 120, 3600, 7200, 9000, 99_999])).toMatchObject({ kind: "retry-missed", minutes: 120 });
+    // A time that is not a finite number of seconds above zero is no time, so six of them never meet the floor of six.
+    for (const stray of [Number.POSITIVE_INFINITY, Number.NaN, 0, -60, "60", true, null]) {
+      expect(retry(Array(6).fill(stray))).toMatchObject({ kind: "retry-missed", minutes: undefined });
+    }
+    expect(retry([60, 60, 60, 60, 60, Number.POSITIVE_INFINITY])).toMatchObject({ kind: "retry-missed", minutes: undefined });
+    // Six valid times among stray ones set the pace: a median of 135 seconds, so two retries take about 5 minutes.
+    expect(retry([60, 0, Number.NaN, Number.POSITIVE_INFINITY, -1, "90", true, null, undefined, 90, 120, 150, 180, 210]))
+      .toMatchObject({ kind: "retry-missed", minutes: 5 });
+  });
+
   it("offers flagged questions last and keeps the plan to four actions", () => {
     const plan = buildStudyPlan(workspace({
       tracker: [row("done", "T5/GOER/Week 1", { passes: 1, updated: daysAgo(1) }), row("next", "T5/GOER/Week 2")],

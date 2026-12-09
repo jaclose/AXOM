@@ -32,6 +32,16 @@ export const STUDY_MIN_RANKED = 5;
 export const STUDY_BLOCK_LIMIT = 20;
 /** One answer never counts for more than an hour of time. */
 const MAX_ANSWER_SECONDS = 60 * 60;
+
+/**
+ * An answer's recorded time as every study screen reads it: a finite number
+ * of seconds above zero, at most an hour. Anything else (zero, negative, not
+ * a number, infinite, text, true or false) is no time at all; the answer
+ * itself still counts. Stored attempts are not changed.
+ */
+export function countedAnswerSeconds(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(value, MAX_ANSWER_SECONDS) : undefined;
+}
 export const UNFILED_GROUP = "Unfiled";
 
 export interface StudyAnswer {
@@ -118,7 +128,8 @@ export function countedTime(at: string, nowMs: number): number | undefined {
  * The answers this record counts, as attempt events, for readers that work
  * from events (the next-step engine): records with their own ID, answers with
  * a readable time that is not after `now`, oldest first by time, numbered and
- * ordered exactly as the record numbers and orders its answers. Stored
+ * ordered exactly as the record numbers and orders its answers, with each
+ * answer's time read as the record reads it (`countedAnswerSeconds`). Stored
  * attempts are not changed.
  */
 export function countedAttemptEvents(questions: readonly QuestionRecord[], now: Date): AttemptEvent[] {
@@ -135,7 +146,7 @@ export function countedAttemptEvents(questions: readonly QuestionRecord[], now: 
     .map(({ event }) => {
       const exposure = (exposures.get(event.questionId) ?? 0) + 1;
       exposures.set(event.questionId, exposure);
-      return { ...event, exposure };
+      return { ...event, exposure, seconds: countedAnswerSeconds(event.seconds) };
     });
 }
 
@@ -158,7 +169,7 @@ export function buildStudyRecord(
       const at = readableTime(event.at);
       if (at === undefined) continue;
       if (at > nowMs) { future += 1; continue; }
-      const seconds = event.seconds && event.seconds > 0 ? Math.min(event.seconds, MAX_ANSWER_SECONDS) : undefined;
+      const seconds = countedAnswerSeconds(event.seconds);
       answers.push({
         questionId: question.id, at, day: isoDate(new Date(at)), exposure: 0,
         ...(event.correct === undefined ? {} : { correct: event.correct }),

@@ -51,6 +51,13 @@ describe("plan for today", () => {
     expect(dayPace(six)).toEqual({ seconds: 65, measured: true });
   });
 
+  it("takes the day's pace from times the record can count, at most an hour an answer", () => {
+    const timedAs = (times: unknown[]) => buildStudyRecord(times.map((seconds, index) => question(`t${index}`, [right(1, { timeSpentSeconds: seconds as number })])), NOW);
+    expect(dayPace(timedAs(Array(6).fill(99_999)))).toEqual({ seconds: 3600, measured: true });
+    for (const stray of [Number.POSITIVE_INFINITY, Number.NaN, 0, -60, "60", true, null]) expect(dayPace(timedAs(Array(6).fill(stray)))).toEqual(assumed);
+    expect(dayPace(timedAs([60, 60, 60, 60, 60, "60"]))).toEqual(assumed);
+  });
+
   it("orders blocks by what matters most and adds due reviews after misses, each question once", () => {
     const state = workspace({ questions: [
       question("sure", [wrong(2, { certainty: "sure" })]),
