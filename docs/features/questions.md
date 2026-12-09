@@ -81,7 +81,8 @@ change and two tabs opening it at once keep one plan. Other tabs hear of a save 
 `axom.dayPlan` broadcast channel, which carries only the key. A page still on an earlier
 day, such as a tab left open overnight, reads and writes only that day's plan, so it
 never changes a later day's. Each owner's newest seven study days are kept; opening a
-day removes older ones. A fresh plan never replaces a saved copy that fits, and a copy
+day removes older ones, but never the day being opened, so a page opening a day older
+than all seven keeps that day as an eighth. A fresh plan never replaces a saved copy that fits, and a copy
 from another tab that does not fit this day or workspace is left alone until the learner
 changes something here, so two tabs never take turns replacing each other. A plan the
 reader would refuse is never written. When a save fails, the panel keeps the change on

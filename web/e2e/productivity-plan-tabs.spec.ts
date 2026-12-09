@@ -180,6 +180,80 @@ test("Plan for today keeps a change it could not save when another tab saves, an
   expect(errors).toEqual([]);
 });
 
+/** Every key and value in the plan's database, as another tab of the same site reads them. */
+function readPlans(tab: Page) {
+  return tab.evaluate(() => new Promise<Record<string, string>>((resolve, reject) => {
+    const request = indexedDB.open("axom-day-plan");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const store = db.transaction("plans", "readonly").objectStore("plans");
+      const keys = store.getAllKeys();
+      const values = store.getAll();
+      store.transaction.oncomplete = () => { db.close(); resolve(Object.fromEntries(keys.result.map((key, index) => [String(key), String(values.result[index])]))); };
+      store.transaction.onabort = () => { db.close(); reject(store.transaction.error); };
+    };
+  }));
+}
+
+/** Writes and removes plan copies in one transaction, as a tab still on the earlier build that kept one copy per owner would. */
+function writePlans(tab: Page, puts: Record<string, string>, removals: string[] = []) {
+  return tab.evaluate(([entries, removed]) => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open("axom-day-plan");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const store = db.transaction("plans", "readwrite").objectStore("plans");
+      for (const key of removed) store.delete(key);
+      for (const [key, value] of Object.entries(entries)) store.put(value, key);
+      store.transaction.oncomplete = () => { db.close(); resolve(); };
+      store.transaction.onabort = () => { db.close(); reject(store.transaction.error); };
+    };
+  }), [puts, removals] as const);
+}
+
+test("Plan for today keeps the copy an earlier build saved for another day, and carries one saved for today over once", async ({ page, context }) => {
+  const errors: string[] = [];
+  watchErrors(page, errors);
+  await seedOnboarded(page);
+  await seedMisses(page);
+  await page.goto("/#productivity");
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(3);
+  // Another tab of the site without this build's page in it stands in for a tab still on the earlier build.
+  const earlierBuild = await context.newPage();
+  await earlierBuild.goto("/version.json");
+  const before = await readPlans(earlierBuild);
+  const [todayKey] = Object.keys(before);
+  expect(Object.keys(before)).toEqual([todayKey]);
+  const ownerKey = todayKey.slice(0, todayKey.indexOf(":day:"));
+  const today = JSON.parse(before[todayKey]) as { dayKey: string; blocks: Array<{ id: string }>; skipped: string[] };
+  const next = new Date(`${today.dayKey}T12:00:00`);
+  next.setDate(next.getDate() + 1);
+  const tomorrow = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
+
+  // Its one copy per owner holds tomorrow's plan with a block skipped. Opening today keeps it exactly as it was.
+  const forTomorrow = JSON.stringify({ ...today, dayKey: tomorrow, skipped: [today.blocks[0].id] });
+  await writePlans(earlierBuild, { [ownerKey]: forTomorrow });
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(3);
+  await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(0);
+  expect(await readPlans(earlierBuild)).toEqual({ ...before, [ownerKey]: forTomorrow });
+
+  // Now it holds today's plan with that block skipped, and this build has no copy of today: the plan is carried over and the copy removed with it.
+  await writePlans(earlierBuild, { [ownerKey]: JSON.stringify({ ...today, skipped: [today.blocks[0].id] }) }, [todayKey]);
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(2);
+  const after = await readPlans(earlierBuild);
+  expect(Object.keys(after)).toEqual([todayKey]);
+  expect(JSON.parse(after[todayKey]).skipped).toEqual([today.blocks[0].id]);
+  // A reload opens today's own copy; nothing is carried over again.
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
+  expect(await readPlans(earlierBuild)).toEqual(after);
+  expect(errors).toEqual([]);
+});
+
 test("Plan for today stops at 24 blocks, still opens after a reload, and says when a change could not be saved", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const errors: string[] = [];
