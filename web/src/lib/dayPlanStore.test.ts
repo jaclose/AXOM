@@ -47,6 +47,8 @@ const keep = (plan: DayPlanSnapshot | object, owner: DayPlanOwner = GUEST, day?:
   return rawStore("readwrite", store => store.put(JSON.stringify(plan), storedPlanKey(owner, day ?? (typeof named === "string" ? named : DAY))));
 };
 const storedKeys = async () => (await rawStore("readonly", store => store.getAllKeys())).map(String).sort();
+/** The saved values for `keys`, exactly as stored. */
+const storedBytes = (keys: readonly string[]) => Promise.all(keys.map(key => rawStore("readonly", store => store.get(key))));
 
 /** Every write of the plan from here on fails as the browser reports it: refused at once, or the transaction aborted at commit. */
 function refuseWrites(how: "at once" | "at commit" = "at once") {
@@ -451,18 +453,50 @@ describe("a page still on an earlier study day", () => {
     for (const day of days) await keep({ ...threeBlocks(), dayKey: day });
     await keep({ ...threeBlocks(ACCOUNT_A), dayKey: "2026-10-01" }, ACCOUNT_A);
     const before = await storedKeys();
+    const bytes = await storedBytes(before);
     const start = threeBlocks(GUEST, 20);
     for (const how of ["at once", "at commit"] as const) {
       const refused = refuseWrites(how);
       expect(await openDayPlan(DAY, GUEST, start, always)).toEqual({ plan: start, saved: false, wrote: false });
       refused.mockRestore();
       expect(await storedKeys()).toEqual(before);
+      expect(await storedBytes(before)).toEqual(bytes);
     }
     // The page saves its plan with its next change, and the change removes nothing: eight days are kept until a day opens.
     expect(await changeDayPlan(one(start, skip("a@20")), always)).toMatchObject({ saved: true, wrote: true });
     expect(await storedKeys()).toEqual([...before, storedPlanKey(GUEST, DAY)].sort());
+    expect(await storedBytes(before)).toEqual(bytes);
     expect(await openDayPlan(DAY, GUEST, null, always)).toMatchObject({ plan: { skipped: ["a@20"] }, saved: true, wrote: false });
     expect(await storedKeys()).toEqual([...days.slice(1), DAY].map(day => storedPlanKey(GUEST, day)).concat(storedPlanKey(ACCOUNT_A, "2026-10-01")).sort());
+  });
+
+  it("removes nothing, byte for byte, when an opening with nothing to plan fails as it commits, and keeps the newest seven at the next", async () => {
+    const days = Array.from({ length: 9 }, (_, index) => `2026-11-${String(20 + index).padStart(2, "0")}`);
+    for (const day of days) await keep({ ...threeBlocks(), dayKey: day });
+    await keep({ ...threeBlocks(ACCOUNT_A), dayKey: "2026-10-01" }, ACCOUNT_A);
+    const before = await storedKeys();
+    const bytes = await storedBytes(before);
+    const byKey = new Map(before.map((key, index) => [key, bytes[index]]));
+    // The transaction ends without saving once its first removal is made, as when the device fails as it commits.
+    const remove = FakeObjectStore.prototype.delete;
+    let aborted = 0;
+    const failing = vi.spyOn(FakeObjectStore.prototype, "delete").mockImplementation(function (this: IDBObjectStore, query: IDBValidKey | IDBKeyRange) {
+      const request = remove.call(this, query);
+      const transaction = this.transaction;
+      if (this.name === DAY_PLAN_STORE) request.addEventListener("success", () => { aborted += 1; transaction.abort(); });
+      return request;
+    });
+    // A day with nothing to plan leaves nothing unsaved on the page, so the opening reads the same either way.
+    expect(await openDayPlan(DAY, GUEST, null, always)).toEqual({ plan: null, saved: true, wrote: false });
+    failing.mockRestore();
+    expect(aborted).toBe(1);
+    expect(await storedKeys()).toEqual(before);
+    expect(await storedBytes(before)).toEqual(bytes);
+    // Opened again, it commits: the newest seven and the other owner's plan stay byte for byte.
+    expect(await openDayPlan(DAY, GUEST, null, always)).toEqual({ plan: null, saved: true, wrote: false });
+    const kept = [...days.slice(-KEPT_PLAN_DAYS).map(day => storedPlanKey(GUEST, day)), storedPlanKey(ACCOUNT_A, "2026-10-01")].sort();
+    expect(await storedKeys()).toEqual(kept);
+    expect(await storedBytes(kept)).toEqual(kept.map(key => byKey.get(key)));
   });
 
   it.each([

@@ -35,9 +35,11 @@ development and full verification of a 30k+ question study page.
   new questions claim it only when the catalog proves it, a course block finishes only
   on a pass on one of its own rows, and a practice block only once all its questions are
   answered (APEX). Only saved plans count among the newest seven days kept (FORGE R580).
-  The AEGIS privacy finding, the rollback contract (FORGE R575) and the retention policy
-  itself (FORGE R580 to R582) stay open for JD. Typecheck, lint, 6,641 unit tests (37
-  skipped) and the 9 plan browser cases pass.
+  Exports and complete backups hold no plan; local safety backups can hold one an earlier
+  build left in local storage (keeping it out is for JD and the save lane). The AEGIS
+  privacy finding, the rollback contract (FORGE R575) and the retention policy itself
+  (FORGE R580 to R583) stay open for JD. Typecheck, lint, 6,644 unit tests (37 skipped)
+  and the 10 plan browser cases pass.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs

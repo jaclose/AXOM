@@ -348,6 +348,68 @@ test("Plan for today removes no saved day for a page whose study day changes as 
   expect(errors).toEqual([]);
 });
 
+test("Plan for today keeps the newest seven saved days when it opens a day with nothing to plan, and removes none when that opening fails as it commits", async ({ page, context }) => {
+  const errors: string[] = [];
+  watchErrors(page, errors);
+  await seedOnboarded(page);
+  await seedMisses(page);
+  await page.goto("/#productivity");
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(3);
+  const reader = await context.newPage();
+  await reader.goto("/version.json");
+  const saved = await readPlans(reader);
+  const [todayKey] = Object.keys(saved);
+  expect(Object.keys(saved)).toEqual([todayKey]);
+  const ownerKey = todayKey.slice(0, todayKey.indexOf(":day:"));
+  const today = JSON.parse(saved[todayKey]) as { dayKey: string };
+  const dayKeyOf = (day: string) => `${ownerKey}:day:${day}`;
+
+  // The questions go, so today has nothing left to plan. Nine earlier days are saved, and today's plan is gone.
+  await page.evaluate(() => { location.hash = "#dashboard"; });
+  await expect(plan(page)).toHaveCount(0);
+  await page.evaluate(async () => {
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ useStore: { setState: (patch: { questions: never[] }) => unknown }; flushVault: () => Promise<void> }> }).__AXOM_DEV__;
+    dev.useStore.setState({ questions: [] });
+    await dev.flushVault();
+  });
+  const older = Array.from({ length: 9 }, (_, index) => shiftDay(today.dayKey, index - 30));
+  const nine = Object.fromEntries(older.map(day => [dayKeyOf(day), JSON.stringify({ ...today, dayKey: day })]));
+  await writePlans(reader, nine, [todayKey]);
+  expect(await readPlans(reader)).toEqual(nine);
+
+  // The first transaction that removes a saved day ends without saving once its removal is made, as when the device fails as it commits.
+  await page.evaluate(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    const fault = { aborted: 0 };
+    (window as unknown as { planFault: typeof fault }).planFault = fault;
+    IDBObjectStore.prototype.delete = function (this: IDBObjectStore, query: IDBValidKey | IDBKeyRange) {
+      const request = remove.call(this, query);
+      if (this.transaction.db.name === "axom-day-plan" && !fault.aborted) {
+        const transaction = this.transaction;
+        request.addEventListener("success", () => {
+          if (fault.aborted) return;
+          fault.aborted += 1;
+          transaction.abort();
+        });
+      }
+      return request;
+    };
+  });
+  await page.evaluate(() => { location.hash = "#productivity"; });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { planFault: { aborted: number } }).planFault.aborted)).toBe(1);
+  // Every saved day is still there, byte for byte, and nothing was saved for a day with nothing to plan.
+  expect(await readPlans(reader)).toEqual(nine);
+  await expect(plan(page)).toHaveCount(0);
+
+  // Opened again, the day commits: the newest seven stay byte for byte, and the day itself takes no place among them.
+  await page.reload({ waitUntil: "networkidle" });
+  const kept = older.slice(2).map(dayKeyOf);
+  await expect.poll(async () => Object.keys(await readPlans(reader)).sort()).toEqual([...kept].sort());
+  expect(await readPlans(reader)).toEqual(Object.fromEntries(kept.map(key => [key, nine[key]])));
+  await expect(plan(page)).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("Plan for today stops at 24 blocks, still opens after a reload, and says when a change could not be saved", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const errors: string[] = [];

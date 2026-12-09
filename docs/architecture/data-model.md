@@ -91,7 +91,10 @@ Plan for today is device-only and outside the workspace schema. It lives in its 
 seven days that have one are kept, and the day being opened even when it is older; only an
 opening removes plans, and a day with nothing saved takes no place), and each opening or change is one readwrite transaction on the newest copy
 of its own day. A page stops waiting after 20 seconds: a transaction it can still end
-writes nothing, and one already committing is waited for. Safety snapshots and portable exports do not hold it; plans that earlier
+writes nothing, and one already committing is waited for. Portable exports and complete
+backups never hold it. Safety snapshots never copy its database, but they copy this device's
+localStorage as it is, so they hold any plan an earlier version left there; restoring a
+snapshot puts back only the workspace. Plans that earlier
 versions kept in localStorage are read, never changed, and the single copy per owner an
 earlier build of the database kept is removed only in the transaction that carries it over
 to its own day; any other such copy is kept. A page that moved on changes nothing: inside

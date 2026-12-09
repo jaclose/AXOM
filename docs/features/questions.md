@@ -112,8 +112,10 @@ moved on to another owner or day changes nothing, not even the removal of old da
 when it moves on while its opening lists the saved days; a plan it saved before that stays
 saved. When
 the site's local storage cannot be reached at all, the plan still opens and saves, and
-the chosen time is simply not remembered. Local safety backups do not hold this database; a
-lost plan is drawn again from the study record.
+the chosen time is simply not remembered. Exports, complete backups and local safety backups
+never hold this database; a safety backup copies local storage as it is, so it can hold a
+plan an earlier version left there, and a restore puts back only the workspace
+([data model](../architecture/data-model.md)). A lost plan is drawn again from the study record.
 "Finish the block you started" reads only this owner's unfinished run. With nothing to
 plan (nothing answered and no course in progress) it hands over to Up next. The
 next-step engine (`lib/studyPlan.ts`) reads answers through the study record
