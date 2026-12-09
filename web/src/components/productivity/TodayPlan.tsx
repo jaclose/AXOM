@@ -4,7 +4,7 @@ import { useStore } from "../../lib/store";
 import { useClockNow } from "../../lib/clock";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { buildStudyRecord } from "../../lib/studyRecord";
-import { observedDay, readActiveRun } from "../../lib/studyPlan";
+import { observedDay, readActiveRun, recordedAttemptEvents } from "../../lib/studyPlan";
 import {
   addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, createDayPlan, DAY_BUDGETS, dayPace, lastDayBudget,
   MIN_TIMED_ANSWERS, planFitsRecord, readDayPlan, replanDay, saveDayPlan, trackerPassesSince, unclaimedBlocks,
@@ -74,7 +74,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   // A question answered wrong in its block is free again, so the plan can offer it as a retry.
   const released = useMemo(() => new Set([...progress.values()].flatMap(entry => entry.status === "skipped" ? [] : entry.missedIds)), [progress]);
   const later = useMemo(() => plan ? unclaimedBlocks(candidates, plan, released) : [], [plan, candidates, released]);
-  const observed = useMemo(() => observedDay(state, dayKey), [state, dayKey]);
+  const observed = useMemo(() => observedDay(state, dayKey, recordedAttemptEvents(state.questions ?? [], clock)), [state, dayKey, clock]);
   const context = capturePracticeLaunchContext(state.questions ?? []);
 
   function persist(next: DayPlanSnapshot) {

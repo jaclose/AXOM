@@ -120,7 +120,7 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
   const questions = state.questions ?? [];
   const tracker = state.tracker ?? [];
   const setsById = new Map((state.questionSets ?? []).map((set) => [set.id, set]));
-  const events = attemptEvents(questions);
+  const events = recordedAttemptEvents(questions, now);
   const lastScored = new Map<string, AttemptEvent>();
   for (const event of events) if (event.correct !== undefined) lastScored.set(event.questionId, event);
   const answeredIds = new Set(events.map((event) => event.questionId));
@@ -139,13 +139,15 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
     for (const entry of chosen) used.add(entry.question.id);
     return chosen;
   };
-  const newestAnswerFirst = (left: Scoped, right: Scoped) => (right.last?.at ?? "").localeCompare(left.last?.at ?? "");
+  // By time, not by text, so the same moment written with another offset sorts where it belongs.
+  const answeredAt = (entry: Scoped): number => entry.last ? Date.parse(entry.last.at) : 0;
+  const newestAnswerFirst = (left: Scoped, right: Scoped) => answeredAt(right) - answeredAt(left);
   /** Modules by how many entries they hold; ties go to the one missed most recently. */
   const byModule = (pool: readonly Scoped[]): Scoped[][] => {
     const groups = new Map<string, Scoped[]>();
     for (const entry of pool) groups.set(entry.moduleKey, [...(groups.get(entry.moduleKey) ?? []), entry]);
     return [...groups.values()].sort((left, right) => right.length - left.length
-      || (right[0].last?.at ?? "").localeCompare(left[0].last?.at ?? ""));
+      || answeredAt(right[0]) - answeredAt(left[0]));
   };
   const actions: StudyAction[] = [];
 
@@ -231,8 +233,23 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
   };
 }
 
+/**
+ * The answers the plan reads: those with a readable time that is not after
+ * `now`, oldest first by time. It is the study record's rule
+ * (`studyRecord.ts`), so the plan never counts an answer Reports leaves out.
+ * Stored attempts are not changed.
+ */
+export function recordedAttemptEvents(questions: readonly QuestionRecord[], now: Date): AttemptEvent[] {
+  const until = now.getTime();
+  return attemptEvents(questions)
+    .map((event) => ({ event, time: Date.parse(event.at) }))
+    .filter(({ time }) => Number.isFinite(time) && time <= until)
+    .sort((left, right) => left.time - right.time)
+    .map(({ event }) => event);
+}
+
 /** What the app itself recorded on one study day, kept apart from what the learner typed in. */
-export function observedDay(state: NoctyriumState, dayKey: string, events: readonly AttemptEvent[] = attemptEvents(state.questions ?? [])): ObservedDay {
+export function observedDay(state: NoctyriumState, dayKey: string, events: readonly AttemptEvent[] = recordedAttemptEvents(state.questions ?? [], new Date())): ObservedDay {
   const onDay = (at: string): boolean => {
     const time = Date.parse(at);
     return Number.isFinite(time) && localDateKey(new Date(time)) === dayKey;

@@ -158,3 +158,42 @@ describe("what AXOM saw today", () => {
     expect(observedDay(state, state.activeDayKey)).toEqual({ answered: 3, correct: 2, accuracy: 67, trackerPasses: 1, cardReviews: 1, observedMinutes: 68, reportedMinutes: 40 });
   });
 });
+
+describe("answers dated later than now or unreadable", () => {
+  // The study record's rule: such answers stay stored but are not read, and order is by time, not by text.
+  const at = (hoursFromNow: number) => new Date(NOW.getTime() + hoursFromNow * 3_600_000).toISOString();
+  const retryIds = (plan: ReturnType<typeof buildStudyPlan>) => plan.actions
+    .filter((action) => action.kind === "retry-missed" || action.kind === "sure-and-wrong")
+    .flatMap((action) => action.launch.type === "practice" ? action.launch.questionIds : []);
+
+  it("keeps a real miss when a later-dated answer would hide it, and counts only today's past answers", () => {
+    const state = workspace({ questions: [question("q", {}, [wrong(0, { at: at(-3) }), right(0, { at: at(1) })])] });
+    const plan = buildStudyPlan(state, NOW);
+    expect(retryIds(plan)).toEqual(["q"]);
+    expect(plan.observed).toMatchObject({ answered: 1, correct: 0 });
+  });
+
+  it("does not invent a retry from a later-dated or unreadable miss", () => {
+    const later = buildStudyPlan(workspace({ questions: [question("q", {}, [right(0, { at: at(-3) }), wrong(0, { at: at(1), certainty: "sure" })])] }), NOW);
+    expect(retryIds(later)).toEqual([]);
+    expect(later.observed).toMatchObject({ answered: 1, correct: 1 });
+    const unreadable = buildStudyPlan(workspace({ questions: [question("q", {}, [right(0, { at: at(-3) }), wrong(0, { at: "not-a-date" })])] }), NOW);
+    expect(retryIds(unreadable)).toEqual([]);
+    expect(unreadable.observed).toMatchObject({ answered: 1, correct: 1 });
+  });
+
+  it("still offers a question as new when its only answer is dated later", () => {
+    const plan = buildStudyPlan(workspace({ questions: [question("anchor", {}, [right(0, { at: at(-3) })]), question("q", {}, [right(0, { at: at(1) })])] }), NOW);
+    expect(plan.actions.find((action) => action.kind === "new-questions")?.launch).toMatchObject({ questionIds: ["q"] });
+  });
+
+  it("orders misses by time even when they are written with different offsets", () => {
+    // 13:00 at +02:00 is 11:00 UTC, an hour before the other miss, although its text sorts later.
+    const day = NOW.toISOString().slice(0, 10);
+    const plan = buildStudyPlan(workspace({ questions: [
+      question("earlier", {}, [wrong(0, { at: `${day}T13:00:00+02:00` })]),
+      question("later", {}, [wrong(0, { at: `${day}T12:00:00Z` })]),
+    ] }), NOW);
+    expect(retryIds(plan)).toEqual(["later", "earlier"]);
+  });
+});
