@@ -42,13 +42,37 @@ Deleted, changed or ambiguous collections require a fresh selection. Recovery
 context survives tab navigation, but not a full reload; reopening the collection
 recomputes its current gaps. Cancelling recovery does not delete imported work.
 
-Reports and the Dashboard read the bank through `lib/qbankReport.ts`. Only
+Reports, Productivity and the Dashboard read answers through one study record,
+`lib/studyRecord.ts`, so every screen counts the same answers the same way. An answer
+is right when it was right, guessed or not; how sure the learner was is kept apart.
+Volume counts every answer, repeats included. Accuracy, weak areas and the revisit
+list read practice-ready questions only. Reports opens on the **Study report**: Today,
+7 days, 30 days or All time, with answered, correct (repeats included, with the change
+against the period before), first try and typical time per answer. Weak areas group by
+module, system, topic or source and rank by the Wilson 95% lower bound after 5 scored
+answers in the period. Revisit now orders sure-but-wrong, missed, due, shaky, then
+flagged. Every practice button starts at most 20 questions it names.
+
+Productivity opens on **Plan for today** (`lib/dayPlan.ts`, `TodayPlan.tsx`). It fits
+the next-step engine's blocks and the due reviews to 30, 60, 90 or 120 minutes in
+priority order, at the learner's median timed answer, or 90 seconds a question (said
+on screen) until 6 answers are timed. The plan is a per-device snapshot for the study
+day (`axom.dayPlan.v1`): answers after a block was added move it forward without
+reshuffling, a question waits in one block at a time and comes back the same day only
+as a retry after a miss, blocks can be skipped and put back, and more waits behind
+"Add the next block". With nothing to plan (nothing answered and no course in progress)
+it hands over to Up next. Tests: `studyRecord.test.ts`, `dayPlan.test.ts`, `StudyReportPanel.test.tsx`,
+`TodayPlan.test.tsx`.
+
+**Practice by module** and the Dashboard widget read the bank through
+`lib/qbankReport.ts`. Only
 practice-ready questions count, and a held question is counted once as waiting.
 Accuracy is each question's first answer, so drilling cannot raise it. A module is
 ranked, weakest first by the Wilson 95% lower bound, only after 5 first answers. Pace
 is new questions answered over the last 7 days; the suggested next block holds up to
-20 questions and counts each question once: missed, then due, then unseen. It is a
-summary of the weakest module, not the launch selector: Up next, Productivity and the
+20 questions and counts each question once: missed (newest first), then due (longest
+overdue first), then unseen, and its Start button runs exactly those questions. It is
+the weakest module's own block, not the shared selector: Up next and the
 Question Bank start practice from the
 [shared selector](academic-library.md#learner-entry-and-observed-practice) (due, then
 latest errors, then unseen), so the two can name different questions until an owner

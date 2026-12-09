@@ -35,8 +35,12 @@ type Reader = (path: string) => Promise<Uint8Array>;
 export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payload"] as const;
 /** Bumped when the conversion below changes what a learner would see. */
 export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@1";
-/** Pages larger than this are not question pages AXOM can read in one piece. */
-export const STUDY_PAGE_MAX_BYTES = 128 * 1024 * 1024;
+/**
+ * The largest study page read in one piece. A page with 30,000 questions is
+ * about 240 MiB. The page is decoded to one string and browsers cap a string
+ * near 512 MiB, so this leaves room without nearing that limit.
+ */
+export const STUDY_PAGE_MAX_BYTES = 384 * 1024 * 1024;
 /** Teaching pages attached per question, after its exhibits and answer page. */
 export const STUDY_TEACHING_PAGES_PER_QUESTION = 3;
 const MAX_STUDY_QUESTIONS = 50_000;
@@ -433,6 +437,14 @@ async function findStudyPage(pagePaths: readonly string[], selection: Selection)
   }
   if (found.length > 1) throw new Error("Several study pages were selected. Choose one study page folder at a time.");
   if (!found.length) {
+    // A page over the cap is never read, so say so instead of reporting no page at all.
+    const largest = [...pagePaths].map(path => selection.byPath.get(path))
+      .filter((entry): entry is LibraryInputEntry => Boolean(entry) && entry!.byteSize > STUDY_PAGE_MAX_BYTES)
+      .sort((left, right) => right.byteSize - left.byteSize)[0];
+    if (largest) {
+      const mib = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
+      throw new Error(`${largest.path.split("/").pop()} is ${mib(largest.byteSize)} MiB. AXOM reads a study page of up to ${mib(STUDY_PAGE_MAX_BYTES)} MiB at once. Save the bank as smaller study pages and import each from its own folder.`);
+    }
     throw new Error("No AXOM study page was found in the selection. Choose the folder that holds the study page (.html) and its pictures. For PDFs, Word files or question text, use Question Bank > Import files.");
   }
   return found[0];

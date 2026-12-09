@@ -5,6 +5,7 @@ import { makeSeed } from "../../lib/seed";
 import { useStore } from "../../lib/store";
 import type { QuestionAttempt, QuestionRecord } from "../../lib/questions";
 import { QbankReportSection } from "./QbankReportSection";
+import { PRACTICE_LAUNCH_EVENT, takeRecommendedPractice } from "../../lib/exam/practiceLaunch";
 
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000 - 3_600_000).toISOString();
 let counter = 0;
@@ -36,9 +37,11 @@ describe("question bank report section", () => {
       ...Array.from({ length: 3 }, () => question("Invented Strong")),
     ] });
     render(<QbankReportSection />);
+    expect(screen.getByRole("heading", { name: "Study report" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Practice by module" })).toBeTruthy();
-    expect(screen.getByText("85%")).toBeTruthy();
-    expect(screen.getByText("17 of 20 ready questions")).toBeTruthy();
+    const whole = screen.getByRole("group", { name: "Whole bank" });
+    expect(within(whole).getByText("85%")).toBeTruthy();
+    expect(within(whole).getByText("17 of 20")).toBeTruthy();
     expect(screen.getByText("Next block: Invented Weak, 6 questions")).toBeTruthy();
     const rows = within(screen.getByRole("table", { name: /Modules, weakest first/ })).getAllByRole("row");
     expect(within(rows[1]).getByRole("rowheader").textContent).toContain("Invented Weak");
@@ -46,6 +49,24 @@ describe("question bank report section", () => {
     expect(screen.getByRole("group", { name: "Answers for the last 14 days" })).toBeTruthy();
     expect(screen.getAllByRole("img", { name: /answers?, \d+ correct/ }).length).toBeGreaterThan(0);
     expect(screen.getByText(/Answers you felt sure about are often wrong/)).toBeTruthy();
+  });
+
+  it("starts the next block it names, with exactly its questions", () => {
+    const weak = Array.from({ length: 6 }, () => question("Invented Weak", [{ status: "incorrect", at: ago(2) }]));
+    useStore.setState({ questions: [...weak, ...Array.from({ length: 5 }, () => question("Invented Strong", [{ status: "correct", at: ago(1) }]))] });
+    let launched = 0;
+    const onLaunch = () => { launched += 1; };
+    window.addEventListener(PRACTICE_LAUNCH_EVENT, onLaunch);
+    try {
+      render(<QbankReportSection />);
+      fireEvent.click(screen.getByRole("button", { name: "Start the next block: 6 questions in Invented Weak" }));
+      expect(launched).toBe(1);
+      expect(window.location.hash).toBe("#questions");
+      expect(new Set(takeRecommendedPractice(useStore.getState().questions))).toEqual(new Set(weak.map((entry) => entry.id)));
+    } finally {
+      window.removeEventListener(PRACTICE_LAUNCH_EVENT, onLaunch);
+      window.location.hash = "";
+    }
   });
 
   it("lists twelve modules and expands to all of them", () => {

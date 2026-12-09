@@ -1,0 +1,194 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Check, Eye, ListPlus, Minus, PenLine, Play, RefreshCw, Undo2 } from "lucide-react";
+import { useStore } from "../../lib/store";
+import { useClockNow } from "../../lib/clock";
+import { ICON_SIZE } from "../../lib/iconSize";
+import { buildStudyRecord } from "../../lib/studyRecord";
+import { observedDay, readActiveRun } from "../../lib/studyPlan";
+import {
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, createDayPlan, DAY_BUDGETS, dayPace, lastDayBudget,
+  MIN_TIMED_ANSWERS, planFitsRecord, readDayPlan, replanDay, saveDayPlan, trackerPassesSince, unclaimedBlocks,
+  type BlockProgress, type BlockStatus, type DayPlanSnapshot, type PlannedBlock,
+} from "../../lib/dayPlan";
+import { capturePracticeLaunchContext, launchRecommendedPractice } from "../../lib/exam/practiceLaunch";
+import { GlassCard } from "../ui/primitives";
+import "../../styles/today-plan.css";
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
+
+export function budgetLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = minutes / 60;
+  return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} ${hours === 1 ? "hour" : "hours"}`;
+}
+
+/** Minutes a block still needs: a practice block shrinks with every question answered. */
+function minutesLeft(block: PlannedBlock, progress: BlockProgress | undefined): number {
+  if (!progress || progress.status !== "open") return 0;
+  if (!block.questionIds?.length) return block.minutes;
+  return Math.max(1, Math.round(block.minutes * progress.remainingIds.length / block.questionIds.length));
+}
+
+function blockMeta(block: PlannedBlock, progress: BlockProgress): string {
+  if (progress.status === "skipped") return "Skipped for today";
+  if (block.questionIds) {
+    const count = `${progress.answered} of ${progress.total} answered`;
+    return progress.status === "done" ? `Done · ${count}` : `About ${minutesLeft(block, progress)} min · ${count}`;
+  }
+  if (progress.status === "done") return block.kind === "resume-run" ? "Done · no unfinished block is saved" : "Done · a course pass is recorded";
+  return block.kind === "continue-course" ? `One ${block.minutes} min focus sprint` : `About ${block.minutes} min`;
+}
+
+/**
+ * The plan for today: the record's next steps and due reviews fitted to the
+ * time the learner has, in order, with one clear next step. It is kept for
+ * the study day on this device and moves on as questions are answered.
+ */
+export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
+  const state = useStore();
+  const clock = useClockNow("minute");
+  const dayKey = state.activeDayKey;
+  const record = useMemo(() => buildStudyRecord(state.questions ?? [], clock, state.questionSets ?? []), [state.questions, state.questionSets, clock]);
+  const runTotal = readActiveRun()?.total ?? 0;
+  const activeRun = useMemo(() => runTotal ? { total: runTotal } : null, [runTotal]);
+  const pace = useMemo(() => dayPace(record), [record]);
+  const candidates = useMemo(() => candidateBlocks(state, record, activeRun, pace, clock), [state, record, activeRun, pace, clock]);
+  const [saved, setSaved] = useState<DayPlanSnapshot | null>(() => readDayPlan(dayKey));
+  const [error, setError] = useState("");
+  const usable = saved && saved.dayKey === dayKey && planFitsRecord(saved, record) ? saved : null;
+  // A new day, or a plan that names another workspace's questions, starts a fresh plan at the last chosen time.
+  const fresh = useMemo(() => usable || !candidates.length ? null : createDayPlan(candidates, lastDayBudget(), dayKey, Date.now()), [usable, candidates, dayKey]);
+  const plan = usable ?? fresh;
+  useEffect(() => {
+    if (!fresh) return;
+    saveDayPlan(fresh);
+    setSaved(fresh);
+  }, [fresh]);
+
+  const tracker = state.tracker;
+  const progress = useMemo(() => {
+    const skipped = new Set(plan?.skipped ?? []);
+    const passesSince = (at: number) => trackerPassesSince(tracker ?? [], at);
+    return new Map((plan?.blocks ?? []).map(block => [block.id, blockProgress(block, record, { skipped, activeRun, passesSince })]));
+  }, [plan, record, activeRun, tracker]);
+  // A question answered wrong in its block is free again, so the plan can offer it as a retry.
+  const released = useMemo(() => new Set([...progress.values()].flatMap(entry => entry.status === "skipped" ? [] : entry.missedIds)), [progress]);
+  const later = useMemo(() => plan ? unclaimedBlocks(candidates, plan, released) : [], [plan, candidates, released]);
+  const observed = useMemo(() => observedDay(state, dayKey), [state, dayKey]);
+  const context = capturePracticeLaunchContext(state.questions ?? []);
+
+  function persist(next: DayPlanSnapshot) {
+    saveDayPlan(next);
+    setSaved(next);
+  }
+  function statuses(): Map<string, BlockStatus> {
+    return new Map([...progress].map(([id, entry]) => [id, entry.status]));
+  }
+  function choose(budget: number) {
+    if (!plan || budget === plan.budget) return;
+    setError("");
+    persist(replanDay(plan, candidates, budget, statuses(), Date.now(), released));
+  }
+  function start(block: PlannedBlock, entry: BlockProgress) {
+    setError("");
+    try {
+      if (block.questionIds) launchRecommendedPractice(entry.remainingIds, context, useStore.getState().questions ?? []);
+      else if (block.route) window.location.hash = block.route;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "This block could not be started. Your saved work is unchanged.");
+    }
+  }
+
+  const sawAnything = observed.answered + observed.trackerPasses + observed.cardReviews + observed.observedMinutes + observed.reportedMinutes > 0;
+  const today = sawAnything && <dl className="today-plan-observed" aria-label="Recorded today">
+    <div><dt><Eye size={ICON_SIZE.microInline} aria-hidden="true" /> Recorded by AXOM today</dt>
+      <dd>{[
+        observed.answered ? `${plural(observed.answered, "question")} answered${observed.accuracy === null ? "" : `, ${observed.accuracy}% correct`}` : "",
+        observed.trackerPasses ? `${plural(observed.trackerPasses, "course pass", "course passes")}` : "",
+        observed.cardReviews ? `${plural(observed.cardReviews, "card review")}` : "",
+        observed.observedMinutes ? `${observed.observedMinutes} min timed` : "",
+      ].filter(Boolean).join(" · ") || "Nothing yet"}</dd></div>
+    {observed.reportedMinutes > 0 && <div><dt><PenLine size={ICON_SIZE.microInline} aria-hidden="true" /> Logged by you</dt><dd>{observed.reportedMinutes} min</dd></div>}
+  </dl>;
+
+  if (!plan) {
+    const empty = !(state.questions ?? []).length && !(state.tracker ?? []).length;
+    return <>
+      {fallback}
+      {(empty || today) && <div className="today-plan today-plan-quiet">
+        {empty && <p className="today-plan-note">AXOM plans your day from what you do in it. Load a course in <a href="#tracker">Course Tracker</a> or add questions in <a href="#questions">Question Bank</a>, and a plan that fits your time appears here.</p>}
+        {today}
+      </div>}
+    </>;
+  }
+
+  const counted = plan.blocks.filter(block => progress.get(block.id)?.status !== "skipped");
+  const doneCount = counted.filter(block => progress.get(block.id)?.status === "done").length;
+  const current = plan.blocks.find(block => progress.get(block.id)?.status === "open");
+  const left = plan.blocks.reduce((sum, block) => sum + minutesLeft(block, progress.get(block.id)), 0);
+  const laterMinutes = later.reduce((sum, block) => sum + block.minutes, 0);
+  const hasPractice = plan.blocks.some(block => block.questionIds);
+
+  return <GlassCard pad className="today-plan" role="region" aria-labelledby="today-plan-title">
+    <div className="today-plan-head">
+      <div>
+        <h2 id="today-plan-title">Plan for today</h2>
+        <p>{current
+          ? `${doneCount} of ${plural(counted.length, "block")} done · about ${left} min left of your ${budgetLabel(plan.budget)}.`
+          : `Done for today: ${plural(doneCount, "block")} finished.`} It moves on as you answer.</p>
+      </div>
+      <div className="today-plan-tools">
+        <div className="report-range" role="group" aria-label="Time you have today">
+          {DAY_BUDGETS.map(budget => <button type="button" key={budget} aria-pressed={plan.budget === budget}
+            className={plan.budget === budget ? "on" : ""} onClick={() => choose(budget)}>{budgetLabel(budget)}</button>)}
+        </div>
+        <button type="button" className="gbtn sm icon" onClick={() => { setError(""); persist(replanDay(plan, candidates, plan.budget, statuses(), Date.now(), released)); }}
+          aria-label="Replan from your record now" title="Replan from your record now">
+          <RefreshCw size={ICON_SIZE.body} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+
+    <span className="today-plan-meter" aria-hidden="true"><i style={{ width: `${counted.length ? Math.round((doneCount / counted.length) * 100) : 0}%` }} /></span>
+
+    <ol className="today-plan-blocks">
+      {plan.blocks.map((block, index) => {
+        const entry = progress.get(block.id)!;
+        const isNow = block === current;
+        return <li key={block.id} className={`today-block ${entry.status}${isNow ? " now" : ""}`} aria-current={isNow ? "step" : undefined}>
+          <span className="today-block-mark" aria-hidden="true">
+            {entry.status === "done" ? <Check size={ICON_SIZE.microInline} /> : entry.status === "skipped" ? <Minus size={ICON_SIZE.microInline} /> : index + 1}
+          </span>
+          <div className="today-block-text">
+            {isNow && <span className="today-block-now">Next</span>}
+            <h3>{block.title}</h3>
+            {isNow && <p>{block.reason}</p>}
+            <small>{blockMeta(block, entry)}</small>
+          </div>
+          <div className="today-block-actions">
+            {entry.status === "open" && <button type="button" className={`gbtn sm${isNow ? " primary" : ""}`} onClick={() => start(block, entry)}
+              aria-label={`${entry.answered ? "Continue" : block.actionLabel}: ${block.title}`}>
+              <Play size={ICON_SIZE.microInline} aria-hidden="true" /> {entry.answered ? "Continue" : block.actionLabel}
+            </button>}
+            {entry.status === "open" && <button type="button" className="gbtn sm" onClick={() => persist({ ...plan, skipped: [...plan.skipped, block.id] })}
+              aria-label={`Skip for today: ${block.title}`}>Skip</button>}
+            {entry.status === "skipped" && <button type="button" className="gbtn sm" onClick={() => persist({ ...plan, skipped: plan.skipped.filter(id => id !== block.id) })}
+              aria-label={`Put back: ${block.title}`}><Undo2 size={ICON_SIZE.microInline} aria-hidden="true" /> Put back</button>}
+          </div>
+        </li>;
+      })}
+    </ol>
+
+    {error && <p role="alert" className="today-plan-error">{error}</p>}
+
+    {later.length > 0 && <div className="today-plan-more">
+      <p>{current ? "Also ready" : "More is ready"}: {plural(later.length, "block")}, about {laterMinutes} min.</p>
+      <button type="button" className={`gbtn sm${current ? "" : " primary"}`} onClick={() => { const next = addNextBlock(plan, candidates, Date.now(), released); if (next) persist(next); }}>
+        <ListPlus size={ICON_SIZE.microInline} aria-hidden="true" /> Add the next block
+      </button>
+    </div>}
+    {!current && !later.length && <p className="today-plan-note">Nothing else is waiting in your record. New misses, due reviews and course work will appear here.</p>}
+    {hasPractice && !pace.measured && <p className="today-plan-note">Times assume {ASSUMED_SECONDS_PER_QUESTION} seconds a question until AXOM has timed {MIN_TIMED_ANSWERS} of your answers.</p>}
+    {today}
+  </GlassCard>;
+}

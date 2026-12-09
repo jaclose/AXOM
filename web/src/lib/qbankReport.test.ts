@@ -84,16 +84,29 @@ describe("question bank report", () => {
     expect(report.due).toBe(1);
   });
 
-  it("reports accuracy by how sure the learner said they were", () => {
+  it("reports accuracy by how sure the learner said they were; a guessed right answer is right", () => {
     const report = buildQbankReport([
       question("Micro", [{ status: "correct", at: ago(1), certainty: "sure" }]),
       question("Micro", [{ status: "incorrect", at: ago(1), certainty: "sure" }]),
       question("Micro", [{ status: "guessed", at: ago(1), certainty: "guess" }]),
+      question("Micro", [{ status: "incorrect", at: ago(1), certainty: "guess" }]),
     ], NOW);
     expect(report.calibration).toEqual([
       { certainty: "sure", answered: 2, correct: 1 },
-      { certainty: "guess", answered: 1, correct: 0 },
+      { certainty: "guess", answered: 2, correct: 1 },
     ]);
+    expect(report.first).toEqual({ answered: 4, correct: 2 });
+  });
+
+  it("leaves out records whose ID is blank or shared, so every block it suggests can start", () => {
+    const report = buildQbankReport([
+      question("Renal", [{ status: "incorrect", at: ago(1) }], { id: "shared" }),
+      question("Renal", [], { id: "shared" }),
+      question("Renal", [{ status: "incorrect", at: ago(2) }], { id: "  " }),
+      question("Renal", [{ status: "correct", at: ago(1) }]),
+    ], NOW);
+    expect(report).toMatchObject({ ready: 1, held: 0, unidentified: 3, seen: 1, missed: 0 });
+    expect(report.next).toBeUndefined();
   });
 
   it("suggests unseen questions when nothing is missed or due, never more than one block", () => {
@@ -142,6 +155,25 @@ describe("question bank report", () => {
     expect(report.modules[0].queue).toEqual({ missed: 15, due: 10, unseen: 10 });
     expect(report.next).toMatchObject({ module: "Cardio", missed: 15, due: 5, unseen: 0, size: QBANK_BLOCK_SIZE });
     expect(report.next?.reason).toContain("Start with the 25 questions");
+    expect(report.next?.ids).toHaveLength(QBANK_BLOCK_SIZE);
+    expect(new Set(report.next?.ids).size).toBe(QBANK_BLOCK_SIZE);
+  });
+
+  it("names the block's questions in order: newest miss first, then the longest overdue, then unseen", () => {
+    const olderMiss = question("Renal", [{ status: "incorrect", at: ago(6) }]);
+    const newerMiss = question("Renal", [{ status: "incorrect", at: ago(2) }]);
+    const lateDue = question("Renal", [{ status: "correct", at: ago(9) }], { reviewDueAt: ago(1) });
+    const earlyDue = question("Renal", [{ status: "correct", at: ago(9) }], { reviewDueAt: ago(3) });
+    const unseen = question("Renal");
+    const report = buildQbankReport([olderMiss, unseen, lateDue, newerMiss, earlyDue], NOW);
+    expect(report.next?.ids).toEqual([newerMiss.id, olderMiss.id, earlyDue.id, lateDue.id, unseen.id]);
+  });
+
+  it("files a question under its set's module when the question names none", () => {
+    const filed = question(undefined, [], { setId: "set-1" });
+    const report = buildQbankReport([filed], NOW, [{ id: "set-1", title: "Invented set", scope: { module: "Neuro" } }]);
+    expect(report.modules.map(row => row.module)).toEqual(["Neuro"]);
+    expect(report.next).toMatchObject({ module: "Neuro", ids: [filed.id] });
   });
 
   it("compares due times as instants, not as text", () => {

@@ -5,6 +5,31 @@ authority: current-state
 ---
 # AXOM current AI state
 
+## Study report, plan for today and scale · 2026-12-09
+
+Same branch and PR. JD asked for Productivity and Reports rehauls, more autonomous
+development and full verification of a 30k+ question study page.
+
+- One study record (`lib/studyRecord.ts`) feeds Reports, Productivity and the Dashboard
+  ([questions](features/questions.md)). Reports opens on the Study report; Productivity
+  opens on Plan for today (`lib/dayPlan.ts`), which replaces the study plan panel;
+  module blocks start their exact questions from Reports and the Dashboard.
+- Scale: with 30,000 invented questions Reports, Productivity, Dashboard and Question
+  Bank each open in about 1 s (dev build). Study pages over 128 MiB were refused as
+  "no study page"; the cap is now 384 MiB and an oversized page is named. A scaled
+  private copy (31,872 questions, 239 MiB) reads in about 9 s. Installing its 1,224
+  banks slows as the bank grows (registered for the vault lane in the
+  [maintenance registry](operations/repository-audit.md#maintenance-registry)).
+- JD's 30k+ page is on JD's Mac and was not supplied; the 2,656-question page's dry
+  run is unchanged.
+- After a miss the plan, not Up next, owns Productivity's next step, so
+  `e2e/study-loop-recovery.spec.ts` now checks the retry in the plan.
+
+Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
+the retry rule, then the plan, private library and both Productivity browser specs
+(5 of 5); `test:repo` and `repo:check` pass. Next: JD runs the 30k+ page (zip upload
+or shared folder) for a counts-only dry run; the vault lane decides the install flush.
+
 ## Study pages, visitor practice and reports · 2026-12-07
 
 Cloud session, branch `jd-claude/cool-euler-emeue4` (draft PR #1065) from main

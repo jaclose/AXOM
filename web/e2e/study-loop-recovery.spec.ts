@@ -33,9 +33,11 @@ for (const width of [1440, 390]) test(`Productivity opens the recommended questi
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await reloadAfterSave(page);
   await page.goto("/#productivity");
-  await expect(next).toContainText("Retry 1 missed question");
-  await next.getByRole("button", { name: "Why?", exact: true }).click();
-  await expect(next).toContainText("latest recorded answer was incorrect");
+  // Once the record holds a miss, Plan for today takes over from Up next, with the retry as its one next step and its reason shown.
+  const step = page.getByRole("region", { name: "Plan for today" }).locator("li[aria-current='step']");
+  await expect(step).toContainText("Retry 1 missed question");
+  await expect(step).toContainText("Your latest answer to this question was wrong");
+  await expect(next).toHaveCount(0);
   const saved = await page.evaluate(async () => {
     const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ useStore: { getState: () => NoctyriumState } }> }).__AXOM_DEV__;
     const s = dev.useStore.getState();

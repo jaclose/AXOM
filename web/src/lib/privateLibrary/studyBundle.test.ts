@@ -14,7 +14,7 @@ import { installPrivateLibrary, readCatalog, readPreparedBank } from "./install"
 import { resolveLibraryInputRoot } from "./inputRoot";
 import { resolveLibraryReader } from "./nativeInput";
 import {
-  extractStudyBundlePayload, readStudyBundle, resolveStudyBundle, studyKeyDecision, studyReleasePath, studyTermNumber,
+  extractStudyBundlePayload, readStudyBundle, resolveStudyBundle, STUDY_PAGE_MAX_BYTES, studyKeyDecision, studyReleasePath, studyTermNumber,
 } from "./studyBundle";
 import { PRIVATE_REVIEW_DOCUMENT, type PreparedBank } from "./types";
 
@@ -332,6 +332,14 @@ describe("a study page as a prepared library", () => {
       [...entries, { path: "Invented Study/Copy.html", byteSize: files.get("Invented Study/Copy.html")!.length }], read)).rejects.toThrow(/Several study pages/);
     const plain = encode("<html><body>Just a page</body></html>");
     await expect(resolveStudyBundle(["notes.html"], [{ path: "notes.html", byteSize: plain.length }], async () => plain)).rejects.toThrow(/No AXOM study page/);
+  });
+
+  it("names a page too large to read at once instead of reporting no page, and never reads it", async () => {
+    const read = vi.fn(async (): Promise<Uint8Array> => { throw new Error("an oversized page must not be read"); });
+    const size = STUDY_PAGE_MAX_BYTES + 1;
+    await expect(resolveStudyBundle(["Invented Study/Invented Study.html"], [{ path: "Invented Study/Invented Study.html", byteSize: size }], read))
+      .rejects.toThrow("Invented Study.html is 385 MiB. AXOM reads a study page of up to 384 MiB at once. Save the bank as smaller study pages and import each from its own folder.");
+    expect(read).not.toHaveBeenCalled();
   });
 });
 

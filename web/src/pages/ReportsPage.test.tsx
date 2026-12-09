@@ -22,7 +22,7 @@ describe("ReportsPage", () => {
   it("opens a five-stop Help guide on the page itself (I1-17)", () => {
     render(<ReportsPage />);
     fireEvent.click(screen.getByRole("button", { name: "Open Reports help tour" }));
-    for (const title of ["Start with today", "Find your best hours", "Read the trend, not one day", "Your question bank by module"]) {
+    for (const title of ["Start with your study report", "Check today", "Find your best hours", "Read the trend, not one day"]) {
       expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Next" }));
     }
@@ -92,6 +92,30 @@ describe("ReportsPage", () => {
     expect(fourteen.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByText("30 DAY VIEW")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Trend" })).toBeTruthy();
+  });
+
+  it("counts Question Bank answers this month in Question practice, beside logged units and never added to them", () => {
+    const today = useStore.getState().activeDayKey;
+    const at = new Date(`${today}T12:00:00`).toISOString();
+    const invented = (id: string, status: "correct" | "incorrect") => ({
+      id, source: "manual" as const, stem: "An invented stem", options: [{ key: "A", text: "x" }, { key: "B", text: "y" }],
+      correctKey: "A", status, tags: [], attempts: [{ status, at }], module: "Invented Renal",
+      createdAt: "2026-07-01T00:00:00.000Z", updatedAt: "2026-07-01T00:00:00.000Z",
+    });
+    useStore.setState({
+      questions: [invented("month-q-1", "correct"), invented("month-q-2", "incorrect")],
+      logs: [{ id: "logged-questions", dayKey: today, ts: `${today}T09:00:00.000Z`, type: "Questions", minutes: 30, cards: 0, quantity: 40, quantityKind: "questions", academic: true, productive: true }],
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`${today}T18:00:00`));
+    try {
+      render(<ReportsPage />);
+      const card = screen.getByText("Question practice").closest("article, .report-stat, .glass-card, section") as HTMLElement;
+      expect(card.textContent).toContain("Question Bank answers this calendar month, plus 40 logged by you");
+      expect(within(card).getByText("2")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("moves keyboard focus with in-page report jumps without changing the route", () => {

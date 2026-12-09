@@ -31,15 +31,17 @@ import { ICON_SIZE } from "../lib/iconSize";
 import { EnergyFocusPanel, useEnergyInputs } from "../components/energy/EnergyInsights";
 import { TrackerReport } from "../components/reports/TrackerReport";
 import { QbankReportSection } from "../components/reports/QbankReportSection";
+import { buildStudyRecord } from "../lib/studyRecord";
+import { useClockNow } from "../lib/clock";
 import { todaysCapacity } from "../lib/energyInsights";
 import { ModuleTour, type ModuleTourStep } from "../components/shell/ModuleTour";
 
 /** I1-17 (JD): a mini guide behind a Help button, like Course Tracker, Question Bank and Productivity. */
 export const REPORTS_TOUR_STEPS: readonly ModuleTourStep[] = [
-  { target: "reports-today", title: "Start with today", body: "Today's targets, capacity and open work. Every card has How is this calculated?, so no number is a black box." },
+  { target: "reports-qbank", title: "Start with your study report", body: "Pick a period to see what you answered and how often it was right. Weak areas and Revisit now each start a block of up to 20 questions." },
+  { target: "reports-today", title: "Check today", body: "Today's targets, capacity and open work. Every card has How is this calculated?, so no number is a black box." },
   { target: "reports-rhythm", title: "Find your best hours", body: "Energy checks, focus sessions and question accuracy by time of day. It fills in as you log." },
   { target: "reports-trend", title: "Read the trend, not one day", body: "Weekly and monthly views compare you with your own history. Only days with scheduled targets count toward target comparisons." },
-  { target: "reports-qbank", title: "Your question bank by module", body: "Coverage and first-try accuracy for each module, weakest first, and the block worth doing next." },
   { target: "reports-trackers", title: "Your own variables", body: "Every tracker you follow, measured against the goal you set for it." },
 ] as const;
 
@@ -61,6 +63,8 @@ export function ReportsPage() {
   const cardTarget = s.profile.dailyCardTarget || 120;
   const reportSummary = useMemo(() => buildCanonicalReportSummary(s, range), [s, range]);
   const reportTrends = useMemo(() => buildCanonicalReportTrends(s), [s]);
+  const clock = useClockNow("minute");
+  const studyRecord = useMemo(() => buildStudyRecord(s.questions ?? [], clock, s.questionSets ?? []), [s.questions, s.questionSets, clock]);
   const calendarWeeks = useMemo(() => buildCalendarWeeks(s), [s]);
   const effortDays = useMemo(() => buildRecentDays(s, range), [s, range]);
   const activityRhythm = useMemo(() => buildActivityRhythm(s, range), [s, range]);
@@ -214,22 +218,35 @@ export function ReportsPage() {
     state: openTasks.length ? "ready" : "neutral",
   };
   const monthlyQuestions = reportTrends.month.reduce((sum, day) => sum + day.questions, 0);
+  // Question Bank answers come from the shared study record, so this card and
+  // the Study report count the same answers. Logged question units are shown
+  // beside them, never added, because a learner may log the same block.
+  const monthKey = s.activeDayKey.slice(0, 7);
+  const monthAnswers = studyRecord.answers.filter((answer) => answer.day.startsWith(monthKey));
+  const monthAnswerIds = [...new Set(monthAnswers.map((answer) => answer.questionId))];
   const questionMetric: ReportMetric = {
     id: "study",
     label: "Question practice",
-    value: monthlyQuestions ? `${monthlyQuestions}` : "No data",
-    note: "questions this calendar month",
-    numerator: monthlyQuestions,
+    value: monthAnswers.length ? `${monthAnswers.length}` : monthlyQuestions ? `${monthlyQuestions}` : "No data",
+    note: monthAnswers.length
+      ? `Question Bank answers this calendar month${monthlyQuestions ? `, plus ${monthlyQuestions} logged by you` : ""}`
+      : monthlyQuestions ? "questions logged by you this calendar month" : "questions this calendar month",
+    numerator: monthAnswers.length || monthlyQuestions,
     denominator: reportTrends.month.filter((day) => day.eligible).length,
-    period: `${s.activeDayKey.slice(0, 7)} calendar month`,
-    sourceLabel: "Activity records labeled as question quantities",
-    sourceRecordIds: s.logs
-      .filter((log) => reportTrends.month.some((day) => day.dayKey === log.dayKey) && log.quantityKind === "questions")
-      .map((log) => log.id),
-    calculation: `${monthlyQuestions} net question units after signed daily corrections.`,
-    interpretation: monthlyQuestions ? "Practice-question volume is recorded separately from study time." : "No practice-question quantity has been logged this month.",
-    action: monthlyQuestions ? "Review question activity" : "Log practice questions",
-    state: monthlyQuestions ? "ready" : "neutral",
+    period: `${monthKey} calendar month`,
+    sourceLabel: monthAnswers.length ? "Question Bank answers on this device, with activity records labeled as question quantities" : "Activity records labeled as question quantities",
+    sourceRecordIds: [
+      ...monthAnswerIds,
+      ...s.logs
+        .filter((log) => reportTrends.month.some((day) => day.dayKey === log.dayKey) && log.quantityKind === "questions")
+        .map((log) => log.id),
+    ],
+    calculation: monthAnswers.length
+      ? `${monthAnswers.length} Question Bank answers to ${monthAnswerIds.length} questions, repeats included. ${monthlyQuestions} logged question units are listed separately and not added.`
+      : `${monthlyQuestions} net question units after signed daily corrections.`,
+    interpretation: monthAnswers.length || monthlyQuestions ? "Practice-question volume is recorded separately from study time." : "No question has been answered or logged this month.",
+    action: monthAnswers.length ? "Open the study report" : monthlyQuestions ? "Review question activity" : "Answer a block in the Question Bank",
+    state: monthAnswers.length || monthlyQuestions ? "ready" : "neutral",
   };
   const activityCounts = [...new Map(s.logs
     .filter((log) => reportSummary.observedDates.includes(log.dayKey))
@@ -311,14 +328,16 @@ export function ReportsPage() {
             <small>{nextMove.detail}</small>
           </div>
           <div className="report-jump-nav" role="group" aria-label="Explore reports">
+            <button type="button" onClick={() => jumpToReportSection("report-qbank-title")}>Study report</button>
             <button type="button" onClick={() => jumpToReportSection("report-current-title")}>Today</button>
             <button type="button" onClick={() => jumpToReportSection("report-trend-title")}>Trend</button>
             <button type="button" onClick={() => jumpToReportSection("report-system-title")}>Study system</button>
-            <button type="button" onClick={() => jumpToReportSection("report-qbank-title")}>Question bank</button>
           </div>
         </div>
         {exportMessage && <p className="report-export-message" role="status">{exportMessage}</p>}
       </section>
+
+      <QbankReportSection />
 
       <section className="report-section" aria-labelledby="report-current-title" data-module-tour="reports-today">
         <div className="report-section-heading"><div><span>Current state</span><h2 id="report-current-title" tabIndex={-1}>Today</h2></div><p>The signals that can help you decide what to do next.</p></div>
@@ -420,8 +439,6 @@ export function ReportsPage() {
           <ReportInsightCard icon={<Gauge size={ICON_SIZE.emphasis} />} metric={activityMetric} />
         </div>
       </section>
-
-      <QbankReportSection />
 
       <section className="report-section" aria-labelledby="report-trackers-title" data-module-tour="reports-trackers">
         <div className="report-section-heading"><div><span>Your variables</span><h2 id="report-trackers-title">Trackers</h2></div><p>Everything you chose to follow, against your own goals and limits.</p></div>

@@ -1,11 +1,13 @@
 import { useMemo, useState, type CSSProperties } from "react";
-import { ArrowDownRight, ArrowUpRight, BookOpenCheck, Gauge, Minus, Target, Timer, Layers } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, BookOpenCheck, Minus, Play, Target } from "lucide-react";
 import { useStore } from "../../lib/store";
 import { useClockNow } from "../../lib/clock";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { buildQbankReport, QBANK_MIN_RANKED_ANSWERS, type QbankDay, type QbankModuleRow, type QbankTally } from "../../lib/qbankReport";
 import { ANSWER_CERTAINTY_LABEL } from "../../lib/questions";
+import { capturePracticeLaunchContext, launchRecommendedPractice } from "../../lib/exam/practiceLaunch";
 import { GlassCard, Tag } from "../ui/primitives";
+import { StudyReportPanel } from "./StudyReportPanel";
 
 const MODULES_SHOWN = 12;
 const MODULES_CAPTION = `Modules, weakest first once a module has ${QBANK_MIN_RANKED_ANSWERS} first answers`;
@@ -17,22 +19,34 @@ function dateShort(dayKey: string) {
 }
 
 /**
- * The question bank as a report: what is ready, covered and right by module,
- * the block worth doing next, the last two weeks and calibration. Read-only.
+ * The question bank as a report: the period view first (what was answered,
+ * how often it was right, weak areas and what to revisit), then the whole
+ * bank by module, the block worth doing next, the last two weeks and
+ * calibration. Every block it offers starts from here.
  */
 export function QbankReportSection() {
   const questions = useStore((s) => s.questions);
+  const sets = useStore((s) => s.questionSets);
   const now = useClockNow("minute");
-  const report = useMemo(() => buildQbankReport(questions, now), [questions, now]);
+  const report = useMemo(() => buildQbankReport(questions, now, sets ?? []), [questions, now, sets]);
   const [showAll, setShowAll] = useState(false);
+  const [error, setError] = useState("");
   const modules = showAll ? report.modules : report.modules.slice(0, MODULES_SHOWN);
   const firstRanked = report.modules.find((row) => row.lowerBound !== undefined);
+  const context = capturePracticeLaunchContext(questions);
+
+  function startNext() {
+    if (!report.next) return;
+    setError("");
+    try { launchRecommendedPractice(report.next.ids, context, useStore.getState().questions); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "This block could not be started. Your saved work is unchanged."); }
+  }
 
   return (
     <section className="report-section qbank-report" aria-labelledby="report-qbank-title" data-module-tour="reports-qbank">
       <div className="report-section-heading">
-        <div><span>Question bank</span><h2 id="report-qbank-title" tabIndex={-1}>Practice by module</h2></div>
-        <p>Scored by each question's first answer, so repeating a question cannot raise it.</p>
+        <div><span>Question bank</span><h2 id="report-qbank-title" tabIndex={-1}>Study report</h2></div>
+        <p>What you answered, how often it was right, and what to practice next. Every figure counts the same questions as the Question Bank.</p>
       </div>
       {questions.length === 0 ? (
         <GlassCard pad className="qbank-report-empty">
@@ -42,29 +56,23 @@ export function QbankReportSection() {
         </GlassCard>
       ) : (
         <>
-          <div className="qbank-report-stats">
-            <GlassCard pad className="qbank-stat">
-              <span><Layers size={ICON_SIZE.emphasis} aria-hidden="true" /> Ready to practice</span>
-              <b>{report.ready.toLocaleString()}</b>
-              <small>{report.held ? `${plural(report.held, "question")} waiting for review` : "Nothing waiting for review"}</small>
-            </GlassCard>
-            <GlassCard pad className="qbank-stat">
-              <span><BookOpenCheck size={ICON_SIZE.emphasis} aria-hidden="true" /> Answered at least once</span>
-              <b>{percent(report.seen, report.ready)}%</b>
-              <small>{report.seen.toLocaleString()} of {report.ready.toLocaleString()} ready questions</small>
-            </GlassCard>
-            <GlassCard pad className="qbank-stat">
-              <span><Gauge size={ICON_SIZE.emphasis} aria-hidden="true" /> First-try accuracy</span>
-              <b>{report.accuracy === undefined ? "None yet" : `${Math.round(report.accuracy * 100)}%`}</b>
-              <small>{report.first.answered ? `Across ${plural(report.first.answered, "first answer")}` : "Answer a block to see it"}</small>
-            </GlassCard>
-            <GlassCard pad className="qbank-stat">
-              <span><Timer size={ICON_SIZE.emphasis} aria-hidden="true" /> Pace</span>
-              <b>{report.pacePerDay ? `${report.pacePerDay.toFixed(report.pacePerDay < 10 ? 1 : 0)} a day` : "No pace yet"}</b>
-              <small>{report.daysToCover
-                ? `New questions over the last 7 days. About ${plural(report.daysToCover, "day")} to answer the ${report.unseen.toLocaleString()} unseen.`
-                : report.unseen ? "Answer new questions this week to see how long the rest will take." : "Every ready question has been answered."}</small>
-            </GlassCard>
+          <StudyReportPanel />
+
+          <div className="qbank-coverage-strip" role="group" aria-labelledby="qbank-coverage-title">
+            <b id="qbank-coverage-title">Whole bank</b>
+            <dl>
+              <div><dt>Ready to practice</dt><dd>{report.ready.toLocaleString()}{report.held > 0 && <small>{report.held.toLocaleString()} waiting for review</small>}</dd></div>
+              <div><dt>Answered at least once</dt><dd>{percent(report.seen, report.ready)}%<small>{report.seen.toLocaleString()} of {report.ready.toLocaleString()}</small></dd></div>
+              <div><dt>Due for review</dt><dd>{report.due.toLocaleString()}</dd></div>
+              <div><dt>New questions a day</dt><dd>{report.pacePerDay ? report.pacePerDay.toFixed(report.pacePerDay < 10 ? 1 : 0) : "None yet"}<small>{report.daysToCover
+                ? `About ${plural(report.daysToCover, "day")} to answer the ${report.unseen.toLocaleString()} unseen`
+                : report.unseen ? "From new questions over the last 7 days" : "Every ready question answered"}</small></dd></div>
+            </dl>
+          </div>
+
+          <div className="qbank-subhead">
+            <h3>Practice by module</h3>
+            <p>Scored by each question's first answer, so repeating a question cannot raise it.</p>
           </div>
 
           {report.next && (
@@ -75,9 +83,12 @@ export function QbankReportSection() {
                 <p>{report.next.reason}</p>
                 <small>{[report.next.missed && `${report.next.missed} missed`, report.next.due && `${report.next.due} due`, report.next.unseen && `${report.next.unseen} unseen`].filter(Boolean).join(" · ")}</small>
               </div>
-              <a className="gbtn sm primary" href="#questions">Open Question Bank <ArrowUpRight size={ICON_SIZE.body} aria-hidden="true" /></a>
+              <button type="button" className="gbtn sm" onClick={startNext} aria-label={`Start the next block: ${plural(report.next.size, "question")} in ${report.next.module}`}>
+                <Play size={ICON_SIZE.microInline} aria-hidden="true" /> Start block
+              </button>
             </GlassCard>
           )}
+          {error && <p role="alert" className="study-report-error">{error}</p>}
 
           <GlassCard pad className="qbank-module-card">
             <div className="qbank-table-scroll">

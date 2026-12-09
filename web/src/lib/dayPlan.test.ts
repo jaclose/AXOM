@@ -1,0 +1,165 @@
+import { describe, expect, it } from "vitest";
+import { makeSeed } from "./seed";
+import { localDateKey } from "./dailyRollover";
+import type { NoctyriumState, TrackerItem } from "./types";
+import type { QuestionAttempt, QuestionRecord } from "./questions";
+import { buildStudyRecord } from "./studyRecord";
+import {
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, COURSE_BLOCK_MINUTES, createDayPlan, DAY_PLAN_KEY, dayPace,
+  DEFAULT_DAY_BUDGET, fitToBudget, lastDayBudget, MAX_PLANNED_BLOCKS, planFitsRecord, readDayPlan, replanDay, saveDayPlan, trackerPassesSince, unclaimedBlocks,
+  type BlockStatus, type DayBlock, type DayPlanSnapshot, type ProgressContext,
+} from "./dayPlan";
+
+// Invented questions only.
+const NOW = new Date("2026-12-09T15:00:00");
+const at = (days: number, hours = 0) => new Date(NOW.getTime() - days * 86_400_000 - hours * 3_600_000).toISOString();
+function question(id: string, attempts: QuestionAttempt[] = [], patch: Partial<QuestionRecord> = {}): QuestionRecord {
+  return { id, source: "imported", stem: `Invented stem ${id}`, options: [{ key: "A", text: "One" }, { key: "B", text: "Two" }], correctKey: "A",
+    status: attempts.at(-1)?.status ?? "unseen", tags: [], attempts, createdAt: at(40), updatedAt: at(40), module: "Invented Renal", ...patch };
+}
+const wrong = (days: number, patch: Partial<QuestionAttempt> = {}): QuestionAttempt => ({ at: at(days), status: "incorrect", answerKey: "B", ...patch });
+const right = (days: number, patch: Partial<QuestionAttempt> = {}): QuestionAttempt => ({ at: at(days), status: "correct", answerKey: "A", ...patch });
+function workspace(patch: Partial<NoctyriumState>): NoctyriumState {
+  return { ...makeSeed(), questions: [], tracker: [], logs: [], quizSessions: [], cardReviews: [], questionSets: [], activeDayKey: localDateKey(NOW), ...patch };
+}
+const assumed = { seconds: ASSUMED_SECONDS_PER_QUESTION, measured: false };
+const block = (id: string, minutes: number, patch: Partial<DayBlock> = {}): DayBlock => ({
+  id, kind: "retry-missed", title: `Invented ${id}`, reason: "Invented reason.", minutes, questionIds: [`${id}-q`], actionLabel: "Start", ...patch,
+});
+const context = (patch: Partial<ProgressContext> = {}): ProgressContext => ({ skipped: new Set(), activeRun: null, passesSince: () => 0, ...patch });
+
+describe("plan for today", () => {
+  it("uses the learner's typical answer time once six answers are timed, and a stated assumption before", () => {
+    const five = buildStudyRecord(Array.from({ length: 5 }, (_, index) => question(`t${index}`, [right(1, { timeSpentSeconds: 40 })])), NOW);
+    expect(dayPace(five)).toEqual(assumed);
+    const six = buildStudyRecord(Array.from({ length: 6 }, (_, index) => question(`t${index}`, [right(1, { timeSpentSeconds: 40 + index * 10 })])), NOW);
+    expect(dayPace(six)).toEqual({ seconds: 65, measured: true });
+  });
+
+  it("orders blocks by what matters most and adds due reviews after misses, each question once", () => {
+    const state = workspace({ questions: [
+      question("sure", [wrong(2, { certainty: "sure" })]),
+      question("miss", [wrong(3)]),
+      question("due-1", [right(10)], { reviewDueAt: at(3) }),
+      question("due-2", [right(10)], { reviewDueAt: at(1) }),
+      question("missed-and-due", [wrong(4)], { reviewDueAt: at(1) }),
+      question("new"),
+      question("flag", [], { marked: true, module: "Invented Cardio" }),
+    ] });
+    const record = buildStudyRecord(state.questions, NOW);
+    const blocks = candidateBlocks(state, record, { total: 7 }, assumed, NOW);
+    expect(blocks.map(entry => entry.kind)).toEqual(["resume-run", "sure-and-wrong", "retry-missed", "due-review", "new-questions", "flagged"]);
+    expect(blocks.find(entry => entry.kind === "due-review")).toMatchObject({ title: "Review 2 due questions", questionIds: ["due-1", "due-2"], minutes: 3 });
+    expect(blocks.find(entry => entry.kind === "due-review")!.reason).toContain("the longest wait is 3 days");
+    expect(blocks[0]).toMatchObject({ route: "questions", minutes: questionMinutesFor(7) });
+    const all = blocks.flatMap(entry => entry.questionIds ?? []);
+    expect(new Set(all).size).toBe(all.length);
+    expect(all).toContain("missed-and-due");
+  });
+
+  it("plans course work as one focus sprint", () => {
+    const tracker = [
+      { id: "done", path: "Invented Course/Week 1/Done", label: "Done", kind: "Lecture", passes: 1, ankiPasses: 0, yield: "none", updated: at(1), passEvents: [{ id: "p", method: "study", at: at(1) }] },
+      { id: "next", path: "Invented Course/Week 2/Next", label: "Next", kind: "Lecture", passes: 0, ankiPasses: 0, yield: "none", updated: at(20) },
+    ] as TrackerItem[];
+    const state = workspace({ tracker });
+    const blocks = candidateBlocks(state, buildStudyRecord([], NOW), null, assumed, NOW);
+    expect(blocks).toEqual([expect.objectContaining({ kind: "continue-course", route: "tracker", minutes: COURSE_BLOCK_MINUTES })]);
+  });
+
+  it("fits blocks to the time in priority order, always keeps a first step, and stops at a readable size", () => {
+    expect(fitToBudget([block("a", 50), block("b", 20), block("c", 8)], 60)).toMatchObject({
+      planned: [{ id: "a" }, { id: "c" }], later: [{ id: "b" }],
+    });
+    expect(fitToBudget([block("big", 90)], 30).planned.map(entry => entry.id)).toEqual(["big"]);
+    const many = Array.from({ length: MAX_PLANNED_BLOCKS + 2 }, (_, index) => block(`m${index}`, 1));
+    expect(fitToBudget(many, 120).planned).toHaveLength(MAX_PLANNED_BLOCKS);
+  });
+
+  it("counts only answers given after a block joined the plan, and keeps the questions still left in order", () => {
+    const joined = NOW.getTime() - 3_600_000;
+    const record = buildStudyRecord([
+      question("before", [wrong(0, { at: new Date(joined - 60_000).toISOString() })]),
+      question("after", [right(0, { at: new Date(joined + 60_000).toISOString() })]),
+      question("left"),
+      question("missed", [wrong(0, { at: new Date(joined + 120_000).toISOString() })]),
+    ], NOW);
+    const planned = { ...block("p", 5, { questionIds: ["before", "after", "left", "gone", "missed"] }), id: "p@1", addedAt: joined };
+    expect(blockProgress(planned, record, context())).toEqual({ status: "open", answered: 2, total: 5, remainingIds: ["before", "left"], missedIds: ["missed"] });
+    expect(blockProgress(planned, record, context({ skipped: new Set(["p@1"]) })).status).toBe("skipped");
+    const finished = { ...planned, questionIds: ["after", "gone"] };
+    expect(blockProgress(finished, record, context())).toMatchObject({ status: "done", answered: 1, remainingIds: [] });
+  });
+
+  it("finishes an unfinished run when no run is saved, and course work when a pass is recorded after it joined", () => {
+    const record = buildStudyRecord([], NOW);
+    const run = { ...block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" }), id: "run@1", addedAt: 1 };
+    expect(blockProgress(run, record, context({ activeRun: { total: 3 } })).status).toBe("open");
+    expect(blockProgress(run, record, context()).status).toBe("done");
+    const course = { ...block("course", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" }), id: "course@1", addedAt: 100 };
+    expect(blockProgress(course, record, context({ passesSince: since => since <= 100 ? 0 : 1 })).status).toBe("open");
+    expect(blockProgress(course, record, context({ passesSince: () => 1 })).status).toBe("done");
+    const tracker = [{ passEvents: [{ id: "a", method: "study" as const, at: "2026-12-09T10:00:00.000Z" }, { id: "b", method: "study" as const, at: "2026-12-08T10:00:00.000Z" }] }];
+    expect(trackerPassesSince(tracker, Date.parse("2026-12-09T00:00:00.000Z"))).toBe(1);
+  });
+
+  it("takes questions already in today's plan out of new blocks, until one is answered wrong", () => {
+    const plan = createDayPlan([block("a", 5, { questionIds: ["q1", "q2"] })], 60, "2026-12-09", 10);
+    expect(plan.blocks[0]).toMatchObject({ id: "a@10", addedAt: 10 });
+    const fresh = unclaimedBlocks([block("b", 4, { questionIds: ["q2", "q3"] }), block("c", 2, { questionIds: ["q1"] })], plan);
+    expect(fresh).toEqual([expect.objectContaining({ id: "b", questionIds: ["q3"], minutes: 2 })]);
+    // A question missed in its block may come back as a retry.
+    expect(unclaimedBlocks([block("c", 2, { questionIds: ["q1"] })], plan, new Set(["q1"]))).toEqual([expect.objectContaining({ id: "c", questionIds: ["q1"] })]);
+    expect(addNextBlock(plan, [block("c", 2, { questionIds: ["q1"] })], 20, new Set(["q1"]))?.blocks.map(entry => entry.id)).toEqual(["a@10", "c@20"]);
+    expect(addNextBlock(plan, [block("c", 2, { questionIds: ["q1"] })], 20)).toBeNull();
+    expect(unclaimedBlocks([block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" })],
+      { blocks: [{ ...block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" }), id: "run@1", addedAt: 1 }] })).toEqual([]);
+  });
+
+  it("replans open blocks for a new budget and keeps what was finished or skipped", () => {
+    const plan: DayPlanSnapshot = { ...createDayPlan([block("done", 30, { questionIds: ["d1"] }), block("skip", 10, { questionIds: ["s1"] }), block("open", 10, { questionIds: ["o1"] })], 60, "2026-12-09", 10), skipped: ["skip@10"] };
+    const statuses = new Map<string, BlockStatus>([["done@10", "done"], ["skip@10", "skipped"], ["open@10", "open"]]);
+    const next = replanDay(plan, [block("fresh", 20, { questionIds: ["o1", "f1"] }), block("again", 5, { questionIds: ["d1"] })], 90, statuses, 20);
+    expect(next.budget).toBe(90);
+    expect(next.blocks.map(entry => entry.id)).toEqual(["done@10", "skip@10", "fresh@20"]);
+    expect(next.blocks[2].questionIds).toEqual(["o1", "f1"]);
+    expect(next.skipped).toEqual(["skip@10"]);
+  });
+
+  it("adds the most pressing block not yet in the plan, or says there is none", () => {
+    const plan = createDayPlan([block("a", 5)], 30, "2026-12-09", 10);
+    expect(addNextBlock(plan, [block("a", 5), block("b", 5)], 20)!.blocks.map(entry => entry.id)).toEqual(["a@10", "b@20"]);
+    expect(addNextBlock(plan, [block("a", 5)], 20)).toBeNull();
+  });
+
+  it("keeps the plan for the study day on this device and refuses anything it cannot trust", () => {
+    const store = new Map<string, string>();
+    const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } };
+    const plan = { ...createDayPlan([block("a", 5)], 60, "2026-12-09", 10), skipped: ["a@10", "unknown"] };
+    expect(saveDayPlan(plan, storage)).toBe(true);
+    expect(readDayPlan("2026-12-09", storage)).toEqual({ ...plan, skipped: ["a@10"] });
+    expect(readDayPlan("2026-12-10", storage)).toBeNull();
+    const tampered = (patch: object) => { store.set(DAY_PLAN_KEY, JSON.stringify({ ...plan, ...patch })); return readDayPlan("2026-12-09", storage); };
+    expect(tampered({ budget: 45 })).toBeNull();
+    expect(tampered({ blocks: [{ ...plan.blocks[0], kind: "invented" }] })).toBeNull();
+    expect(tampered({ blocks: [{ ...plan.blocks[0], questionIds: Array.from({ length: 21 }, (_, index) => `q${index}`) }] })).toBeNull();
+    expect(tampered({ blocks: [{ ...plan.blocks[0], questionIds: undefined }] })).toBeNull();
+    store.set(DAY_PLAN_KEY, JSON.stringify({ ...plan, dayKey: "2026-12-01", budget: 90 }));
+    expect(lastDayBudget(storage)).toBe(90);
+    store.set(DAY_PLAN_KEY, "{not json");
+    expect(readDayPlan("2026-12-09", storage)).toBeNull();
+    expect(lastDayBudget(storage)).toBe(DEFAULT_DAY_BUDGET);
+    expect(saveDayPlan(plan, { setItem: () => { throw new Error("quota"); } })).toBe(false);
+  });
+
+  it("notices a saved plan from another workspace", () => {
+    const plan = createDayPlan([block("a", 5, { questionIds: ["elsewhere"] })], 60, "2026-12-09", 10);
+    expect(planFitsRecord(plan, buildStudyRecord([question("here")], NOW))).toBe(false);
+    expect(planFitsRecord(plan, buildStudyRecord([question("elsewhere")], NOW))).toBe(true);
+    expect(planFitsRecord(createDayPlan([block("c", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" })], 60, "2026-12-09", 10), buildStudyRecord([], NOW))).toBe(true);
+  });
+});
+
+function questionMinutesFor(count: number): number {
+  return Math.max(1, Math.ceil((count * ASSUMED_SECONDS_PER_QUESTION) / 60));
+}
