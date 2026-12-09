@@ -69,16 +69,17 @@ skipped and put back, and more waits behind "Add the next block". A day keeps at
 blocks (`MAX_SAVED_DAY_BLOCKS`), the reader's own limit: adding and replanning stop
 there, finished and skipped blocks are never dropped to make room, and the panel says
 the plan is full. Every change is made to the newest copy saved on the device for the
-owner and day (`changeDayPlan`), so a skip, block or replan from another tab is kept
-even before its storage event arrives. A fresh plan never replaces a copy another tab
-saved, and a copy from another tab that does not fit this day or workspace is left alone
-until the learner changes something here, so two tabs never take turns replacing each
-other. A save counts only when it reads back as written, and a plan the reader would
-refuse is never written; otherwise the panel keeps the change on screen and says it
-lasts only while the page is open. Local storage has no transaction across tabs, so two
-saves in the same moment can still race. "Finish the block you started" reads only this
-owner's unfinished run. With nothing to plan (nothing answered and no course in
-progress) it hands over to Up next. The next-step engine (`lib/studyPlan.ts`) reads
+owner and day when that copy fits this workspace (`changeDayPlan`), so a skip, block or
+replan from another tab is kept even before its storage event arrives; a page whose own
+changes could not be saved builds on its own copy. A fresh plan never replaces a saved
+copy that fits, and a copy from another tab that does not fit this day or workspace is
+left alone until the learner changes something here, so two tabs never take turns
+replacing each other. A save counts only when it reads back as written, and a plan the
+reader would refuse is never written; otherwise the panel keeps the change on screen and
+says it lasts only while the page is open. Local storage has no transaction across tabs,
+so two saves in the same moment can still race. "Finish the block you started" reads
+only this owner's unfinished run. With nothing to plan (nothing answered and no course
+in progress) it hands over to Up next. The next-step engine (`lib/studyPlan.ts`) reads
 answers through the study record (`countedAttemptEvents`): only records with their own
 ID, never an answer dated later than now or unreadable, ordered by time whatever offset
 the time is written with, and numbered by exposure as the record numbers them, answers
