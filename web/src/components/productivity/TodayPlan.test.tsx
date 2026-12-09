@@ -315,6 +315,105 @@ describe("plan for today", () => {
   });
 });
 
+describe("questions that cannot be answered now", () => {
+  /** Holds questions for review, as a doubted key does, or trusts them again. */
+  const holdNow = (ids: readonly string[], needsReview = true) => act(() => {
+    useStore.setState({ questions: useStore.getState().questions.map((entry) => ids.includes(entry.id) ? { ...entry, needsReview } : entry) });
+  });
+  const removeNow = (ids: readonly string[]) => act(() => {
+    useStore.setState({ questions: useStore.getState().questions.filter((entry) => !ids.includes(entry.id)) });
+  });
+  const titles = () => blocks().map((item) => item.querySelector("h3")?.textContent);
+
+  it("keeps a block open with nothing to start while its question waits for review, through a reload, and starts it once it is ready", async () => {
+    const only = question("Invented Renal", [wrong(1)]);
+    useStore.setState({ questions: [only] });
+    const first = render(<TodayPlan />);
+    await settle();
+    holdNow([only.id]);
+    let item = blocks()[0];
+    expect(item.textContent).toContain("Nothing to answer now · 0 of 1 answered · 1 waiting for review");
+    expect(item.className).not.toContain("done");
+    expect(item.getAttribute("aria-current")).toBeNull();
+    expect(within(item).queryByRole("button", { name: /^Start/ })).toBeNull();
+    expect(within(item).getByRole("button", { name: /^Skip for today/ })).toBeTruthy();
+    expect(screen.getByText(/0 of 1 block done\. Nothing left in the plan can be answered now\./)).toBeTruthy();
+    expect(screen.queryByText(/Done for today/)).toBeNull();
+    first.unmount();
+    render(<TodayPlan />);
+    await settle();
+    expect(blocks()[0].textContent).toContain("1 waiting for review");
+    holdNow([only.id], false);
+    item = blocks()[0];
+    expect(item.getAttribute("aria-current")).toBe("step");
+    expect(screen.getByText(/0 of 1 block done · about \d+ min left of your 1 hour\./)).toBeTruthy();
+    fireEvent.click(within(item).getByRole("button", { name: /^Start retry/ }));
+    expect(takeRecommendedPractice(useStore.getState().questions)).toEqual([only.id]);
+  });
+
+  it("keeps an answer given in the block when the question is held afterwards", async () => {
+    const only = question("Invented Renal", [wrong(1)]);
+    useStore.setState({ questions: [only] });
+    render(<TodayPlan />);
+    await settle();
+    act(() => answerNow([only.id]));
+    holdNow([only.id]);
+    expect(blocks()[0].textContent).toContain("Done · 1 of 1 answered");
+    expect(screen.getByText(/Done for today: 1 block finished\./)).toBeTruthy();
+  });
+
+  it("starts only the questions that are ready, and names the one waiting for review", async () => {
+    const cardio = many(3, () => question("Invented Cardio", [wrong(2)]));
+    useStore.setState({ questions: cardio });
+    render(<TodayPlan />);
+    await settle();
+    holdNow([cardio[0].id]);
+    const item = blocks()[0];
+    expect(item.textContent).toMatch(/About \d+ min · 0 of 3 answered · 1 waiting for review/);
+    fireEvent.click(within(item).getByRole("button", { name: /^Start retry/ }));
+    expect(takeRecommendedPractice(useStore.getState().questions)).toEqual([cardio[1].id, cardio[2].id]);
+  });
+
+  it("gives the next step to a block it can start, and lets a block with nothing to answer be skipped, put back and replanned away", async () => {
+    seedRecord();
+    render(<TodayPlan />);
+    await settle();
+    holdNow(sure.map((entry) => entry.id));
+    let items = blocks();
+    expect(items[0].textContent).toContain("Nothing to answer now · 0 of 3 answered · 3 waiting for review");
+    expect(within(items[0]).queryByRole("button", { name: /^Start/ })).toBeNull();
+    expect(items[1].getAttribute("aria-current")).toBe("step");
+    expect(within(items[1]).getByText("Next")).toBeTruthy();
+    expect(within(items[1]).getByRole("button", { name: /^Start retry/ }).className).toContain("primary");
+    const header = screen.getByText(/0 of 4 blocks done · about \d+ min left of your 1 hour\./).textContent ?? "";
+    expect(Number(/about (\d+) min/.exec(header)?.[1])).toBeLessThan(44);
+    await press(screen.getByRole("button", { name: "Skip for today: Recheck 3 answers you were sure of" }));
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+    expect(screen.getByText(/0 of 3 blocks done/)).toBeTruthy();
+    await press(screen.getByRole("button", { name: "Put back: Recheck 3 answers you were sure of" }));
+    expect(blocks()[0].textContent).toContain("Nothing to answer now");
+    await press(screen.getByRole("button", { name: "Replan from your record now" }));
+    items = blocks();
+    expect(titles()).not.toContain("Recheck 3 answers you were sure of");
+    expect(items[0].getAttribute("aria-current")).toBe("step");
+    expect(screen.queryByText(/Nothing to answer now/)).toBeNull();
+  });
+
+  it("names a question no longer in the bank, and keeps the block open until it is skipped", async () => {
+    const pair = many(2, () => question("Invented Cardio", [wrong(2)]));
+    useStore.setState({ questions: pair });
+    render(<TodayPlan />);
+    await settle();
+    act(() => answerNow([pair[0].id]));
+    removeNow([pair[1].id]);
+    expect(blocks()[0].textContent).toContain("Nothing to answer now · 1 of 2 answered · 1 no longer in your bank");
+    expect(within(blocks()[0]).queryByRole("button", { name: /^(Start|Continue)/ })).toBeNull();
+    expect(screen.queryByText(/Done for today/)).toBeNull();
+    await press(within(blocks()[0]).getByRole("button", { name: /^Skip for today/ }));
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+  });
+});
+
 describe("course work", () => {
   // Invented rows: the course last worked in is Term 1/AAA 100/GOER, and Week 2 is its earliest unfinished week.
   const row = (id: string, path: string, passedAt?: string): TrackerItem => ({

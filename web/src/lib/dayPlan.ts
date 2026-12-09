@@ -200,8 +200,12 @@ export interface BlockProgress {
   /** Questions answered since the block joined the plan. */
   answered: number;
   total: number;
-  /** Questions still ready and not answered since the block joined, in block order. */
+  /** Questions still ready and not answered since the block joined, in block order: what starting the block practices. */
   remainingIds: string[];
+  /** Questions not answered since the block joined that are held for review now, so they cannot be started yet. */
+  heldIds: string[];
+  /** Questions not answered since the block joined that the record no longer holds. */
+  missingIds: string[];
   /** Questions whose latest answer since the block joined was wrong: free for a retry block. */
   missedIds: string[];
 }
@@ -215,23 +219,40 @@ export interface ProgressContext {
 
 /**
  * Where a block stands, read from the record: a practice block is done when
- * none of its questions is left to answer, an unfinished run when no run is
- * saved any more, and course work when a pass on one of its own rows is
- * recorded after the block joined the plan. Course work that names no rows
- * it can use stays open.
+ * every question in it was answered after the block joined the plan, an
+ * unfinished run when no run is saved any more, and course work when a pass
+ * on one of its own rows is recorded after the block joined. Course work that
+ * names no rows it can use stays open. A practice question not answered yet
+ * that is held for review, or that the record no longer holds, keeps its block
+ * open with nothing to start for it; an answer it was given in the block
+ * counts even when it is held afterwards.
  */
 export function blockProgress(block: PlannedBlock, record: StudyRecord, context: ProgressContext): BlockProgress {
   if (block.questionIds) {
     const since = (id: string) => record.byId.get(id)?.answers.filter(answer => answer.at >= block.addedAt) ?? [];
-    const answered = block.questionIds.filter(id => since(id).length > 0).length;
-    const remainingIds = block.questionIds.filter(id => record.byId.get(id)?.ready && !since(id).length);
+    const unanswered = block.questionIds.filter(id => !since(id).length);
+    const remainingIds = unanswered.filter(id => record.byId.get(id)?.ready);
+    const heldIds = unanswered.filter(id => record.byId.has(id) && !record.byId.get(id)?.ready);
+    const missingIds = unanswered.filter(id => !record.byId.has(id));
     const missedIds = block.questionIds.filter(id => since(id).at(-1)?.correct === false);
-    const status: BlockStatus = context.skipped.has(block.id) ? "skipped" : remainingIds.length ? "open" : "done";
-    return { status, answered, total: block.questionIds.length, remainingIds, missedIds };
+    const status: BlockStatus = context.skipped.has(block.id) ? "skipped" : unanswered.length ? "open" : "done";
+    return { status, answered: block.questionIds.length - unanswered.length, total: block.questionIds.length, remainingIds, heldIds, missingIds, missedIds };
   }
   const rows = courseRows(block);
   const finished = block.kind === "resume-run" ? !context.activeRun : rows ? context.passesSince(block.addedAt, rows) > 0 : false;
-  return { status: context.skipped.has(block.id) ? "skipped" : finished ? "done" : "open", answered: 0, total: 0, remainingIds: [], missedIds: [] };
+  return {
+    status: context.skipped.has(block.id) ? "skipped" : finished ? "done" : "open",
+    answered: 0, total: 0, remainingIds: [], heldIds: [], missingIds: [], missedIds: [],
+  };
+}
+
+/**
+ * True when the block has something to start now: course work and an
+ * unfinished run always do while open; a practice block only while one of
+ * its questions is ready.
+ */
+export function canStartBlock(block: Pick<PlannedBlock, "questionIds">, progress: Pick<BlockProgress, "status" | "remainingIds"> | undefined): boolean {
+  return progress?.status === "open" && (!block.questionIds || progress.remainingIds.length > 0);
 }
 
 /**

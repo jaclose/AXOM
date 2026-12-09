@@ -6,7 +6,7 @@ import { ICON_SIZE } from "../../lib/iconSize";
 import { buildStudyRecord } from "../../lib/studyRecord";
 import { observedDay, readActiveRun, type ObservedDay } from "../../lib/studyPlan";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, courseRows, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, canStartBlock, courseRows, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
   lastDayBudget, MAX_SAVED_DAY_BLOCKS, MIN_TIMED_ANSWERS, planFitsRecord, planIsFull, replanDay, saveDayBudget, trackerPassesSince, unclaimedBlocks,
   type BlockProgress, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot, type PlannedBlock,
 } from "../../lib/dayPlan";
@@ -34,18 +34,25 @@ function answersLine({ answered, scored, accuracy }: Pick<ObservedDay, "answered
   return `${plural(answered, "answer")}${scored < answered ? `, ${scored.toLocaleString()} scored` : ""}, ${accuracy}% correct`;
 }
 
-/** Minutes a block still needs: a practice block shrinks with every question answered. */
+/** Minutes a block still needs: a practice block shrinks with every question answered, and needs none while nothing in it can be started. */
 function minutesLeft(block: PlannedBlock, progress: BlockProgress | undefined): number {
   if (!progress || progress.status !== "open") return 0;
   if (!block.questionIds?.length) return block.minutes;
+  if (!progress.remainingIds.length) return 0;
   return Math.max(1, Math.round(block.minutes * progress.remainingIds.length / block.questionIds.length));
 }
 
 function blockMeta(block: PlannedBlock, progress: BlockProgress): string {
   if (progress.status === "skipped") return "Skipped for today";
   if (block.questionIds) {
-    const count = `${progress.answered} of ${progress.total} answered`;
-    return progress.status === "done" ? `Done · ${count}` : `About ${minutesLeft(block, progress)} min · ${count}`;
+    // Done means every question was answered in the block, so only an open block has questions to name.
+    const count = [
+      `${progress.answered} of ${progress.total} answered`,
+      progress.heldIds.length ? `${progress.heldIds.length.toLocaleString()} waiting for review` : "",
+      progress.missingIds.length ? `${progress.missingIds.length.toLocaleString()} no longer in your bank` : "",
+    ].filter(Boolean).join(" · ");
+    if (progress.status === "done") return `Done · ${count}`;
+    return progress.remainingIds.length ? `About ${minutesLeft(block, progress)} min · ${count}` : `Nothing to answer now · ${count}`;
   }
   if (progress.status === "done") return block.kind === "resume-run" ? "Done · no unfinished block is saved" : "Done · a course pass is recorded";
   if (block.kind !== "continue-course") return `About ${block.minutes} min`;
@@ -170,6 +177,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   }
   function start(block: PlannedBlock, entry: BlockProgress) {
     setError("");
+    if (!canStartBlock(block, entry)) return;
     try {
       if (block.questionIds) launchRecommendedPractice(entry.remainingIds, context, useStore.getState().questions ?? []);
       else if (block.route) window.location.hash = block.route;
@@ -211,7 +219,9 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
 
   const counted = plan.blocks.filter(block => progress.get(block.id)?.status !== "skipped");
   const doneCount = counted.filter(block => progress.get(block.id)?.status === "done").length;
-  const current = plan.blocks.find(block => progress.get(block.id)?.status === "open");
+  // The next step is the first block with something to start; a practice block whose questions all wait is passed over.
+  const current = plan.blocks.find(block => canStartBlock(block, progress.get(block.id)));
+  const waiting = counted.some(block => progress.get(block.id)?.status === "open");
   const left = plan.blocks.reduce((sum, block) => sum + minutesLeft(block, progress.get(block.id)), 0);
   const laterMinutes = later.reduce((sum, block) => sum + block.minutes, 0);
   const hasPractice = plan.blocks.some(block => block.questionIds);
@@ -221,8 +231,10 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
       <div>
         <h2 id="today-plan-title">Plan for today</h2>
         <p>{current
-          ? `${doneCount} of ${plural(counted.length, "block")} done · about ${left} min left of your ${budgetLabel(plan.budget)}.`
-          : `Done for today: ${plural(doneCount, "block")} finished.`} It moves on as you answer.</p>
+          ? `${doneCount} of ${plural(counted.length, "block")} done · about ${left} min left of your ${budgetLabel(plan.budget)}. It moves on as you answer.`
+          : waiting
+            ? `${doneCount} of ${plural(counted.length, "block")} done. Nothing left in the plan can be answered now.`
+            : `Done for today: ${plural(doneCount, "block")} finished. It moves on as you answer.`}</p>
       </div>
       <div className="today-plan-tools">
         <div className="report-range" role="group" aria-label="Time you have today">
@@ -253,7 +265,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
             <small>{blockMeta(block, entry)}</small>
           </div>
           <div className="today-block-actions">
-            {entry.status === "open" && <button type="button" className={`gbtn sm${isNow ? " primary" : ""}`} onClick={() => start(block, entry)}
+            {canStartBlock(block, entry) && <button type="button" className={`gbtn sm${isNow ? " primary" : ""}`} onClick={() => start(block, entry)}
               aria-label={`${entry.answered ? "Continue" : block.actionLabel}: ${block.title}`}>
               <Play size={ICON_SIZE.microInline} aria-hidden="true" /> {entry.answered ? "Continue" : block.actionLabel}
             </button>}

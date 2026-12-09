@@ -111,10 +111,72 @@ describe("plan for today", () => {
       question("missed", [wrong(0, { at: new Date(joined + 120_000).toISOString() })]),
     ], NOW);
     const planned = { ...block("p", 5, { questionIds: ["before", "after", "left", "gone", "missed"] }), id: "p@1", addedAt: joined };
-    expect(blockProgress(planned, record, context())).toEqual({ status: "open", answered: 2, total: 5, remainingIds: ["before", "left"], missedIds: ["missed"] });
+    expect(blockProgress(planned, record, context())).toEqual({
+      status: "open", answered: 2, total: 5, remainingIds: ["before", "left"], heldIds: [], missingIds: ["gone"], missedIds: ["missed"],
+    });
     expect(blockProgress(planned, record, context({ skipped: new Set(["p@1"]) })).status).toBe("skipped");
-    const finished = { ...planned, questionIds: ["after", "gone"] };
-    expect(blockProgress(finished, record, context())).toMatchObject({ status: "done", answered: 1, remainingIds: [] });
+    const finished = { ...planned, questionIds: ["after", "missed"] };
+    expect(blockProgress(finished, record, context())).toEqual({
+      status: "done", answered: 2, total: 2, remainingIds: [], heldIds: [], missingIds: [], missedIds: ["missed"],
+    });
+  });
+
+  describe("a practice block is done only once every question in it was answered", () => {
+    // Invented questions: a block joins the plan an hour ago; answers come a minute either side of that.
+    const JOINED = NOW.getTime() - 3_600_000;
+    const answer = (offset: number, correct = true): QuestionAttempt => (correct ? right : wrong)(0, { at: new Date(JOINED + offset).toISOString() });
+    const held = (id: string, attempts: QuestionAttempt[] = []) => question(id, attempts, { needsReview: true });
+    const practice = (...ids: string[]): PlannedBlock => ({ ...block("p", 6, { questionIds: ids }), id: "p@1", addedAt: JOINED });
+    const progressOf = (ids: string[], questions: QuestionRecord[], patch: Partial<ProgressContext> = {}) =>
+      blockProgress(practice(...ids), buildStudyRecord(questions, NOW), context(patch));
+
+    it("stays open while a question it has not answered waits for review, with nothing to start", () => {
+      expect(progressOf(["h"], [held("h")])).toEqual({ status: "open", answered: 0, total: 1, remainingIds: [], heldIds: ["h"], missingIds: [], missedIds: [] });
+      expect(progressOf(["a", "h"], [question("a", [answer(60_000)]), held("h")]))
+        .toMatchObject({ status: "open", answered: 1, total: 2, remainingIds: [], heldIds: ["h"] });
+      expect(progressOf(["h1", "h2"], [held("h1"), held("h2")])).toMatchObject({ status: "open", answered: 0, remainingIds: [], heldIds: ["h1", "h2"] });
+      // An answer before the block joined does not count, held or not.
+      expect(progressOf(["h"], [held("h", [answer(-60_000)])])).toMatchObject({ status: "open", answered: 0, heldIds: ["h"] });
+    });
+
+    it("starts only the questions that are ready, and names the rest", () => {
+      expect(progressOf(["h", "r", "a"], [held("h"), question("r"), question("a", [answer(60_000)])]))
+        .toEqual({ status: "open", answered: 1, total: 3, remainingIds: ["r"], heldIds: ["h"], missingIds: [], missedIds: [] });
+      // Once its key is trusted again, a held question can be started from the same block.
+      expect(progressOf(["h", "a"], [question("h"), question("a", [answer(60_000)])]))
+        .toMatchObject({ status: "open", remainingIds: ["h"], heldIds: [] });
+    });
+
+    it("stays open while a question it has not answered is no longer in the record", () => {
+      expect(progressOf(["a", "gone"], [question("a", [answer(60_000)])]))
+        .toEqual({ status: "open", answered: 1, total: 2, remainingIds: [], heldIds: [], missingIds: ["gone"], missedIds: [] });
+      expect(progressOf(["gone"], [question("other")])).toMatchObject({ status: "open", answered: 0, missingIds: ["gone"] });
+    });
+
+    it("keeps an answer given after the block joined, right or wrong, when the question is held afterwards", () => {
+      expect(progressOf(["h"], [held("h", [answer(60_000)])])).toEqual({ status: "done", answered: 1, total: 1, remainingIds: [], heldIds: [], missingIds: [], missedIds: [] });
+      expect(progressOf(["h"], [held("h", [answer(60_000, false)])])).toMatchObject({ status: "done", answered: 1, missedIds: ["h"] });
+      // An answer at the moment the block joined counts.
+      expect(progressOf(["h"], [held("h", [answer(0)])])).toMatchObject({ status: "done", answered: 1 });
+    });
+
+    it("shows a block skipped whatever its questions are", () => {
+      const skipped = { skipped: new Set(["p@1"]) };
+      expect(progressOf(["h"], [held("h")], skipped).status).toBe("skipped");
+      expect(progressOf(["h", "r"], [held("h"), question("r")], skipped).status).toBe("skipped");
+      expect(progressOf(["a"], [question("a", [answer(60_000)])], skipped).status).toBe("skipped");
+    });
+
+    it("keeps a held question in its block, so it comes back there once ready instead of in a new block, until a replan", () => {
+      const waiting = practice("h", "a");
+      const plan = { ...createDayPlan([], 60, "2026-12-09", JOINED, GUEST), blocks: [waiting] };
+      const record = buildStudyRecord([question("h"), question("a", [answer(60_000)])], NOW);
+      const progress = new Map([[waiting.id, blockProgress(waiting, record, context())]]);
+      expect(unclaimedBlocks([block("new", 3, { questionIds: ["h", "z"] })], plan, progress)).toEqual([expect.objectContaining({ id: "new", questionIds: ["z"] })]);
+      // A replan replaces blocks still open, this one too, and keeps finished ones, as for any open block.
+      const heldProgress = new Map([[waiting.id, blockProgress(waiting, buildStudyRecord([held("h"), question("a", [answer(60_000)])], NOW), context())]]);
+      expect(replanDay(plan, [], 60, heldProgress, JOINED + 120_000).blocks).toEqual([]);
+    });
   });
 
   it("finishes an unfinished run when no run is saved, and course work when a pass on its rows is recorded after it joined", () => {

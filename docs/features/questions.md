@@ -66,7 +66,12 @@ copies use), and read back only by that owner; question IDs never decide whose p
 is. While a signed-in account's workspace has not opened, the panel waits and neither
 shows nor saves a plan; a change made after the account or workspace changed is not
 saved. The chosen time is a separate device preference (`axom.dayBudget.v1`). Answers
-after a block was added move it forward without reshuffling, a question waits in one
+after a block was added move it forward without reshuffling. A practice block is done
+only once every question in it was answered after it joined, and an answer given there
+counts even if the question is held later. A question not answered yet that is held
+for review, or no longer in the bank, keeps its block open and is named on it; Start
+offers only ready questions, and a block with none is passed over for the next step
+(`blockProgress`, `canStartBlock`). A question waits in one
 block at a time and comes back the same day only as a retry after a miss in the newest
 block holding it (`releasedQuestions`), so each miss offers one retry; blocks can be
 skipped and put back, and more waits behind "Add the next block". A day keeps at most 24

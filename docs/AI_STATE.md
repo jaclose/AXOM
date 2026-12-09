@@ -25,19 +25,19 @@ development and full verification of a 30k+ question study page.
 - After a miss the plan, not Up next, owns Productivity's next step, so
   `e2e/study-loop-recovery.spec.ts` now checks the retry in the plan.
 - Plan for today ([questions](features/questions.md)) reads answers, passes, card
-  reviews and answer times by the study record's rules (`countedAttemptEvents`,
-  `countedTime`, `countedAnswerSeconds`; APEX, Maintenance). It is saved per workspace
-  owner (`axom.dayPlan.v2:owner:`, FORGE R569) and study day in its own browser database
-  (`lib/dayPlanStore.ts`; MAINTENANCE P0, MOTHERSHIP): each opening or change is one
-  transaction on the newest copy, so two tabs both keep their change. A day keeps at most
-  24 blocks (FORGE R570); unsaved changes stay on screen with "Try saving again"; waits
-  stop after 20 s; a page that moved on changes nothing; earlier copies are read, never
-  changed. The course step stays in the course last worked in, new questions claim it
-  only when the catalog proves it, and a course block finishes only on a pass on one of
-  its own rows (APEX). Only saved plans count among the newest seven days kept (FORGE
-  R580). The AEGIS privacy finding, the rollback contract (FORGE R575) and the retention
-  policy itself (FORGE R580 to R582) stay open for JD. Typecheck, lint, 6,630 unit tests
-  (37 skipped) and the 9 plan browser cases pass.
+  reviews and answer times by the study record's rules (APEX, Maintenance). It is saved
+  per workspace owner (`axom.dayPlan.v2:owner:`, FORGE R569) and study day in its own
+  browser database (`lib/dayPlanStore.ts`; MAINTENANCE P0, MOTHERSHIP): each opening or
+  change is one transaction on the newest copy, so two tabs both keep their change. A
+  day keeps at most 24 blocks (FORGE R570); unsaved changes stay on screen with "Try
+  saving again"; waits stop after 20 s; a page that moved on changes nothing; earlier
+  copies are read, never changed. The course step stays in the course last worked in,
+  new questions claim it only when the catalog proves it, a course block finishes only
+  on a pass on one of its own rows, and a practice block only once all its questions are
+  answered (APEX). Only saved plans count among the newest seven days kept (FORGE R580).
+  The AEGIS privacy finding, the rollback contract (FORGE R575) and the retention policy
+  itself (FORGE R580 to R582) stay open for JD. Typecheck, lint, 6,641 unit tests (37
+  skipped) and the 9 plan browser cases pass.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs
