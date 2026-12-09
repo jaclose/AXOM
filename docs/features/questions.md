@@ -85,7 +85,11 @@ day removes older ones. A fresh plan never replaces a saved copy that fits, and 
 from another tab that does not fit this day or workspace is left alone until the learner
 changes something here, so two tabs never take turns replacing each other. A plan the
 reader would refuse is never written. When a save fails, the panel keeps the change on
-screen, says it lasts only while the page is open and offers "Try saving again". Until a
+screen, says it lasts only while the page is open and offers "Try saving again". A save
+also fails when the database does not open, or a transaction does not end, within 20
+seconds (`DAY_PLAN_STALL_MS`, the local vault's stall limit): the transaction is ended
+first, so it writes nothing, a connection that opens later is closed at once, and one the
+browser is already committing is waited for, never called failed. Until a
 save works the page keeps every change it could not save, also when another tab saves or
 clears the plan, and makes them again in order on the newest saved copy
 (`replayChanges`) when the learner tries again or changes something, so they are never

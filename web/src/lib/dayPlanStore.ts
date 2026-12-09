@@ -24,6 +24,15 @@ export const DAY_PLAN_STORE = "plans";
 export const DAY_PLAN_CHANNEL = "axom.dayPlan";
 /** Plans are kept for each owner's newest seven study days; older ones are removed when a day opens. */
 export const KEPT_PLAN_DAYS = 7;
+/** How long a page waits on the plan's database to open or end a transaction: the stall limit the local vault uses. */
+export const DAY_PLAN_STALL_MS = 20_000;
+let stallMs = DAY_PLAN_STALL_MS;
+
+/** Tests wait less. Returns the way back to the real limit. */
+export function setDayPlanStallForTests(ms: number): () => void {
+  stallMs = ms;
+  return () => { stallMs = DAY_PLAN_STALL_MS; };
+}
 
 /** Where one owner's plan for one study day is kept in the database. */
 export const storedPlanKey = (owner: DayPlanOwner, dayKey: string): string => `${dayPlanKey(owner)}:day:${dayKey}`;
@@ -42,25 +51,40 @@ export interface DayPlanSaved extends DayPlanChange { wrote: boolean }
 /** The plan a page opens with. `saved` is false when the plan could not be kept in the database. */
 export interface DayPlanOpening { plan: DayPlanSnapshot | null; saved: boolean; wrote: boolean }
 
+/**
+ * Opens a connection to the plans. Stops waiting when the database is
+ * blocked or does not answer within the stall limit; a connection that opens
+ * after that is closed at once, and a late first creation is undone.
+ */
 function openPlans(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") throw new Error("This browser offers no database for the plan.");
     const request = indexedDB.open(DAY_PLAN_DB, DAY_PLAN_DB_VERSION);
-    let blocked = false;
+    let abandoned = false;
+    // Called only from the timer and the request's events, so the timer is always set by then.
+    const abandon = (error: unknown) => {
+      if (abandoned) return;
+      abandoned = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+    const timer = setTimeout(() => abandon(new Error("The plan's database stopped answering.")), stallMs);
     request.onupgradeneeded = () => {
+      if (abandoned) {
+        request.transaction?.abort();
+        return;
+      }
       if (!request.result.objectStoreNames.contains(DAY_PLAN_STORE)) request.result.createObjectStore(DAY_PLAN_STORE);
     };
-    request.onblocked = () => {
-      blocked = true;
-      reject(new Error("An older AXOM tab is holding the plan's database."));
-    };
-    request.onerror = () => reject(request.error ?? new Error("The plan's database could not be opened."));
+    request.onblocked = () => abandon(new Error("An older AXOM tab is holding the plan's database."));
+    request.onerror = () => abandon(request.error ?? new Error("The plan's database could not be opened."));
     request.onsuccess = () => {
       const db = request.result;
-      if (blocked) {
+      if (abandoned) {
         db.close();
         return;
       }
+      clearTimeout(timer);
       // A later version of this database is never held up by this page.
       db.onversionchange = () => db.close();
       resolve(db);
@@ -72,7 +96,10 @@ function openPlans(): Promise<IDBDatabase> {
  * Runs one transaction on the plans, on a connection of its own. `run` starts
  * the requests and returns the outcome, which counts only once the
  * transaction has committed. Rejects when the database cannot be opened or
- * the transaction does not commit.
+ * the transaction does not commit. A transaction still waiting or running
+ * after the stall limit is ended, so it writes nothing, and rejects; one the
+ * browser is already committing can no longer be ended, so its outcome is
+ * awaited and it is never called failed.
  */
 async function transact<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore, transaction: IDBTransaction) => () => T): Promise<T> {
   const db = await openPlans();
@@ -80,8 +107,22 @@ async function transact<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore
     return await new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(DAY_PLAN_STORE, mode);
       const outcome = run(transaction.objectStore(DAY_PLAN_STORE), transaction);
-      transaction.oncomplete = () => resolve(outcome());
-      transaction.onabort = () => reject(transaction.error ?? new Error("The plan was not saved."));
+      const timer = setTimeout(() => {
+        try {
+          transaction.abort();
+        } catch {
+          return;
+        }
+        reject(new Error("The plan's database stopped answering."));
+      }, stallMs);
+      transaction.oncomplete = () => {
+        clearTimeout(timer);
+        resolve(outcome());
+      };
+      transaction.onabort = () => {
+        clearTimeout(timer);
+        reject(transaction.error ?? new Error("The plan was not saved."));
+      };
     });
   } finally {
     db.close();

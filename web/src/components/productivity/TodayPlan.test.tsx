@@ -6,7 +6,7 @@ import { makeSeed } from "../../lib/seed";
 import { useStore } from "../../lib/store";
 import { localDateKey } from "../../lib/dailyRollover";
 import { DAY_BUDGET_KEY, DAY_PLAN_PREFIX } from "../../lib/dayPlan";
-import { DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, settleDayPlanWorkForTests, storedPlanKey } from "../../lib/dayPlanStore";
+import { DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, setDayPlanStallForTests, settleDayPlanWorkForTests, storedPlanKey } from "../../lib/dayPlanStore";
 import { STORAGE_KEYS } from "../../lib/brand";
 import { activeQuizOwnerKey, quizRecoveryOwner, type QuizRecoveryOwner } from "../../lib/quizRecovery";
 import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
@@ -569,6 +569,34 @@ describe("two tabs, a full day and a plan that cannot be saved", () => {
     expect((await savedPlan()).skipped).toHaveLength(1);
     expect(screen.getAllByText("Skipped for today")).toHaveLength(1);
     expect(screen.queryByText(UNSAVED)).toBeNull();
+  });
+
+  it("shows the plan as not saved when its database does not answer, instead of nothing at all, and saves it once it does", async () => {
+    seedRecord();
+    const restore = setDayPlanStallForTests(40);
+    // Another page holds the database and a delete waits on it, so this page's open hears nothing.
+    const holder = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(DAY_PLAN_DB, 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore(DAY_PLAN_STORE); };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+    });
+    const deleting = indexedDB.deleteDatabase(DAY_PLAN_DB);
+    const deleted = new Promise(resolve => { deleting.onsuccess = resolve; deleting.onerror = resolve; });
+    try {
+      render(<TodayPlan />);
+      await act(async () => { await Promise.race([settleDayPlanWorkForTests(), new Promise(resolve => setTimeout(resolve, 400))]); });
+      await act(async () => { await Promise.race([settleDayPlanWorkForTests(), new Promise(resolve => setTimeout(resolve, 400))]); });
+      expect(blocks()[0].querySelector("h3")?.textContent).toBe(SURE);
+      expect(screen.getByText(UNSAVED)).toBeTruthy();
+    } finally {
+      holder.close();
+      await deleted;
+      restore();
+    }
+    await press(screen.getByRole("button", { name: "Try saving again" }));
+    expect(screen.queryByText(UNSAVED)).toBeNull();
+    expect((await savedPlan()).blocks).toHaveLength(4);
   });
 
   it("keeps changes it could not save when another tab saves, and saves both once it can", async () => {

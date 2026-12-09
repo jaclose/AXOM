@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDBFactory, IDBObjectStore as FakeObjectStore } from "fake-indexeddb";
+import { IDBDatabase as FakeDatabase, IDBFactory, IDBObjectStore as FakeObjectStore } from "fake-indexeddb";
 import {
   addNextBlock, createDayPlan, dayPlanKey, replanDay,
   type BlockClaims, type DayBlock, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot,
 } from "./dayPlan";
 import {
   changeDayPlan, DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, DayPlanSession, KEPT_PLAN_DAYS, loadDayPlan, openDayPlan,
-  settleDayPlanWorkForTests, storedPlanKey, type DayPlanCheck,
+  setDayPlanStallForTests, settleDayPlanWorkForTests, storedPlanKey, type DayPlanCheck,
 } from "./dayPlanStore";
 
 // Invented plans and owners only.
@@ -382,6 +382,104 @@ describe("a page still on an earlier study day", () => {
     // Reopening a day older than all of them keeps that day too.
     await openDayPlan("2026-11-01", GUEST, { ...threeBlocks(GUEST, 40), dayKey: "2026-11-01" }, always);
     expect(await storedKeys()).toEqual([storedPlanKey(GUEST, "2026-11-01"), ...kept, storedPlanKey(ACCOUNT_A, "2026-10-01")].sort());
+  });
+});
+
+describe("a database that stops answering", () => {
+  const STALL = 40;
+  const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  /** What a promise has come to after `ms`, or "still waiting". */
+  const after = <T>(promise: Promise<T>, ms = 400) => Promise.race([promise, pause(ms).then(() => "still waiting" as const)]);
+  /** A connection the way another page holds one: it does not close when asked to. */
+  const holdDatabase = () => new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DAY_PLAN_DB, 1);
+    request.onupgradeneeded = () => { request.result.createObjectStore(DAY_PLAN_STORE); };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  /** Another page holds the database and a delete waits on it, so every open waits behind the delete and hears nothing. */
+  async function stuckOpening() {
+    const holder = await holdDatabase();
+    const deleting = indexedDB.deleteDatabase(DAY_PLAN_DB);
+    const deleted = new Promise(resolve => { deleting.onsuccess = resolve; deleting.onerror = resolve; });
+    return { release: async () => { holder.close(); await deleted; await pause(STALL); } };
+  }
+  /** Another page's transaction keeps the plans busy, so a change waits behind it and hears nothing. */
+  async function busyPlans() {
+    const other = await holdDatabase();
+    const busy = other.transaction(DAY_PLAN_STORE, "readwrite");
+    let holding = true;
+    const spin = () => { busy.objectStore(DAY_PLAN_STORE).get("invented-other-page").onsuccess = () => { if (holding) spin(); }; };
+    spin();
+    const done = new Promise(resolve => { busy.oncomplete = resolve; busy.onabort = resolve; });
+    return { release: async () => { holding = false; await done; other.close(); } };
+  }
+  let restoreStall: () => void;
+  beforeEach(() => { restoreStall = setDayPlanStallForTests(STALL); });
+  afterEach(() => restoreStall());
+
+  it("stops waiting for a database that does not open, keeps the plan on this page, and never creates it later", async () => {
+    const stuck = await stuckOpening();
+    try {
+      expect(await after(openDayPlan(DAY, GUEST, threeBlocks(), always))).toMatchObject({ plan: { dayKey: DAY, skipped: [] }, saved: false, wrote: false });
+    } finally {
+      await stuck.release();
+    }
+    // The open given up on reaches the database only after the delete; it creates nothing and writes no plan.
+    expect((await indexedDB.databases()).map(entry => entry.name)).not.toContain(DAY_PLAN_DB);
+  });
+
+  it("gives up on a change held behind another page's transaction, writes nothing then or later, and saves it once that page is done", async () => {
+    await keep(threeBlocks());
+    const before = await storedRaw(GUEST);
+    const busy = await busyPlans();
+    try {
+      expect(await after(changeDayPlan(one(threeBlocks(), skip("a@10")), always))).toMatchObject({ plan: { skipped: ["a@10"] }, saved: false, wrote: false });
+    } finally {
+      await busy.release();
+    }
+    expect(await storedRaw(GUEST)).toBe(before);
+    expect(await changeDayPlan(one(threeBlocks(), skip("a@10")), always)).toMatchObject({ saved: true, wrote: true });
+    expect((await stored())?.skipped).toEqual(["a@10"]);
+  });
+
+  it("never calls a change the browser is already committing failed: it waits for the outcome", async () => {
+    await keep(threeBlocks());
+    // Past the wait, the browser can no longer end the transaction, and its outcome arrives late.
+    const transaction = FakeDatabase.prototype.transaction;
+    let release = () => {};
+    const arrived = new Promise<void>(resolve => {
+      vi.spyOn(FakeDatabase.prototype, "transaction").mockImplementation(function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
+        const opened = transaction.apply(this, args);
+        let outcome: ((event: Event) => void) | null = null;
+        Object.defineProperty(opened, "oncomplete", { configurable: true, get: () => null, set: (handler) => { outcome = handler; } });
+        opened.abort = () => { throw new DOMException("Invented: already committing", "InvalidStateError"); };
+        opened.addEventListener("complete", event => { release = () => outcome?.call(opened, event); resolve(); });
+        return opened;
+      } as never);
+    });
+    const change = changeDayPlan(one(threeBlocks(), skip("a@10")), always);
+    await arrived;
+    expect(await after(change, STALL * 4)).toBe("still waiting");
+    release();
+    expect(await change).toMatchObject({ saved: true, wrote: true });
+  });
+
+  it("shows a page's plan after the wait as not saved, and saves it once the database answers", async () => {
+    const stuck = await stuckOpening();
+    const page = new DayPlanSession(GUEST, DAY, "slot-stuck", () => true);
+    try {
+      page.open(threeBlocks(), () => true);
+      page.change(skip("a@10"), () => true);
+      await after(settleDayPlanWorkForTests());
+      expect(page.getView()).toMatchObject({ ready: true, plan: { skipped: ["a@10"] }, draft: { changes: [expect.any(Function)] } });
+      await stuck.release();
+      expect(await page.retry(() => true)).toBe(true);
+      expect(page.getView().draft).toBeUndefined();
+      expect((await stored())?.skipped).toEqual(["a@10"]);
+    } finally {
+      page.dispose();
+    }
   });
 });
 

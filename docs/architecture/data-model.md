@@ -89,7 +89,8 @@ canonical quiz history keeps its existing backup and account behavior. See
 Plan for today is device-only and outside the workspace schema. It lives in its own
 `axom-day-plan` database, one copy per workspace owner and study day (the newest seven
 days kept), and each opening or change is one readwrite transaction on the newest copy
-of its own day. Safety snapshots and portable exports do not hold it; plans that earlier
+of its own day. A page stops waiting after 20 seconds: a transaction it can still end
+writes nothing, and one already committing is waited for. Safety snapshots and portable exports do not hold it; plans that earlier
 versions kept in localStorage are read, never changed, and the single copy per owner an
 earlier build of the database kept is carried over to its day, then removed. See [Plan
 for today](../features/questions.md).
