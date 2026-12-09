@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBDatabase as FakeDatabase, IDBFactory, IDBObjectStore as FakeObjectStore } from "fake-indexeddb";
 import {
-  addNextBlock, createDayPlan, dayPlanKey, replanDay,
+  addNextBlock, createDayPlan, dayPlanKey, DEFAULT_DAY_BUDGET, lastDayBudget, readLocalDayPlan, replanDay, saveDayBudget,
   type BlockClaims, type DayBlock, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot,
 } from "./dayPlan";
 import {
@@ -352,36 +352,111 @@ describe("a page still on an earlier study day", () => {
     }
   });
 
-  it("carries over the day's plan from the single copy an earlier build kept, before the local copy, and then removes that copy", async () => {
+  /** The one copy per owner an earlier build of this database kept, as it kept it. */
+  const keepSingle = (plan: DayPlanSnapshot | object | string, owner: DayPlanOwner = GUEST) =>
+    rawStore("readwrite", store => store.put(typeof plan === "string" ? plan : JSON.stringify(plan), dayPlanKey(owner)));
+  const singleRaw = (owner: DayPlanOwner = GUEST) => rawStore("readonly", store => store.get(dayPlanKey(owner)));
+
+  it("carries over the day's plan from the single copy an earlier build kept, before the local copy, and removes that copy in the same save", async () => {
     const single = { ...threeBlocks(), skipped: ["a@10"] };
     const local = { ...threeBlocks(), skipped: ["b@10"] };
     localStorage.setItem(dayPlanKey(GUEST), JSON.stringify(local));
-    await rawStore("readwrite", store => store.put(JSON.stringify(single), dayPlanKey(GUEST)));
+    await keepSingle(single);
+    // A save that fails leaves the single copy where it was.
+    refuseWrites("at commit");
+    expect(await openDayPlan(DAY, GUEST, threeBlocks(), always)).toMatchObject({ saved: false, wrote: false });
+    vi.restoreAllMocks();
+    expect(await storedKeys()).toEqual([dayPlanKey(GUEST)]);
+    expect(await singleRaw()).toBe(JSON.stringify(single));
     expect(await openDayPlan(DAY, GUEST, threeBlocks(), always)).toMatchObject({ plan: { skipped: ["a@10"] }, saved: true, wrote: true });
     expect((await stored())?.skipped).toEqual(["a@10"]);
     expect(await storedKeys()).toEqual([storedPlanKey(GUEST, DAY)]);
     expect(localStorage.getItem(dayPlanKey(GUEST))).toBe(JSON.stringify(local));
-    // A single copy for another day is not carried into this one.
-    await rawStore("readwrite", store => store.put(JSON.stringify({ ...single, dayKey: YESTERDAY, skipped: ["c@10"] }), dayPlanKey(GUEST)));
-    expect(await openDayPlan("2026-12-10", GUEST, { ...threeBlocks(), dayKey: "2026-12-10" }, always)).toMatchObject({ plan: { dayKey: "2026-12-10", skipped: [] }, saved: true, wrote: true });
-    expect(await storedKeys()).toEqual([storedPlanKey(GUEST, DAY), storedPlanKey(GUEST, "2026-12-10")]);
   });
 
-  it("keeps each owner's newest seven days, removes older ones and the single copy an earlier build kept, and never another owner's", async () => {
+  it.each([
+    ["a later day", { ...threeBlocks(), dayKey: "2026-12-10", skipped: ["c@10"] }, threeBlocks(GUEST, 20)],
+    ["an earlier day", { ...earlier(), skipped: ["c@10"] }, threeBlocks(GUEST, 20)],
+    ["a later day, with nothing to plan today", { ...threeBlocks(), dayKey: "2026-12-10", skipped: ["c@10"] }, null],
+  ])("keeps the single copy an earlier build kept for %s as it was, until its own day opens", async (_, single, start) => {
+    await keepSingle(single);
+    const bytes = JSON.stringify(single);
+    const opened = await openDayPlan(DAY, GUEST, start, always);
+    expect(opened).toEqual(start ? { plan: start, saved: true, wrote: true } : { plan: null, saved: true, wrote: false });
+    expect(await singleRaw()).toBe(bytes);
+    const todays = await storedRaw(GUEST);
+    // Its own day finds it, carries it over and only then removes it; today's plan stays as it was.
+    const own = single.dayKey;
+    expect(await openDayPlan(own, GUEST, { ...threeBlocks(GUEST, 30), dayKey: own }, always))
+      .toEqual({ plan: single, saved: true, wrote: true });
+    expect(await singleRaw()).toBeUndefined();
+    expect(await stored(GUEST, own)).toEqual(single);
+    expect(await storedRaw(GUEST)).toBe(todays);
+  });
+
+  it.each([
+    ["a day that already has a plan that fits", (single: DayPlanSnapshot) => keep({ ...single, skipped: ["b@10"] }), always],
+    ["unreadable text", () => keepSingle("{not a plan"), always],
+    ["another owner's plan", () => keepSingle(threeBlocks(ACCOUNT_A)), always],
+    ["a plan that does not fit this workspace", () => Promise.resolve(), { ...always, fits: (plan: DayPlanSnapshot) => plan.skipped.length === 0 }],
+  ])("keeps the single copy an earlier build kept as it was when it holds %s", async (_, arrange, check) => {
+    const single = { ...threeBlocks(), skipped: ["a@10"] };
+    await keepSingle(single);
+    await arrange(single);
+    const bytes = await singleRaw();
+    const opened = await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 20), check);
+    expect(opened?.plan?.skipped).not.toEqual(["a@10"]);
+    expect(await singleRaw()).toBe(bytes);
+  });
+
+  it("keeps each owner's newest seven days, removes older ones, and never another owner's plan or the single copy an earlier build kept", async () => {
     const older = Array.from({ length: 9 }, (_, index) => `2026-11-${String(22 + index).padStart(2, "0")}`);
     for (const day of older) await keep({ ...threeBlocks(), dayKey: day });
     await keep({ ...threeBlocks(ACCOUNT_A), dayKey: "2026-10-01" }, ACCOUNT_A);
-    await rawStore("readwrite", store => store.put(JSON.stringify(threeBlocks()), dayPlanKey(GUEST)));
+    await keepSingle({ ...earlier(), skipped: ["c@10"] });
     const before = await storedKeys();
-    // An opening whose page moved on before it could save removes nothing either.
+    // An opening whose page moved on changes nothing: not when it would save, not when nothing is to be planned.
     expect(await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 20), { ...always, current: () => false })).toBeNull();
+    expect(await openDayPlan(DAY, GUEST, null, { ...always, current: () => false })).toEqual({ plan: null, saved: true, wrote: false });
     expect(await storedKeys()).toEqual(before);
     await openDayPlan(DAY, GUEST, threeBlocks(GUEST, 20), always);
     const kept = [...older, DAY].slice(-KEPT_PLAN_DAYS).map(day => storedPlanKey(GUEST, day));
-    expect(await storedKeys()).toEqual([...kept, storedPlanKey(ACCOUNT_A, "2026-10-01")].sort());
+    const others = [storedPlanKey(ACCOUNT_A, "2026-10-01"), dayPlanKey(GUEST)];
+    expect(await storedKeys()).toEqual([...kept, ...others].sort());
+    // Not when its day's plan is already saved either.
+    await keep({ ...threeBlocks(), dayKey: "2026-11-20" });
+    const saved = await storedKeys();
+    expect(await openDayPlan(DAY, GUEST, null, { ...always, current: () => false })).toMatchObject({ saved: true, wrote: false });
+    expect(await storedKeys()).toEqual(saved);
     // Reopening a day older than all of them keeps that day too.
     await openDayPlan("2026-11-01", GUEST, { ...threeBlocks(GUEST, 40), dayKey: "2026-11-01" }, always);
-    expect(await storedKeys()).toEqual([storedPlanKey(GUEST, "2026-11-01"), ...kept, storedPlanKey(ACCOUNT_A, "2026-10-01")].sort());
+    expect(await storedKeys()).toEqual([storedPlanKey(GUEST, "2026-11-01"), ...kept, ...others].sort());
+  });
+});
+
+describe("when local storage cannot be reached", () => {
+  /** Reaching local storage is refused, as a browser that blocks site storage does, or there is none at all. */
+  function withoutLocalStorage(how: "refused" | "absent"): () => void {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    if (how === "absent") Reflect.deleteProperty(globalThis, "localStorage");
+    else Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new DOMException("Invented refusal", "SecurityError"); } });
+    return () => { if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor); };
+  }
+
+  it.each(["refused", "absent"] as const)("starts, saves and reads the plan when local storage is %s, and keeps it on the page when the database cannot be used either", async how => {
+    const restore = withoutLocalStorage(how);
+    try {
+      expect(readLocalDayPlan(DAY, GUEST)).toBeNull();
+      expect(lastDayBudget()).toBe(DEFAULT_DAY_BUDGET);
+      expect(saveDayBudget(90)).toBe(false);
+      const start = threeBlocks();
+      expect(await openDayPlan(DAY, GUEST, start, always)).toEqual({ plan: start, saved: true, wrote: true });
+      expect(await loadDayPlan(DAY, GUEST)).toEqual(start);
+      Reflect.deleteProperty(globalThis, "indexedDB");
+      expect(await openDayPlan(DAY, GUEST, start, always)).toEqual({ plan: start, saved: false, wrote: false });
+    } finally {
+      restore();
+    }
   });
 });
 

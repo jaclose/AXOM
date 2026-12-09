@@ -95,8 +95,13 @@ clears the plan, and makes them again in order on the newest saved copy
 (`replayChanges`) when the learner tries again or changes something, so they are never
 written over another tab's newer copy. When the database holds no copy of the day that
 fits, the day's plan comes from the single copy per owner an earlier build of this
-database kept, which is then removed, or else from local storage, where earlier versions
-kept it and which is never changed. Local safety backups do not hold this database; a
+database kept, when it is that day's and fits, or else from local storage, where earlier
+versions kept it and which is never changed. That single copy is removed only in the
+transaction that saves its plan as its day's copy; one for another day, one that does not
+fit and one whose day already has a copy that fits are kept as they are. A page that has
+moved on to another owner or day changes nothing, not even the removal of old days. When
+the site's local storage cannot be reached at all, the plan still opens and saves, and
+the chosen time is simply not remembered. Local safety backups do not hold this database; a
 lost plan is drawn again from the study record.
 "Finish the block you started" reads only this owner's unfinished run. With nothing to
 plan (nothing answered and no course in progress) it hands over to Up next. The

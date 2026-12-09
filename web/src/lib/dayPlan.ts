@@ -309,9 +309,10 @@ export const isReadableDayPlan = (plan: DayPlanSnapshot): boolean => parseDayPla
  * or null. The plan's database starts from it once, when it holds no plan
  * that fits; it is only ever read.
  */
-export function readLocalDayPlan(dayKey: string, owner: DayPlanOwner, storage: Pick<Storage, "getItem"> = localStorage): DayPlanSnapshot | null {
+export function readLocalDayPlan(dayKey: string, owner: DayPlanOwner, storage?: Pick<Storage, "getItem">): DayPlanSnapshot | null {
   try {
-    return parseDayPlan(storage.getItem(dayPlanKey(owner)), dayKey, owner);
+    // Reaching local storage can itself be refused, so it is reached inside the guard.
+    return parseDayPlan((storage ?? localStorage).getItem(dayPlanKey(owner)), dayKey, owner);
   } catch {
     return null;
   }
@@ -341,9 +342,9 @@ export function replayChanges(base: DayPlanSnapshot, changes: readonly DayPlanEd
 export interface DayPlanChange { plan: DayPlanSnapshot; saved: boolean; base: DayPlanSnapshot }
 
 /** The time the learner chose last, on any day, so tomorrow starts from it. */
-export function lastDayBudget(storage: Pick<Storage, "getItem"> = localStorage): number {
+export function lastDayBudget(storage?: Pick<Storage, "getItem">): number {
   try {
-    const budget = Number(storage.getItem(DAY_BUDGET_KEY));
+    const budget = Number((storage ?? localStorage).getItem(DAY_BUDGET_KEY));
     return (DAY_BUDGETS as readonly number[]).includes(budget) ? budget : DEFAULT_DAY_BUDGET;
   } catch {
     return DEFAULT_DAY_BUDGET;
@@ -351,10 +352,10 @@ export function lastDayBudget(storage: Pick<Storage, "getItem"> = localStorage):
 }
 
 /** Remembers the chosen time. A refused write only means the next plan starts from the default. */
-export function saveDayBudget(budget: number, storage: Pick<Storage, "setItem"> = localStorage): boolean {
+export function saveDayBudget(budget: number, storage?: Pick<Storage, "setItem">): boolean {
   if (!(DAY_BUDGETS as readonly number[]).includes(budget)) return false;
   try {
-    storage.setItem(DAY_BUDGET_KEY, String(budget));
+    (storage ?? localStorage).setItem(DAY_BUDGET_KEY, String(budget));
     return true;
   } catch {
     return false;

@@ -10,7 +10,9 @@
 // opening the day at once keep one plan. After a save, other tabs hear of it
 // on a broadcast channel and read the copy again. A copy the earlier local
 // storage kept is read when the database holds no plan that fits, and is
-// never changed.
+// never changed. The one copy per owner an earlier build of this database
+// kept is read the same way for its own day, and is removed only in the
+// transaction that writes its plan as that day's copy.
 // ===========================================================================
 import {
   dayPlanKey, isReadableDayPlan, parseDayPlan, readLocalDayPlan, replayChanges,
@@ -151,15 +153,13 @@ export function loadDayPlan(dayKey: string, owner: DayPlanOwner): Promise<DayPla
 }
 
 /**
- * In the opening transaction: removes this owner's plans beyond its newest
- * kept study days, never the day being opened, and the one copy per owner an
- * earlier build of this store kept, once read. Other owners' plans are never
- * touched.
+ * In the opening transaction of a page that has not moved on: removes this
+ * owner's plans beyond its newest kept study days, never the day being
+ * opened. Other owners' plans, and the copy an earlier build kept, are never
+ * touched here.
  */
 function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: string): void {
-  const ownerKey = dayPlanKey(owner);
-  const dayPrefix = `${ownerKey}:day:`;
-  store.delete(ownerKey);
+  const dayPrefix = `${dayPlanKey(owner)}:day:`;
   // The store holds a few small plans per owner, so every key is listed and this owner's days are picked out by name.
   const request = store.getAllKeys();
   request.onsuccess = () => {
@@ -173,9 +173,12 @@ function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: s
  * copy when it fits this workspace, otherwise the day's plan from the one
  * copy an earlier build of this store kept, then from the earlier local
  * storage, when that fits, otherwise `start`, which is then saved. Another
- * day's plan is never read or written. Null when the page
- * moved on before it could save. When the database cannot be used, the plan
- * stays on this page only (`saved` is false).
+ * day's plan is never read or written. The earlier build's copy is removed
+ * only when its plan is the one saved here; a copy for another day, one that
+ * does not fit, and one whose day already has a copy that fits are kept as
+ * they are. A page that moved on changes nothing, and is given null when it
+ * would have saved. When the database cannot be used, the plan stays on this
+ * page only (`saved` is false).
  */
 export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: DayPlanSnapshot | null, check: DayPlanCheck): Promise<DayPlanOpening | null> {
   const startingPlan = (earlier: DayPlanSnapshot | null = null) => {
@@ -187,7 +190,7 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
   try {
     return await transact("readwrite", (store, transaction) => {
       const key = storedPlanKey(owner, dayKey);
-      // An earlier build of this store kept one copy per owner. Its plan for this day is carried over, then the copy is removed.
+      // An earlier build of this store kept one copy per owner. Its plan for this day is carried over when it is used here.
       const single = store.get(dayPlanKey(owner));
       const request = store.get(key);
       let opening: DayPlanOpening | null = null;
@@ -195,11 +198,14 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
         const latest = parseDayPlan(storedText(request.result), dayKey, owner);
         if (latest && check.fits(latest)) {
           opening = { plan: latest, saved: true, wrote: false };
+          if (check.current()) keepNewestDays(store, owner, key);
           return;
         }
-        const plan = startingPlan(parseDayPlan(storedText(single.result), dayKey, owner));
+        const earlier = parseDayPlan(storedText(single.result), dayKey, owner);
+        const plan = startingPlan(earlier);
         if (!plan) {
           opening = { plan: null, saved: true, wrote: false };
+          if (check.current()) keepNewestDays(store, owner, key);
           return;
         }
         if (!check.current()) {
@@ -209,9 +215,11 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
         }
         opening = { plan, saved: false, wrote: false };
         if (!isReadableDayPlan(plan) || !put(store, transaction, plan, key)) return;
+        // Removed with the write that carries its plan over, so one never happens without the other.
+        if (plan === earlier) store.delete(dayPlanKey(owner));
+        keepNewestDays(store, owner, key);
         opening = { plan, saved: true, wrote: true };
       };
-      keepNewestDays(store, owner, key);
       return () => opening;
     });
   } catch {

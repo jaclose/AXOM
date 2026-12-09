@@ -92,7 +92,8 @@ days kept), and each opening or change is one readwrite transaction on the newes
 of its own day. A page stops waiting after 20 seconds: a transaction it can still end
 writes nothing, and one already committing is waited for. Safety snapshots and portable exports do not hold it; plans that earlier
 versions kept in localStorage are read, never changed, and the single copy per owner an
-earlier build of the database kept is carried over to its day, then removed. See [Plan
+earlier build of the database kept is removed only in the transaction that carries it over
+to its own day; any other such copy is kept. A page that moved on changes nothing. See [Plan
 for today](../features/questions.md).
 
 A later failed fallback save preserves the marker for the last successful fallback;

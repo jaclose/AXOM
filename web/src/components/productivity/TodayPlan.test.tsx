@@ -599,6 +599,28 @@ describe("two tabs, a full day and a plan that cannot be saved", () => {
     expect((await savedPlan()).blocks).toHaveLength(4);
   });
 
+  it("builds, saves and changes the plan when this site's local storage is refused, and never says it was not saved", async () => {
+    seedRecord();
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    // From here on, as in a browser that blocks site storage, reaching local storage throws.
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new DOMException("Invented refusal", "SecurityError"); } });
+    try {
+      render(<TodayPlan />);
+      await settle();
+      expect(blocks()[0].querySelector("h3")?.textContent).toBe(SURE);
+      expect(screen.getByRole("button", { name: "1 hour" }).getAttribute("aria-pressed")).toBe("true");
+      await press(screen.getByRole("button", { name: `Skip for today: ${SURE}` }));
+      await press(screen.getByRole("button", { name: "30 min" }));
+      expect(screen.getByRole("button", { name: "30 min" }).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.queryByText(UNSAVED)).toBeNull();
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
+    }
+    expect(await savedPlan()).toMatchObject({ budget: 30, skipped: [expect.any(String)] });
+    // The chosen time could not be remembered for tomorrow, so tomorrow starts from the usual hour.
+    expect(localStorage.getItem(DAY_BUDGET_KEY)).toBeNull();
+  });
+
   it("keeps changes it could not save when another tab saves, and saves both once it can", async () => {
     seedRecord();
     render(<TodayPlan />);
