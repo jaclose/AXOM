@@ -35,11 +35,13 @@ development and full verification of a 30k+ question study page.
   the plan lives in its own browser database (`lib/dayPlanStore.ts`): opening and each
   change are one transaction on the newest copy, so two tabs pressing at once both keep
   their change, and each study day has its own copy, so a tab still on yesterday never
-  overwrites today's (MOTHERSHIP); the newest seven days are kept. Earlier local copies
-  are read, never changed; local safety backups do not hold the plan. The AEGIS privacy
-  finding stays open for JD. Typecheck, lint, 6,575 unit tests (37 skipped) and the 11
-  Productivity browser cases pass. The same-moment two-tab case lost a skip in 6 of 6
-  runs on `5e5fb75` and passes 10 of 10 since `a713afa`.
+  overwrites today's (MOTHERSHIP); the newest seven days are kept. A page stops waiting
+  on the database after 20 s and keeps the change unsaved (MOTHERSHIP), and the course
+  step offers only the course last worked in (APEX). Earlier local copies are read,
+  never changed; local safety backups do not hold the plan. The AEGIS privacy finding
+  and the rollback contract (FORGE R575) stay open for JD. Typecheck, lint, 6,584 unit
+  tests (37 skipped) and 21 browser cases pass. The same-moment two-tab case lost a skip
+  in 6 of 6 runs on `5e5fb75` and passes 10 of 10 since `a713afa`.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs
