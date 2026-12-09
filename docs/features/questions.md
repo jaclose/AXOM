@@ -119,8 +119,13 @@ in progress and whether a course block is done. The course step offers only rows
 course last worked in: the same term and course folders before the module, in any letter
 case, and the same module however it is spelled (`trackerCourse`). A module of the same
 name elsewhere is another course, rows filed under the module alone are never joined
-with filed ones, and a row with no week is in no course. "Recorded by AXOM today" is the Study
-report's own day (`studyDay`): every answer, then accuracy over scored answers to
+with filed ones, and a row with no week is in no course. New questions come from that
+course only when the catalog proves which course it is (`trackerCourseOwner`: one course
+of the row's term teaches the module, as in the Course Tracker's week view), and only
+questions the Course Tracker counts toward it: their own or their collection's course, else
+the one catalog course teaching their module. Otherwise they come from the module answered
+most recently, within the course that answer counts toward, and claim no course.
+"Recorded by AXOM today" is the Study report's own day (`studyDay`): every answer, then accuracy over scored answers to
 practice-ready questions, so held keys and shared IDs read the same on both screens.
 Tests: `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`,
 `dayPlanStore.test.ts`, `StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`,

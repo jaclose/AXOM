@@ -394,3 +394,37 @@ test("Plan for today stops at 24 blocks, still opens after a reload, and says wh
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test("Plan for today offers the template course's own new questions, as the Course Tracker counts them", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const errors: string[] = [];
+  watchErrors(page, errors);
+  await seedOnboarded(page);
+  await page.evaluate(async () => {
+    type Dev = { useStore: { getState: () => { addQuestion: (value: unknown) => { ok: boolean; errors: string[] } }; setState: (patch: unknown) => void }; flushVault: () => Promise<void> };
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<Dev> }).__AXOM_DEV__;
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const row = (week: number, passed: boolean) => ({ id: `course-${week}`, path: `Term 1/BPM 500/MSK/Week ${week}`, label: `Invented lecture ${week}`,
+      kind: "Lecture", passes: passed ? 1 : 0, ankiPasses: 0, yield: "none", updated: yesterday,
+      ...(passed ? { passEvents: [{ id: `pass-${week}`, method: "study", at: yesterday }] } : {}) });
+    dev.useStore.setState({ tracker: [row(1, true), row(2, false)] });
+    const add = (id: string, module: string, attempts: unknown[] = []) => {
+      const added = dev.useStore.getState().addQuestion({ id, source: "manual", module, stem: `Invented stem ${id}`,
+        options: [{ key: "A", text: "First" }, { key: "B", text: "Second" }], correctKey: "A", explanation: "Invented.", tags: [], attempts });
+      if (!added.ok) throw new Error(added.errors.join("; "));
+    };
+    // Filed by module alone, as a study page installs them; the course template teaches MSK in one course only.
+    for (const id of ["msk-1", "msk-2", "msk-3"]) add(id, "MSK");
+    // The newest answer is in another module, yet the course in progress decides the new questions.
+    add("cpr-seen", "CPR 1", [{ at: new Date(Date.now() - 3_600_000).toISOString(), status: "correct", answerKey: "A" }]);
+    add("cpr-new", "CPR 1");
+    await dev.flushVault();
+  });
+  await page.goto("/#productivity");
+  await expect(plan(page).getByRole("heading", { name: "Meet 3 new questions in MSK" })).toBeVisible();
+  await expect(plan(page).getByRole("heading", { name: /in CPR 1$/ })).toHaveCount(0);
+  // Only the Next block shows its reason: with the course block skipped, the new questions are next.
+  await skip(page, "Continue MSK, Week 2").click();
+  await expect(plan(page)).toContainText("3 answer-ready questions in MSK have never been answered. It is the course you are working in.");
+  expect(errors).toEqual([]);
+});

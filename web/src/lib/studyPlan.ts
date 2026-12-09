@@ -5,11 +5,14 @@
 // the exact action that starts it. Nothing is estimated beyond the learner's
 // own measured pace, nothing is written, and no schedule is invented.
 // ===========================================================================
-import type { NoctyriumState, TrackerItem } from "./types";
+import type { Course, NoctyriumState, Term, TrackerItem } from "./types";
 import type { QuestionRecord } from "./questions";
 import { uniquePracticeQuestions } from "./exam/nextPractice";
 import { questionScope, trackerPathScope } from "./course-engine/scope";
 import { canonicalModuleKey } from "./course-engine/vocabulary";
+import { buildModuleWeeks } from "./course-engine/weekView";
+// The Course Tracker's own rule for the course a question counts toward, so the plan never disagrees with it.
+import { questionsWithUnambiguousCourse } from "../components/tracker/legacyCourseQuestionScope";
 import { median, type AttemptEvent } from "./learning-intelligence/attempts";
 import { buildStudyRecord, countedAttemptEvents, countedTime, studyDay, type StudyRecord } from "./studyRecord";
 import { localDateKey } from "./dailyRollover";
@@ -93,7 +96,12 @@ const UNFILED = "Unfiled questions";
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
-interface Scoped { question: QuestionRecord; module: string; moduleKey: string; last?: AttemptEvent }
+/** courseId: the course the Course Tracker counts the question toward, if any. */
+interface Scoped { question: QuestionRecord; module: string; moduleKey: string; courseId?: string; last?: AttemptEvent }
+
+type Catalog = { terms: readonly Term[]; courses: readonly Course[] };
+const pathSegments = (path: string): string[] => path.split("/").map((segment) => segment.trim()).filter(Boolean);
+const weekSegmentIndex = (segments: readonly string[]): number => segments.findIndex((segment) => /^(?:week|wk)\s*\d{1,2}$/i.test(segment));
 
 /** The newest recorded touch of a tracker row: a pass event or its last update, by the study record's time rule. */
 function lastTouched(item: TrackerItem, nowMs: number): number {
@@ -110,12 +118,32 @@ function lastTouched(item: TrackerItem, nowMs: number): number {
  * row without a week, or whose module has no name, is in no course here.
  */
 function trackerCourse(path: string): string | undefined {
-  const segments = path.split("/").map((segment) => segment.trim()).filter(Boolean);
-  const weekIndex = segments.findIndex((segment) => /^(?:week|wk)\s*\d{1,2}$/i.test(segment));
+  const segments = pathSegments(path);
+  const weekIndex = weekSegmentIndex(segments);
   const scope = trackerPathScope(path);
   const module = canonicalModuleKey(scope.module ?? "");
   if (weekIndex < 1 || !scope.week || !module) return undefined;
   return JSON.stringify([...segments.slice(0, weekIndex - 1).map((segment) => segment.toLowerCase()), module]);
+}
+
+/**
+ * The catalog course a tracker row's questions count toward, as the Course
+ * Tracker's week view decides it (buildModuleWeeks): the one course in the
+ * row's term that teaches its module, with the row's course code when it
+ * names one. Only rows filed Term/Module/Week or Term/Course/Module/Week are
+ * read, up to the week, so an activity folder after the week changes nothing.
+ * None when no course or several fit, or when the catalog holds the term's
+ * name, the term's id or the course's id twice: then no course is proven.
+ */
+function trackerCourseOwner(item: TrackerItem, catalog: Catalog): string | undefined {
+  const segments = pathSegments(item.path);
+  const weekIndex = weekSegmentIndex(segments);
+  if (weekIndex !== 2 && weekIndex !== 3) return undefined;
+  const termName = segments[0].toLowerCase();
+  const named = catalog.terms.filter((term) => term.name.trim().toLowerCase() === termName);
+  if (named.length !== 1 || catalog.terms.filter((term) => term.id === named[0].id).length !== 1) return undefined;
+  const owner = buildModuleWeeks([{ ...item, path: segments.slice(0, weekIndex + 1).join("/") }], [], undefined, catalog)[0]?.courseId;
+  return owner && catalog.courses.filter((course) => course.id === owner).length === 1 ? owner : undefined;
 }
 
 const practice = (questions: readonly QuestionRecord[]): StudyLaunch => ({ type: "practice", questionIds: questions.map((question) => question.id) });
@@ -126,8 +154,9 @@ const practice = (questions: readonly QuestionRecord[]): StudyLaunch => ({ type:
  * answer Reports leaves out. What AXOM saw on a day is `observedDay`.
  * The order is fixed and readable: finish what is open, recheck what you were
  * sure of and got wrong, retry your misses, continue the course you are in,
- * meet new questions there, then clear your flags. A question appears in one
- * suggestion only.
+ * meet new questions there (or, when none of that course's own are new, in
+ * the module answered most recently), then clear your flags. A question
+ * appears in one suggestion only.
  */
 export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), activeRun: ActiveRun | null = null, options: StudyPlanOptions = {}): StudyPlan {
   // A workspace restored from an older copy can lack whole collections; an absent one is an empty one.
@@ -142,10 +171,16 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
   const pace = timed.length >= MIN_TIMED_ANSWERS ? median(timed) : undefined;
   const minutesFor = (count: number): number | undefined => pace ? Math.max(1, Math.round((count * pace) / 60)) : undefined;
 
-  // Ready, and one record per identity: the same rule the Up Next recommendation uses.
-  const ready: Scoped[] = uniquePracticeQuestions(questions).map((question) => {
-    const module = questionScope(question, setsById).module?.trim() || UNFILED;
-    return { question, module, moduleKey: module === UNFILED ? "" : canonicalModuleKey(module), last: lastScored.get(question.id) };
+  // Ready, and one record per identity: the same rule the Up Next recommendation uses. A question
+  // counts toward its own or its collection's course, else toward the one catalog course that
+  // teaches its module, exactly as the Course Tracker counts it.
+  const catalog: Catalog = { terms: state.terms ?? [], courses: state.courses ?? [] };
+  const readyQuestions = uniquePracticeQuestions(questions);
+  const credited = questionsWithUnambiguousCourse(readyQuestions, catalog.courses, setsById);
+  const ready: Scoped[] = readyQuestions.map((question, index) => {
+    const scope = questionScope(credited[index], setsById);
+    const module = scope.module?.trim() || UNFILED;
+    return { question, module, moduleKey: module === UNFILED ? "" : canonicalModuleKey(module), courseId: scope.courseId || undefined, last: lastScored.get(question.id) };
   });
   const used = new Set<string>();
   const take = (pool: readonly Scoped[]): Scoped[] => {
@@ -220,15 +255,21 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
     }
   }
 
-  // New questions come from the course in progress, or failing that from the module answered most recently.
-  const recentModuleKey = currentKey || [...ready].filter((entry) => entry.last && entry.moduleKey)
-    .sort(newestAnswerFirst)[0]?.moduleKey || "";
-  const unseen = take(ready.filter((entry) => entry.moduleKey === recentModuleKey && recentModuleKey !== "" && !answeredIds.has(entry.question.id)));
+  // New questions come from the course in progress only when the catalog proves which course that
+  // is, and only that course's own. Otherwise they come from the module answered most recently,
+  // within the course that answer counts toward (or none), and claim no course.
+  const unanswered = ready.filter((entry) => entry.moduleKey && !answeredIds.has(entry.question.id));
+  const owner = worked && currentKey ? trackerCourseOwner(worked, catalog) : undefined;
+  const inCourse = owner ? unanswered.filter((entry) => entry.moduleKey === currentKey && entry.courseId === owner) : [];
+  const recent = [...ready].filter((entry) => entry.last && entry.moduleKey).sort(newestAnswerFirst)[0];
+  const pool = inCourse.length ? inCourse
+    : recent ? unanswered.filter((entry) => entry.moduleKey === recent.moduleKey && entry.courseId === recent.courseId) : [];
+  const unseen = take(pool);
   if (unseen.length) {
-    const total = ready.filter((entry) => entry.moduleKey === recentModuleKey && !answeredIds.has(entry.question.id)).length;
-    actions.push({ id: `new-questions:${recentModuleKey}`, kind: "new-questions",
+    const total = pool.length;
+    actions.push({ id: `new-questions:${unseen[0].moduleKey}`, kind: "new-questions",
       title: `Meet ${plural(unseen.length, "new question", "new questions")} in ${unseen[0].module}`,
-      reason: `${plural(total, "answer-ready question", "answer-ready questions")} in ${unseen[0].module} ${total === 1 ? "has" : "have"} never been answered. ${currentKey ? "It is the course you are working in." : "It is the module you practised most recently."}`,
+      reason: `${plural(total, "answer-ready question", "answer-ready questions")} in ${unseen[0].module} ${total === 1 ? "has" : "have"} never been answered. ${inCourse.length ? "It is the course you are working in." : "It is the module you practised most recently."}`,
       minutes: minutesFor(unseen.length),
       launch: practice(unseen.map((entry) => entry.question)),
       actionLabel: "Start questions" });

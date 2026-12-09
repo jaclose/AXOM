@@ -4,7 +4,10 @@ import { localDateKey } from "./dailyRollover";
 import { quizPracticeLogId } from "./quizPracticeProgress";
 import type { NoctyriumState, StudyLog, TrackerItem } from "./types";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
+import type { QuestionSet } from "./library";
 import { buildStudyPlan, observedDay } from "./studyPlan";
+import { buildModuleWeeks } from "./course-engine/weekView";
+import { questionsWithUnambiguousCourse } from "../components/tracker/legacyCourseQuestionScope";
 import { buildStudyRecord, studyPeriod, summarizePeriod } from "./studyRecord";
 
 const NOW = new Date("2026-11-15T15:00:00");
@@ -76,7 +79,7 @@ describe("study plan", () => {
     expect(plan.actions.flatMap((_, index) => ids(plan, index))).not.toContain("held");
   });
 
-  it("continues the course last worked in at its earliest unfinished week, and offers its unanswered questions", () => {
+  it("continues the course last worked in at its earliest unfinished week, and claims no course for questions it cannot prove", () => {
     const plan = buildStudyPlan(workspace({
       tracker: [
         row("done", "T5/GOER/Week 1", { passes: 1, updated: daysAgo(1), passEvents: [{ id: "p1", method: "study", at: daysAgo(1) }] }),
@@ -91,6 +94,8 @@ describe("study plan", () => {
     expect(plan.actions[0]).toMatchObject({ title: "Continue GOER, Week 2", launch: { type: "route", route: "tracker" } });
     expect(plan.actions[0].reason).toContain("2 activities are not started in the earliest unfinished week");
     expect(plan.actions[1].title).toBe("Meet 2 new questions in GOER");
+    // No catalog course teaches T5/GOER, so these come from the module answered most recently, and say so.
+    expect(plan.actions[1].reason).toBe("2 answer-ready questions in GOER have never been answered. It is the module you practised most recently.");
     expect(ids(plan, 1)).toEqual(["new-1", "new-2"]);
   });
 
@@ -137,6 +142,105 @@ describe("study plan", () => {
         row("variant", "t1/course a/ftm-1/Week 2", { label: "Same course" }),
         row("other-week", "T1/Course A/FTM1/Wk 3", { label: "Later week" }),
       ])).toMatchObject({ title: "Continue FTM 1, Week 2", reason: expect.stringContaining("Same course") });
+    });
+  });
+
+  describe("new questions come only from the course that owns them", () => {
+    // Courses A and B of Term 1 both teach GOER, and so does course A of Term 2, the only one teaching DERS.
+    const catalog: Pick<NoctyriumState, "terms" | "courses"> = {
+      terms: [{ id: "t1", name: "Term 1" }, { id: "t2", name: "Term 2" }],
+      courses: [
+        { id: "1a", termId: "t1", code: "AAA 100", name: "Invented A", files: 0, modules: [{ id: "m1", name: "GOER" }] },
+        { id: "1b", termId: "t1", code: "BBB 100", name: "Invented B", files: 0, modules: [{ id: "m2", name: "GOER" }] },
+        { id: "2a", termId: "t2", code: "AAA 100", name: "Invented A", files: 0, modules: [{ id: "m3", name: "GOER" }, { id: "m4", name: "DERS" }] },
+      ],
+    };
+    const bank = [
+      question("a1", { courseId: "1a" }), question("a2", { courseId: "1a" }), question("b1", { courseId: "1b" }),
+      question("c1", { courseId: "2a" }), question("loose"),
+    ];
+    const passedYesterday = { passes: 1, updated: daysAgo(1), passEvents: [{ id: "p1", method: "study" as const, at: daysAgo(1) }] };
+    /** The new-question step when the learner last worked on a row filed at this path. */
+    const newQuestions = (path: string, questions: QuestionRecord[] = bank, patch: Partial<NoctyriumState> = catalog) =>
+      buildStudyPlan(workspace({ ...patch, tracker: [row("worked", path, passedYesterday)], questions }), NOW)
+        .actions.find((action) => action.kind === "new-questions");
+    const launched = (action: ReturnType<typeof newQuestions>) => action?.launch.type === "practice" ? action.launch.questionIds : [];
+
+    it.each([
+      ["its course code", "Term 1/AAA 100/GOER/Week 1", ["a1", "a2"]],
+      ["an activity folder after the week", "Term 1/AAA 100/GOER/Week 1/Lectures", ["a1", "a2"]],
+      ["another letter case and spelling of the week", "term 1/aaa 100/goer/Wk 1", ["a1", "a2"]],
+      ["the other course of its term", "Term 1/BBB 100/GOER/Week 1", ["b1"]],
+      ["the same course code in another term", "Term 2/AAA 100/GOER/Week 1", ["c1"]],
+      ["only its term, which one course teaching the module proves", "Term 2/GOER/Week 1", ["c1"]],
+    ])("offers only the course's own new questions for a row filed with %s", (_, path, expected) => {
+      const action = newQuestions(path);
+      expect(launched(action)).toEqual(expected);
+      expect(action?.reason).toBe(`${expected.length === 1 ? "1 answer-ready question in GOER has" : `${expected.length} answer-ready questions in GOER have`} never been answered. It is the course you are working in.`);
+    });
+
+    it.each([
+      ["only its term, which two courses teaching the module leave open", "Term 1/GOER/Week 1", catalog],
+      ["a course code its term does not have", "Term 1/CCC 100/GOER/Week 1", catalog],
+      ["an unknown term", "Term 9/AAA 100/GOER/Week 1", catalog],
+      ["no term", "GOER/Week 1", catalog],
+      ["no readable week", "Term 1/AAA 100/GOER/Week 00", catalog],
+      ["no catalog at all", "Term 1/AAA 100/GOER/Week 1", { terms: [], courses: [] }],
+      ["a term name the catalog holds twice", "Term 1/AAA 100/GOER/Week 1", { ...catalog, terms: [...catalog.terms, { id: "t3", name: "term 1" }] }],
+      ["a term id the catalog holds twice", "Term 1/AAA 100/GOER/Week 1", { ...catalog, terms: [...catalog.terms, { id: "t1", name: "Term 3" }] }],
+      ["a course id the catalog holds twice", "Term 1/AAA 100/GOER/Week 1", { ...catalog, courses: [...catalog.courses, { ...catalog.courses[2], id: "1a" }] }],
+    ])("claims no course for a row filed with %s, and offers nothing new before any answer", (_, path, patch) => {
+      expect(newQuestions(path, bank, patch)).toBeUndefined();
+    });
+
+    it("offers the module answered most recently instead, within that answer's own course, and says so", () => {
+      // Two courses of Term 1 teach GOER, so the row proves none. The latest answer was to course B's question.
+      const action = newQuestions("Term 1/GOER/Week 1", [...bank, question("b0", { courseId: "1b" }, [right(2)]), question("a0", { courseId: "1a" }, [right(3)])]);
+      expect(launched(action)).toEqual(["b1"]);
+      expect(action?.reason).toBe("1 answer-ready question in GOER has never been answered. It is the module you practised most recently.");
+      // An answer to a question no course owns keeps to the questions no course owns.
+      expect(launched(newQuestions("Term 1/GOER/Week 1", [...bank, question("loose-seen", {}, [right(1)])]))).toEqual(["loose"]);
+    });
+
+    it("offers the module answered most recently when the course in progress has nothing new", () => {
+      const done = [question("a1", { courseId: "1a" }, [right(3)]), question("a2", { courseId: "1a" }, [right(3)])];
+      const action = newQuestions("Term 1/AAA 100/GOER/Week 1", [...done, question("b1", { courseId: "1b" }), question("b0", { courseId: "1b" }, [right(1)])]);
+      expect(launched(action)).toEqual(["b1"]);
+      expect(action?.reason).toContain("It is the module you practised most recently.");
+      // When the latest answer was in that course itself, nothing of it is new, so there is no step.
+      expect(newQuestions("Term 1/AAA 100/GOER/Week 1", [...done, question("b1", { courseId: "1b" })])).toBeUndefined();
+    });
+
+    it("counts a question no course owns toward the one course teaching its module, exactly as the Course Tracker does", () => {
+      const questions = [
+        question("d1", { module: "DERS", week: 1 }), question("d2", { module: "DERS", week: 1, courseId: "2a" }),
+        question("d3", { module: "DERS", week: 1, courseId: "1b" }), ...bank,
+      ];
+      const action = newQuestions("Term 2/AAA 100/DERS/Week 1", questions);
+      expect(launched(action)).toEqual(["d1", "d2"]);
+      expect(action?.reason).toContain("It is the course you are working in.");
+      // The very questions the Course Tracker's week view counts in that week.
+      const week = buildModuleWeeks([row("worked", "Term 2/AAA 100/DERS/Week 1")], questionsWithUnambiguousCourse(questions, catalog.courses), undefined, catalog)[0].weeks[0];
+      expect(week.questions.questionIds).toEqual(["d1", "d2"]);
+      // A question no course owns, in a module three courses teach, counts toward none of them.
+      expect(launched(newQuestions("Term 1/AAA 100/GOER/Week 1"))).toEqual(["a1", "a2"]);
+    });
+
+    it("counts a question toward its collection's course when it names none itself", () => {
+      const set = (id: string, courseId: string, questionIds: string[]): QuestionSet => ({ id, title: `Invented ${id}`, sourceDocumentIds: [], createdAt: daysAgo(30),
+        questionIds, tags: [], aiEnhanced: false, parserWarnings: [], scope: { module: "GOER", courseId } });
+      const action = newQuestions("Term 1/AAA 100/GOER/Week 1",
+        [...bank, question("in-a", { module: undefined, setId: "set-a" }), question("in-b", { module: undefined, setId: "set-b" })],
+        { ...catalog, questionSets: [set("set-a", "1a", ["in-a"]), set("set-b", "1b", ["in-b"])] });
+      expect(launched(action)).toEqual(["a1", "a2", "in-a"]);
+    });
+
+    it("takes twenty of the course's new questions and counts them all", () => {
+      const many = Array.from({ length: 25 }, (_, index) => question(`a-${String(index).padStart(2, "0")}`, { courseId: "1a" }));
+      const action = newQuestions("Term 1/AAA 100/GOER/Week 1", [question("b1", { courseId: "1b" }), ...many]);
+      expect(action?.title).toBe("Meet 20 new questions in GOER");
+      expect(launched(action)).toEqual(many.slice(0, 20).map((entry) => entry.id));
+      expect(action?.reason).toBe("25 answer-ready questions in GOER have never been answered. It is the course you are working in.");
     });
   });
 

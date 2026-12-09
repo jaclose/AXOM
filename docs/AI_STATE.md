@@ -37,12 +37,14 @@ development and full verification of a 30k+ question study page.
   their change, and each study day has its own copy, so a tab still on yesterday never
   overwrites today's (MOTHERSHIP); the newest seven days are kept. A page stops waiting
   on the database after 20 s and keeps the change unsaved (MOTHERSHIP), and the course
-  step offers only the course last worked in (APEX). Earlier local copies are read,
-  never changed; the earlier build's single copy is removed only with its carry-over, a
+  step offers only the course last worked in (APEX). New questions claim that course only
+  when the catalog proves it, and only its own questions as the Course Tracker counts
+  them; otherwise they come from the module answered most recently (APEX). Earlier local
+  copies are read, never changed; the earlier build's single copy is removed only with its carry-over, a
   page that moved on changes nothing, also mid-opening, and refused local storage no
   longer stops the plan (Maintenance, MOTHERSHIP); local safety backups do not hold the
   plan. The AEGIS privacy finding and the rollback contract (FORGE R575) stay open for JD.
-  Typecheck, lint, 6,599 unit tests (37 skipped) and 23 browser cases pass. The
+  Typecheck, lint, 6,619 unit tests (37 skipped) and 24 browser cases pass. The
   same-moment two-tab case lost a skip in 6 of 6 runs on `5e5fb75` and passes 10 of 10
   since `a713afa`.
 
