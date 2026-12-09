@@ -31,6 +31,8 @@ export const MIN_TIMED_ANSWERS = 6;
 export const COURSE_BLOCK_MINUTES = 25;
 /** Enough to see the day at a glance; more waits behind "Add the next block". */
 export const MAX_PLANNED_BLOCKS = 6;
+/** The most blocks one day's plan keeps. The reader, every change and every save share it. */
+export const MAX_SAVED_DAY_BLOCKS = 24;
 const DAY_MS = 86_400_000;
 
 export type DayBlockKind = StudyActionKind | "due-review";
@@ -237,7 +239,9 @@ export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[]
   const kept = plan.blocks.filter(block => status(block) === "done" || status(block) === "skipped");
   const used = kept.filter(block => status(block) === "done").reduce((sum, block) => sum + block.minutes, 0);
   // Open blocks go, so a question is claimed only by the finished and skipped blocks that stay.
-  const fresh = fitToBudget(unclaimedBlocks(candidates, { blocks: kept }, progress), Math.max(0, budget - used), Math.max(1, MAX_PLANNED_BLOCKS - kept.length));
+  // Nothing new joins once the kept blocks fill the day: they are never dropped to make room.
+  const room = Math.min(MAX_SAVED_DAY_BLOCKS - kept.length, Math.max(1, MAX_PLANNED_BLOCKS - kept.length));
+  const fresh = fitToBudget(unclaimedBlocks(candidates, { blocks: kept }, progress), Math.max(0, budget - used), room);
   return {
     ...plan, budget,
     blocks: [...kept, ...fresh.planned.map(block => toPlanned(block, at))],
@@ -245,8 +249,12 @@ export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[]
   };
 }
 
-/** One more block at the end of the plan: the most pressing one not already in it. */
+/** True when the plan holds as many blocks as a day keeps, so nothing more can be added today. */
+export const planIsFull = (plan: Pick<DayPlanSnapshot, "blocks">): boolean => plan.blocks.length >= MAX_SAVED_DAY_BLOCKS;
+
+/** One more block at the end of the plan: the most pressing one not already in it, while the day has room. */
 export function addNextBlock(plan: DayPlanSnapshot, candidates: readonly DayBlock[], at: number, progress: BlockClaims = new Map()): DayPlanSnapshot | null {
+  if (planIsFull(plan)) return null;
   const next = unclaimedBlocks(candidates, plan, progress)[0];
   return next ? { ...plan, blocks: [...plan.blocks, toPlanned(next, at)] } : null;
 }
@@ -281,7 +289,7 @@ export function readDayPlan(dayKey: string, owner: DayPlanOwner, storage: Pick<S
     const value = JSON.parse(storage.getItem(dayPlanKey(owner)) ?? "null") as Partial<DayPlanSnapshot> | null;
     if (!value || value.version !== 2 || !validOwner(value.owner) || !sameQuizRecoveryOwner(value.owner, owner)) return null;
     if (value.dayKey !== dayKey || !(DAY_BUDGETS as readonly number[]).includes(value.budget ?? -1)) return null;
-    if (!Array.isArray(value.blocks) || value.blocks.length > 24 || !value.blocks.every(validBlock)) return null;
+    if (!Array.isArray(value.blocks) || value.blocks.length > MAX_SAVED_DAY_BLOCKS || !value.blocks.every(validBlock)) return null;
     const ids = new Set(value.blocks.map(block => block.id));
     const skipped = Array.isArray(value.skipped) ? value.skipped.filter((id): id is string => typeof id === "string" && ids.has(id)) : [];
     return { version: 2, owner, dayKey, budget: value.budget!, blocks: value.blocks, skipped };
@@ -290,14 +298,47 @@ export function readDayPlan(dayKey: string, owner: DayPlanOwner, storage: Pick<S
   }
 }
 
-/** Keeps the plan for the rest of the day, under its own owner. A refused write only means the plan is rebuilt on the next visit. */
-export function saveDayPlan(plan: DayPlanSnapshot, storage: Pick<Storage, "setItem"> = localStorage): boolean {
+/**
+ * Keeps the plan for the rest of the day, under its own owner. True only when
+ * this owner's copy now reads back as exactly this plan: a plan the reader
+ * would refuse is never written over a readable one, and a write the browser
+ * refused or dropped is reported, never assumed.
+ */
+export function saveDayPlan(plan: DayPlanSnapshot, storage: Pick<Storage, "getItem" | "setItem"> = localStorage): boolean {
   try {
-    storage.setItem(dayPlanKey(plan.owner), JSON.stringify(plan));
-    return true;
+    const key = dayPlanKey(plan.owner);
+    const raw = JSON.stringify(plan);
+    if (!readDayPlan(plan.dayKey, plan.owner, { getItem: () => raw })) return false;
+    storage.setItem(key, raw);
+    return storage.getItem(key) === raw;
   } catch {
     return false;
   }
+}
+
+/** A change made on this page, as it now stands, and whether it is saved on this device. */
+export interface DayPlanChange { plan: DayPlanSnapshot; saved: boolean }
+
+/**
+ * Applies a change made on this page and saves the result. The change is
+ * made to the newest copy of this owner's plan saved on this device when that
+ * copy is for the same day and fits this workspace, so a change another tab
+ * made is kept even before its storage event arrives here. A page holding
+ * changes it could not save changes its own copy instead, so those are not
+ * lost. Null when there is nothing to change and nothing newer to show.
+ */
+export function changeDayPlan(
+  onScreen: DayPlanSnapshot,
+  change: (base: DayPlanSnapshot) => DayPlanSnapshot | null,
+  fits: (plan: DayPlanSnapshot) => boolean,
+  unsavedHere = false,
+  storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
+): DayPlanChange | null {
+  const latest = unsavedHere ? null : readDayPlan(onScreen.dayKey, onScreen.owner, storage);
+  const base = latest && fits(latest) ? latest : onScreen;
+  const next = change(base);
+  if (!next) return base === onScreen ? null : { plan: base, saved: true };
+  return { plan: next, saved: saveDayPlan(next, storage) };
 }
 
 /** The time the learner chose last, on any day, so tomorrow starts from it. */

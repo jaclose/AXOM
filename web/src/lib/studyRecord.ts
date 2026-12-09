@@ -117,18 +117,26 @@ export function countedTime(at: string, nowMs: number): number | undefined {
 /**
  * The answers this record counts, as attempt events, for readers that work
  * from events (the next-step engine): records with their own ID, answers with
- * a readable time that is not after `now`, oldest first by time. Stored
+ * a readable time that is not after `now`, oldest first by time, numbered and
+ * ordered exactly as the record numbers and orders its answers. Stored
  * attempts are not changed.
  */
 export function countedAttemptEvents(questions: readonly QuestionRecord[], now: Date): AttemptEvent[] {
   const nowMs = now.getTime();
-  return attemptEvents(questionsWithOwnId(questions))
+  const exposures = new Map<AttemptEvent["questionId"], number>();
+  // Record by record, as the record reads them, so answers given at the same instant keep the record's order.
+  return questionsWithOwnId(questions).flatMap(question => attemptEvents([question]))
     .flatMap(event => {
       const time = countedTime(event.at, nowMs);
       return time !== undefined ? [{ event, time }] : [];
     })
     .sort((left, right) => left.time - right.time)
-    .map(({ event }) => event);
+    // Exposures count only the answers kept, in time order, so a later-dated or unreadable answer never shifts the first.
+    .map(({ event }) => {
+      const exposure = (exposures.get(event.questionId) ?? 0) + 1;
+      exposures.set(event.questionId, exposure);
+      return { ...event, exposure };
+    });
 }
 
 export function buildStudyRecord(

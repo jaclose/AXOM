@@ -377,3 +377,106 @@ describe("time labels", () => {
     expect([30, 60, 90, 120].map(budgetLabel)).toEqual(["30 min", "1 hour", "1.5 hours", "2 hours"]);
   });
 });
+
+describe("two tabs, a full day and a plan that cannot be saved", () => {
+  const SURE = "Recheck 3 answers you were sure of";
+  const CARDIO = "Retry 4 missed questions in Invented Cardio";
+  const UNSAVED = "This plan could not be saved on this device, so changes to it last only while this page is open.";
+  const panels = () => screen.getAllByRole("region", { name: "Plan for today" });
+  const skipIn = (panel: HTMLElement, title: string) => fireEvent.click(within(panel).getByRole("button", { name: `Skip for today: ${title}` }));
+  const planKey = () => dayPlanKey(localOwner());
+
+  it("keeps a skip made in each of two tabs when neither has heard from the other", () => {
+    seedRecord();
+    // Both panels use this page's storage, and a page gets no storage event for its own saves: two tabs whose events have not arrived.
+    render(<><TodayPlan /><TodayPlan /></>);
+    const [tabA, tabB] = panels();
+    skipIn(tabA, SURE);
+    skipIn(tabB, CARDIO);
+    expect(savedPlan().skipped).toHaveLength(2);
+    expect(within(tabB).getAllByText("Skipped for today")).toHaveLength(2);
+  });
+
+  it("never replaces a plan another tab saved while this page was opening", () => {
+    seedRecord();
+    render(<TodayPlan />);
+    const theirs = { ...savedPlan(), skipped: [savedPlan().blocks[1].id] };
+    cleanup();
+    localStorage.setItem(planKey(), JSON.stringify(theirs));
+    // This page first finds nothing saved; the other tab's plan is there by the time this page would save its own.
+    const getItem = Storage.prototype.getItem;
+    let looked = false;
+    const spy = vi.spyOn(Storage.prototype, "getItem").mockImplementation((name: string) => {
+      if (name === planKey() && !looked) { looked = true; return null; }
+      return getItem.call(localStorage, name);
+    });
+    try {
+      render(<TodayPlan />);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(looked).toBe(true);
+    expect(localStorage.getItem(planKey())).toBe(JSON.stringify(theirs));
+    expect(blocks()[1].textContent).toContain("Skipped for today");
+  });
+
+  it("leaves another tab's copy alone when it is for another day or names questions this page does not hold", () => {
+    seedRecord();
+    render(<TodayPlan />);
+    const mine = savedPlan();
+    const tomorrow = { ...mine, dayKey: "2026-12-10" };
+    const elsewhere = { ...mine, blocks: [{ ...mine.blocks[0], questionIds: ["held-elsewhere"] }], skipped: [] };
+    for (const theirs of [tomorrow, elsewhere]) {
+      localStorage.setItem(planKey(), JSON.stringify(theirs));
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key: planKey() })); });
+      // This page keeps its plan on screen without writing over the other tab's copy, so the two never take turns replacing each other.
+      expect(blocks()[0].querySelector("h3")?.textContent).toBe(SURE);
+      expect(localStorage.getItem(planKey())).toBe(JSON.stringify(theirs));
+    }
+    // The learner's own change here is saved as usual.
+    fireEvent.click(screen.getByRole("button", { name: `Skip for today: ${SURE}` }));
+    const saved = savedPlan();
+    expect(saved.dayKey).toBe("2026-12-09");
+    expect(saved.blocks[0].title).toBe(SURE);
+    expect(saved.skipped).toEqual([saved.blocks[0].id]);
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+  });
+
+  it("says when the plan could not be saved, keeps changes on the page, and saves them once it can", () => {
+    seedRecord();
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation((name: string, value: string) => {
+      if (name === planKey()) throw new DOMException("Invented quota", "QuotaExceededError");
+      setItem.call(localStorage, name, value);
+    });
+    try {
+      render(<TodayPlan />);
+      expect(screen.getByText(UNSAVED)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: `Skip for today: ${SURE}` }));
+      fireEvent.click(screen.getByRole("button", { name: `Skip for today: ${CARDIO}` }));
+      expect(screen.getAllByText("Skipped for today")).toHaveLength(2);
+      expect(screen.getByText(UNSAVED)).toBeTruthy();
+      expect(localStorage.getItem(planKey())).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    fireEvent.click(screen.getByRole("button", { name: `Put back: ${SURE}` }));
+    expect(savedPlan().skipped).toHaveLength(1);
+    expect(screen.getAllByText("Skipped for today")).toHaveLength(1);
+    expect(screen.queryByText(UNSAVED)).toBeNull();
+  });
+
+  it("shows a full day instead of offering one more block", () => {
+    seedRecord();
+    render(<TodayPlan />);
+    const mine = savedPlan();
+    const full = { ...mine, blocks: Array.from({ length: 24 }, (_, index) => ({ ...mine.blocks[0], id: `${mine.blocks[0].id}-${index}`, addedAt: index })) };
+    localStorage.setItem(planKey(), JSON.stringify(full));
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: planKey() })); });
+    expect(blocks()).toHaveLength(24);
+    expect(screen.getByText(/Plan for today is full at 24 blocks\./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Question Bank" }).getAttribute("href")).toBe("#questions");
+    expect(screen.queryByRole("button", { name: "Add the next block" })).toBeNull();
+  });
+});
+

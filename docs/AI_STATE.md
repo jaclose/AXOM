@@ -25,12 +25,14 @@ development and full verification of a 30k+ question study page.
 - After a miss the plan, not Up next, owns Productivity's next step, so
   `e2e/study-loop-recovery.spec.ts` now checks the retry in the plan.
 - Plan for today reads answers through the study record (`countedAttemptEvents`,
-  `studyDay`). After FORGE R569 it is saved per workspace owner
-  (`axom.dayPlan.v2:owner:`), waits while an account's workspace opens and never
-  saves across a switch; a missed question gets one retry per miss; course passes and
-  card reviews follow the same time rule (`countedTime`, APEX). The AEGIS privacy
-  finding stays open for JD. Typecheck, lint, 6,527 unit tests (37 skipped) and
-  9 browser cases pass.
+  `studyDay`). It is saved per workspace owner (`axom.dayPlan.v2:owner:`), waits while
+  an account's workspace opens and never saves across a switch (FORGE R569); a missed
+  question gets one retry per miss; passes and card reviews follow the same time rule
+  (`countedTime`, APEX). After FORGE R570 a day keeps at most 24 blocks, every save is
+  read back (a note says when it failed), and each change applies to the newest saved
+  copy, so two tabs keep both changes; local storage has no cross-tab transaction.
+  The AEGIS privacy finding stays open for JD. Typecheck, lint, 6,540 unit tests
+  (37 skipped) and 9 browser cases pass.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
 the retry rule, then the plan, private library and both Productivity browser specs

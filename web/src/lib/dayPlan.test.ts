@@ -5,8 +5,9 @@ import type { NoctyriumState, TrackerItem } from "./types";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 import { buildStudyRecord } from "./studyRecord";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, COURSE_BLOCK_MINUTES, createDayPlan, DAY_BUDGET_KEY, DAY_PLAN_PREFIX, dayPace,
-  dayPlanKey, DEFAULT_DAY_BUDGET, fitToBudget, lastDayBudget, MAX_PLANNED_BLOCKS, planFitsRecord, readDayPlan, replanDay, saveDayBudget, saveDayPlan,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, changeDayPlan, COURSE_BLOCK_MINUTES, createDayPlan, DAY_BUDGET_KEY,
+  DAY_PLAN_PREFIX, dayPace, dayPlanKey, DEFAULT_DAY_BUDGET, fitToBudget, lastDayBudget, MAX_PLANNED_BLOCKS, MAX_SAVED_DAY_BLOCKS, planFitsRecord,
+  planIsFull, readDayPlan, replanDay, saveDayBudget, saveDayPlan,
   releasedQuestions, trackerPassesSince, unclaimedBlocks, type BlockClaims, type BlockStatus, type DayBlock, type DayPlanOwner, type DayPlanSnapshot,
   type ProgressContext,
 } from "./dayPlan";
@@ -188,7 +189,7 @@ describe("plan for today", () => {
     expect(tampered({ owner: "device" })).toBeNull();
     storage.store.set(dayPlanKey(GUEST), "{not json");
     expect(readDayPlan("2026-12-09", GUEST, storage)).toBeNull();
-    expect(saveDayPlan(plan, { setItem: () => { throw new Error("quota"); } })).toBe(false);
+    expect(saveDayPlan(plan, { getItem: () => null, setItem: () => { throw new Error("quota"); } })).toBe(false);
   });
 
   it("remembers the chosen time as a device preference, apart from any plan", () => {
@@ -256,3 +257,111 @@ describe("a saved plan is read back only by its owner", () => {
 function questionMinutesFor(count: number): number {
   return Math.max(1, Math.ceil((count * ASSUMED_SECONDS_PER_QUESTION) / 60));
 }
+
+describe("a day's plan stays readable, and every save is checked", () => {
+  const DAY = "2026-12-09";
+  /** A plan of `count` blocks, each with its own invented question. */
+  const planOf = (count: number): DayPlanSnapshot => ({
+    ...createDayPlan([], 60, DAY, 1, GUEST),
+    blocks: Array.from({ length: count }, (_, index) => ({ ...block(`b${index}`, 1, { questionIds: [`q${index}`] }), id: `b${index}@${index}`, addedAt: index })),
+  });
+  const allDone = (plan: DayPlanSnapshot): BlockClaims => new Map(plan.blocks.map(entry => [entry.id, { status: "done" as const, missedIds: [] }]));
+  const more = [block("more", 1, { questionIds: ["q-more"] })];
+
+  it("adds blocks up to the day's limit, refuses one more, and a replan at the limit keeps every finished block", () => {
+    expect(MAX_SAVED_DAY_BLOCKS).toBe(24);
+    const storage = memoryStorage();
+    const almost = planOf(23);
+    expect(planIsFull(almost)).toBe(false);
+    const full = addNextBlock(almost, [block("next", 1, { questionIds: ["q-next"] })], 100)!;
+    expect(full.blocks).toHaveLength(24);
+    expect(planIsFull(full)).toBe(true);
+    expect(saveDayPlan(full, storage)).toBe(true);
+    expect(readDayPlan(DAY, GUEST, storage)?.blocks).toHaveLength(24);
+    expect(addNextBlock(full, more, 200)).toBeNull();
+    // Finished blocks are never dropped to make room, so the replanned day stays readable.
+    const replanned = replanDay(full, more, 120, allDone(full), 200);
+    expect(replanned.blocks).toEqual(full.blocks);
+    expect(saveDayPlan(replanned, storage)).toBe(true);
+    // An open block at the limit makes room for exactly one new block.
+    const oneOpen: BlockClaims = new Map([...allDone(full), [full.blocks[23].id, { status: "open", missedIds: [] }]]);
+    const refilled = replanDay(full, more, 120, oneOpen, 200);
+    expect(refilled.blocks).toHaveLength(24);
+    expect(refilled.blocks.at(-1)?.id).toBe("more@200");
+  });
+
+  it("never writes a plan its own reader would refuse, so the last readable copy stays", () => {
+    const storage = memoryStorage();
+    const plan = planOf(1);
+    expect(saveDayPlan(plan, storage)).toBe(true);
+    const kept = storage.store.get(dayPlanKey(GUEST));
+    expect(saveDayPlan(planOf(25), storage)).toBe(false);
+    expect(saveDayPlan({ ...plan, blocks: [{ ...plan.blocks[0], minutes: -1 }] }, storage)).toBe(false);
+    expect(saveDayPlan({ ...plan, budget: 45 }, storage)).toBe(false);
+    expect(storage.store.get(dayPlanKey(GUEST))).toBe(kept);
+  });
+
+  it("reports a save the browser refused, dropped or would not read back", () => {
+    const storage = memoryStorage();
+    saveDayPlan(planOf(1), storage);
+    expect(saveDayPlan(planOf(2), { getItem: storage.getItem, setItem: () => undefined })).toBe(false);
+    expect(readDayPlan(DAY, GUEST, storage)?.blocks).toHaveLength(1);
+    expect(saveDayPlan(planOf(2), { getItem: () => { throw new Error("blocked"); }, setItem: () => undefined })).toBe(false);
+    expect(saveDayPlan(planOf(2), { getItem: () => null, setItem: () => { throw new Error("quota"); } })).toBe(false);
+  });
+});
+
+describe("a change made in one tab keeps the other tab's change", () => {
+  const DAY = "2026-12-09";
+  const fits = () => true;
+  const skip = (id: string) => (base: DayPlanSnapshot) => base.blocks.some(entry => entry.id === id) && !base.skipped.includes(id)
+    ? { ...base, skipped: [...base.skipped, id] } : null;
+  /** Two tabs showing the same saved plan, neither yet told of the other's saves. */
+  function twoTabs() {
+    const storage = memoryStorage();
+    const plan = createDayPlan([block("a", 5), block("b", 5), block("c", 5)], 60, DAY, 10, GUEST);
+    saveDayPlan(plan, storage);
+    return { storage, tabA: plan, tabB: plan };
+  }
+
+  it("keeps a skip made in each tab", () => {
+    const { storage, tabA, tabB } = twoTabs();
+    expect(changeDayPlan(tabA, skip("a@10"), fits, false, storage)).toMatchObject({ saved: true, plan: { skipped: ["a@10"] } });
+    expect(changeDayPlan(tabB, skip("b@10"), fits, false, storage)).toMatchObject({ saved: true, plan: { skipped: ["a@10", "b@10"] } });
+    expect(readDayPlan(DAY, GUEST, storage)?.skipped).toEqual(["a@10", "b@10"]);
+  });
+
+  it("keeps the other tab's skip through a replan, and its blocks when a block is added", () => {
+    const { storage, tabA, tabB } = twoTabs();
+    changeDayPlan(tabA, skip("a@10"), fits, false, storage);
+    // The replan reads the skip from the newest copy, so the skipped block stays.
+    const statuses = (base: DayPlanSnapshot): BlockClaims => claims(...base.blocks.map((entry): [string, BlockStatus] => [entry.id, base.skipped.includes(entry.id) ? "skipped" : "open"]));
+    const replanned = changeDayPlan(tabB, base => replanDay(base, [block("a", 5), block("d", 5)], 60, statuses(base), 20), fits, false, storage)!;
+    expect(replanned.plan.skipped).toEqual(["a@10"]);
+    expect(replanned.plan.blocks.map(entry => entry.id)).toEqual(["a@10", "d@20"]);
+    // Tab A adds a block without having seen the replan: both are kept, and no question is planned twice.
+    const added = changeDayPlan(tabA, base => addNextBlock(base, [block("d", 5), block("e", 5)], 30), fits, false, storage)!;
+    expect(added.plan.blocks.map(entry => entry.id)).toEqual(["a@10", "d@20", "e@30"]);
+    expect(readDayPlan(DAY, GUEST, storage)?.blocks.map(entry => entry.id)).toEqual(["a@10", "d@20", "e@30"]);
+  });
+
+  it("builds on this page's own plan when the saved copy does not fit, or when this page holds changes it could not save", () => {
+    const { storage, tabA } = twoTabs();
+    saveDayPlan(createDayPlan([block("x", 5)], 60, DAY, 5, GUEST), storage);
+    const own = changeDayPlan(tabA, skip("a@10"), plan => plan.blocks.some(entry => entry.id === "a@10"), false, storage)!;
+    expect(own.plan.blocks.map(entry => entry.id)).toEqual(["a@10", "b@10", "c@10"]);
+    expect(own.plan.skipped).toEqual(["a@10"]);
+    // An earlier change this page could not save is not lost under an older saved copy.
+    saveDayPlan(tabA, storage);
+    expect(changeDayPlan({ ...tabA, skipped: ["a@10"] }, skip("b@10"), fits, true, storage)?.plan.skipped).toEqual(["a@10", "b@10"]);
+  });
+
+  it("shows the newest copy when the change has nothing left to do", () => {
+    const { storage, tabA, tabB } = twoTabs();
+    const replanned = changeDayPlan(tabA, base => replanDay(base, [block("d", 5)], 60, new Map(), 20), fits, false, storage)!;
+    // Tab B skips a block tab A's replan already took out: nothing is saved, and B is shown A's plan.
+    expect(changeDayPlan(tabB, skip("b@10"), fits, false, storage)).toEqual({ plan: replanned.plan, saved: true });
+    expect(readDayPlan(DAY, GUEST, storage)).toEqual(replanned.plan);
+    expect(changeDayPlan(tabA, skip("missing"), fits, false, memoryStorage())).toBeNull();
+  });
+});

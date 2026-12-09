@@ -65,16 +65,28 @@ saved. The chosen time is a separate device preference (`axom.dayBudget.v1`). An
 after a block was added move it forward without reshuffling, a question waits in one
 block at a time and comes back the same day only as a retry after a miss in the newest
 block holding it (`releasedQuestions`), so each miss offers one retry; blocks can be
-skipped and put back, and more waits behind "Add the next block". "Finish the block you
-started" reads only this owner's unfinished run. With nothing to plan (nothing answered
-and no course in progress) it hands over to Up next. The next-step engine
-(`lib/studyPlan.ts`) reads answers through the study record (`countedAttemptEvents`):
-only records with their own ID, never an answer dated later than now or unreadable,
-ordered by time whatever offset the time is written with. Course passes and card reviews
-follow the same time rule (`countedTime`) wherever the plan reads them: today's counts,
-the course in progress and whether a course block is done. "Recorded by AXOM today" is
-the Study report's own day (`studyDay`): every answer, then accuracy over scored answers
-to practice-ready questions, so held keys and shared IDs read the same on both screens.
+skipped and put back, and more waits behind "Add the next block". A day keeps at most 24
+blocks (`MAX_SAVED_DAY_BLOCKS`), the reader's own limit: adding and replanning stop
+there, finished and skipped blocks are never dropped to make room, and the panel says
+the plan is full. Every change is made to the newest copy saved on the device for the
+owner and day (`changeDayPlan`), so a skip, block or replan from another tab is kept
+even before its storage event arrives. A fresh plan never replaces a copy another tab
+saved, and a copy from another tab that does not fit this day or workspace is left alone
+until the learner changes something here, so two tabs never take turns replacing each
+other. A save counts only when it reads back as written, and a plan the reader would
+refuse is never written; otherwise the panel keeps the change on screen and says it
+lasts only while the page is open. Local storage has no transaction across tabs, so two
+saves in the same moment can still race. "Finish the block you started" reads only this
+owner's unfinished run. With nothing to plan (nothing answered and no course in
+progress) it hands over to Up next. The next-step engine (`lib/studyPlan.ts`) reads
+answers through the study record (`countedAttemptEvents`): only records with their own
+ID, never an answer dated later than now or unreadable, ordered by time whatever offset
+the time is written with, and numbered by exposure as the record numbers them, answers
+at the same instant in the record's order. Course passes and card reviews follow the
+same time rule (`countedTime`) wherever the plan reads them: today's counts, the course
+in progress and whether a course block is done. "Recorded by AXOM today" is the Study
+report's own day (`studyDay`): every answer, then accuracy over scored answers to
+practice-ready questions, so held keys and shared IDs read the same on both screens.
 Tests: `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`,
 `StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`.
 

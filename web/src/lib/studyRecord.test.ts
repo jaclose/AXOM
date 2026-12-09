@@ -80,8 +80,38 @@ describe("one reading for every screen", () => {
     const record = buildStudyRecord(questions, NOW);
     // One counted answer each from the five records with their own ID; later-dated, unreadable, shared and blank are left out.
     expect(record.answers).toHaveLength(5);
-    expect(countedAttemptEvents(questions, NOW).map(event => [event.questionId, Date.parse(event.at), event.correct]))
-      .toEqual(record.answers.map(answer => [answer.questionId, answer.at, answer.correct]));
+    expect(countedAttemptEvents(questions, NOW).map(event => [event.questionId, Date.parse(event.at), event.correct, event.exposure]))
+      .toEqual(record.answers.map(answer => [answer.questionId, answer.at, answer.correct, answer.exposure]));
+  });
+
+  it("numbers and orders each question's answers as the record does, whatever the text of their times", () => {
+    const hour = 3_600_000;
+    /** The same instant, written with another offset. */
+    const writtenAt = (time: number, offsetHours: number) => {
+      const sign = offsetHours < 0 ? "-" : "+";
+      const size = String(Math.abs(offsetHours)).padStart(2, "0");
+      return new Date(time + offsetHours * hour).toISOString().replace("Z", `${sign}${size}:00`);
+    };
+    const nine = new Date(2026, 11, 9, 9, 0, 0).getTime();
+    // Text that sorts first but is later than now, or cannot be read at all.
+    const futureFirst = writtenAt(NOW.getTime() + 2 * hour, -12);
+    const records = [
+      // The earlier answer is written at +02:00, so its text sorts after the later one.
+      question([{ status: "correct", at: writtenAt(nine, 2) }, { status: "incorrect", at: new Date(nine + hour / 2).toISOString() }]),
+      question([{ status: "correct", at: futureFirst }, { status: "incorrect", at: "0000-not-a-date" }, { status: "incorrect", at: at(0, 9) }, { status: "correct", at: at(0, 11) }]),
+      // A flag without an answer is no exposure; a flag with one is.
+      question([{ status: "flagged", at: at(0, 8) }, { status: "flagged", answerKey: "B", at: at(0, 9) }, { status: "correct", at: at(0, 10) }]),
+    ];
+    // Two records answered at the same instant, the first written at +02:00 so its text sorts after the second's.
+    const tieA = question([{ status: "incorrect", at: writtenAt(nine, 2) }, { status: "correct", at: at(0, 12) }]);
+    const tieB = question([{ status: "correct", at: new Date(nine).toISOString() }, { status: "correct", at: at(0, 12) }]);
+    for (const questions of [[...records, tieA, tieB], [tieB, tieA, ...[...records].reverse()]]) {
+      const record = buildStudyRecord(questions, NOW);
+      const events = countedAttemptEvents(questions, NOW);
+      expect(events.map(event => [event.questionId, Date.parse(event.at), event.exposure]))
+        .toEqual(record.answers.map(answer => [answer.questionId, answer.at, answer.exposure]));
+      expect(new Set(record.answers.map(answer => answer.exposure))).toEqual(new Set([1, 2]));
+    }
   });
 
   it("reads one day exactly as the period summary does", () => {
