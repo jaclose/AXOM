@@ -234,3 +234,39 @@ describe("answers dated later than now or unreadable", () => {
     expect(retryIds(plan)).toEqual(["later", "earlier"]);
   });
 });
+
+describe("course passes and card reviews follow the study record's time rule", () => {
+  // Local times on NOW's day (15:00), so the cases hold in any time zone.
+  const today = (hour: number, minute = 0) => new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate(), hour, minute).getTime();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  /** The same instant written with a +14:00 offset: its text sorts after the Z text of a later instant. */
+  const eastern = (ms: number) => new Date(ms + 14 * 3_600_000).toISOString().replace("Z", "+14:00");
+  const T = iso(today(12)), F = iso(today(20)), P = iso(today(12) - 86_400_000);
+  const pass = (id: string, at: string) => ({ id, method: "study" as const, at });
+  const asPasses = (events: Array<[string, string]>) => workspace({ tracker: [row("passed", "T5/GOER/Week 1", { passes: 1, passEvents: events.map(([id, at]) => pass(id, at)) })] });
+  const asReviews = (events: Array<[string, string]>) => workspace({ cardReviews: events.map(([id, at]) => ({ id, cardId: `card-${id}`, at, rating: "good" as const })) });
+
+  it.each([
+    ["one earlier today", [["e", T]], 1],
+    ["one dated later today than now", [["e", F]], 0],
+    ["exactly now", [["e", NOW.toISOString()]], 1],
+    ["yesterday's, with a later-dated duplicate", [["e", P], ["e", F]], 0],
+    ["today's, with an unreadable duplicate", [["e", T], ["e", "zz-invalid"]], 1],
+    ["two events, one dated later than now", [["e", T], ["f", F]], 1],
+    ["a duplicate whose text sorts later but whose instant is yesterday", [["e", eastern(today(0, 30) - 2 * 3_600_000)], ["e", iso(today(0, 30))]], 1],
+  ] as Array<[string, Array<[string, string]>, number]>)("%s", (_label, events, expected) => {
+    expect(seen(asPasses(events)).trackerPasses).toBe(expected);
+    expect(seen(asReviews(events)).cardReviews).toBe(expected);
+  });
+
+  it("takes the course in progress from the latest pass or update that is not dated later than now", () => {
+    const continueTitle = (tracker: TrackerItem[]) => buildStudyPlan(workspace({ tracker }), NOW).actions.find((action) => action.kind === "continue-course")?.title;
+    const goer = [row("g1", "T5/GOER/Week 1", { passes: 1, updated: T, passEvents: [pass("g", T)] }), row("g2", "T5/GOER/Week 2")];
+    const ftmWeek2 = row("f2", "T1/FTM 1/Week 2");
+    expect(continueTitle([...goer, row("f1", "T1/FTM 1/Week 1", { passes: 1, updated: T, passEvents: [pass("f", F)] }), ftmWeek2])).toBe("Continue GOER, Week 2");
+    expect(continueTitle([...goer, row("f1", "T1/FTM 1/Week 1", { passes: 1, updated: F }), ftmWeek2])).toBe("Continue GOER, Week 2");
+    expect(continueTitle([...goer, row("f1", "T1/FTM 1/Week 1", { ankiPasses: 1, updated: "zz-invalid" }), ftmWeek2])).toBe("Continue GOER, Week 2");
+    // A valid later touch still moves the course on.
+    expect(continueTitle([...goer, row("f1", "T1/FTM 1/Week 1", { passes: 1, updated: T, passEvents: [pass("f", NOW.toISOString())] }), ftmWeek2])).toBe("Continue FTM 1, Week 2");
+  });
+});

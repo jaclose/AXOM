@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Check, Eye, ListPlus, Minus, PenLine, Play, RefreshCw, Undo2 } from "lucide-react";
 import { useStore } from "../../lib/store";
 import { useClockNow } from "../../lib/clock";
@@ -6,10 +6,14 @@ import { ICON_SIZE } from "../../lib/iconSize";
 import { buildStudyRecord } from "../../lib/studyRecord";
 import { observedDay, readActiveRun, type ObservedDay } from "../../lib/studyPlan";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, createDayPlan, DAY_BUDGETS, dayPace, lastDayBudget,
-  MIN_TIMED_ANSWERS, planFitsRecord, readDayPlan, replanDay, saveDayPlan, trackerPassesSince, unclaimedBlocks,
-  type BlockProgress, type BlockStatus, type DayPlanSnapshot, type PlannedBlock,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey, lastDayBudget,
+  MIN_TIMED_ANSWERS, planFitsRecord, readDayPlan, replanDay, saveDayBudget, saveDayPlan, trackerPassesSince, unclaimedBlocks,
+  type BlockProgress, type DayPlanOwner, type DayPlanSnapshot, type PlannedBlock,
 } from "../../lib/dayPlan";
+import { quizRecoveryOwner } from "../../lib/quizRecovery";
+import { getQuestionAttachmentScope, subscribeQuestionAttachmentScope, type QuestionAttachmentScope } from "../../lib/questionAttachmentScope";
+import { getWorkspaceReplacementVersion, hasWorkspaceHydrationReceipt, subscribeWorkspaceHydrationReceipt } from "../../lib/workspaceHydrationReceipt";
+import type { JournalEntry } from "../../lib/types";
 import { capturePracticeLaunchContext, launchRecommendedPractice } from "../../lib/exam/practiceLaunch";
 import { GlassCard } from "../ui/primitives";
 import "../../styles/today-plan.css";
@@ -46,55 +50,102 @@ function blockMeta(block: PlannedBlock, progress: BlockProgress): string {
   return block.kind === "continue-course" ? `One ${block.minutes} min focus sprint` : `About ${block.minutes} min`;
 }
 
+/** Whose plan this is, and the workspace and study day it was drawn from. */
+interface PlanHolder { owner: DayPlanOwner; slot: string }
+
+/**
+ * The signed-in account once its workspace is open here (the receipt the
+ * Journal waits for too), or this device's local profile; null while an
+ * account's workspace has not opened yet. The slot changes with the owner,
+ * the account generation, any workspace replacement and the study day, so a
+ * plan held in memory never outlives the workspace it was drawn from.
+ */
+function planHolder(scope: QuestionAttachmentScope, replacementVersion: number, profileUserId: unknown, journal: JournalEntry[], dayKey: string): PlanHolder | null {
+  if (scope.accountId !== undefined && !hasWorkspaceHydrationReceipt(scope.accountId, journal)) return null;
+  const owner = quizRecoveryOwner(profileUserId);
+  if (!owner || owner.accountOwner !== scope.owner) return null;
+  return { owner, slot: `${scope.generation}:${replacementVersion}:${dayKey}:${dayPlanKey(owner)}` };
+}
+
+/** The slot as it is right now, for writes made after the page was drawn. */
+function slotNow(): string | null {
+  const state = useStore.getState();
+  return planHolder(getQuestionAttachmentScope(), getWorkspaceReplacementVersion(), state.profile?.userId, state.journal, state.activeDayKey)?.slot ?? null;
+}
+
 /**
  * The plan for today: the record's next steps and due reviews fitted to the
  * time the learner has, in order, with one clear next step. It is kept for
- * the study day on this device and moves on as questions are answered.
+ * the study day on this device, for its owner only, and moves on as
+ * questions are answered.
  */
 export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const state = useStore();
   const clock = useClockNow("minute");
   const dayKey = state.activeDayKey;
+  const scope = useSyncExternalStore(subscribeQuestionAttachmentScope, getQuestionAttachmentScope, getQuestionAttachmentScope);
+  const replacementVersion = useSyncExternalStore(subscribeWorkspaceHydrationReceipt, getWorkspaceReplacementVersion, getWorkspaceReplacementVersion);
+  const profileUserId = state.profile?.userId;
+  const holder = useMemo(() => planHolder(scope, replacementVersion, profileUserId, state.journal, dayKey), [scope, replacementVersion, profileUserId, state.journal, dayKey]);
+  const slot = holder?.slot ?? null;
   const record = useMemo(() => buildStudyRecord(state.questions ?? [], clock, state.questionSets ?? []), [state.questions, state.questionSets, clock]);
-  const runTotal = readActiveRun()?.total ?? 0;
+  const runTotal = holder ? readActiveRun(holder.owner)?.total ?? 0 : 0;
   const activeRun = useMemo(() => runTotal ? { total: runTotal } : null, [runTotal]);
   const pace = useMemo(() => dayPace(record), [record]);
   const candidates = useMemo(() => candidateBlocks(state, record, activeRun, pace, clock), [state, record, activeRun, pace, clock]);
-  const [saved, setSaved] = useState<DayPlanSnapshot | null>(() => readDayPlan(dayKey));
+  const [held, setHeld] = useState<{ slot: string | null; plan: DayPlanSnapshot | null }>(() => ({ slot, plan: holder ? readDayPlan(dayKey, holder.owner) : null }));
+  let shown = held;
+  if (held.slot !== slot) {
+    // Another owner, workspace or day: drop the plan held for the last one before anything is drawn, and read this one's.
+    shown = { slot, plan: holder ? readDayPlan(dayKey, holder.owner) : null };
+    setHeld(shown);
+  }
   const [error, setError] = useState("");
-  const usable = saved && saved.dayKey === dayKey && planFitsRecord(saved, record) ? saved : null;
-  // A new day, or a plan that names another workspace's questions, starts a fresh plan at the last chosen time.
-  const fresh = useMemo(() => usable || !candidates.length ? null : createDayPlan(candidates, lastDayBudget(), dayKey, Date.now()), [usable, candidates, dayKey]);
-  const plan = usable ?? fresh;
+  const usable = shown.plan && shown.plan.dayKey === dayKey && planFitsRecord(shown.plan, record) ? shown.plan : null;
+  // No plan for this owner today, or one naming questions this workspace no longer holds, starts a fresh plan at the last chosen time.
+  const fresh = useMemo(() => !holder || usable || !candidates.length ? null
+    : { slot: holder.slot, plan: createDayPlan(candidates, lastDayBudget(), dayKey, Date.now(), holder.owner) }, [holder, usable, candidates, dayKey]);
+  const plan = usable ?? fresh?.plan ?? null;
   useEffect(() => {
-    if (!fresh) return;
-    saveDayPlan(fresh);
-    setSaved(fresh);
+    // A plan drawn for a workspace that has since changed is never saved.
+    if (!fresh || slotNow() !== fresh.slot) return;
+    saveDayPlan(fresh.plan);
+    setHeld(fresh);
   }, [fresh]);
+  useEffect(() => {
+    if (!holder) return;
+    // Another tab of the same owner saved the plan: carry on from its copy instead of overwriting it.
+    const key = dayPlanKey(holder.owner);
+    const onStorage = (event: StorageEvent) => {
+      if ((event.key !== null && event.key !== key) || slotNow() !== holder.slot) return;
+      setHeld({ slot: holder.slot, plan: readDayPlan(dayKey, holder.owner) });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [holder, dayKey]);
 
   const tracker = state.tracker;
   const progress = useMemo(() => {
     const skipped = new Set(plan?.skipped ?? []);
-    const passesSince = (at: number) => trackerPassesSince(tracker ?? [], at);
+    const passesSince = (at: number) => trackerPassesSince(tracker ?? [], at, record.now);
     return new Map((plan?.blocks ?? []).map(block => [block.id, blockProgress(block, record, { skipped, activeRun, passesSince })]));
   }, [plan, record, activeRun, tracker]);
-  // A question answered wrong in its block is free again, so the plan can offer it as a retry.
-  const released = useMemo(() => new Set([...progress.values()].flatMap(entry => entry.status === "skipped" ? [] : entry.missedIds)), [progress]);
-  const later = useMemo(() => plan ? unclaimedBlocks(candidates, plan, released) : [], [plan, candidates, released]);
+  // A question answered wrong in the newest block holding it is free again, so the plan can offer it as a retry, once.
+  const later = useMemo(() => plan ? unclaimedBlocks(candidates, plan, progress) : [], [plan, candidates, progress]);
   const observed = useMemo(() => observedDay(state, dayKey, record), [state, dayKey, record]);
   const context = capturePracticeLaunchContext(state.questions ?? []);
 
-  function persist(next: DayPlanSnapshot) {
+  /** Saves a change made on this page, unless the owner or workspace changed since it was drawn. */
+  function persist(next: DayPlanSnapshot): boolean {
+    if (!slot || slotNow() !== slot) return false;
     saveDayPlan(next);
-    setSaved(next);
-  }
-  function statuses(): Map<string, BlockStatus> {
-    return new Map([...progress].map(([id, entry]) => [id, entry.status]));
+    setHeld({ slot, plan: next });
+    return true;
   }
   function choose(budget: number) {
     if (!plan || budget === plan.budget) return;
     setError("");
-    persist(replanDay(plan, candidates, budget, statuses(), Date.now(), released));
+    if (persist(replanDay(plan, candidates, budget, progress, Date.now()))) saveDayBudget(budget);
   }
   function start(block: PlannedBlock, entry: BlockProgress) {
     setError("");
@@ -117,6 +168,12 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
       ].filter(Boolean).join(" · ") || "Nothing yet"}</dd></div>
     {observed.reportedMinutes > 0 && <div><dt><PenLine size={ICON_SIZE.microInline} aria-hidden="true" /> Logged by you</dt><dd>{observed.reportedMinutes} min</dd></div>}
   </dl>;
+
+  if (!holder) {
+    return <div className="today-plan today-plan-quiet" role="status">
+      <p className="today-plan-note">Plan for today is waiting for this account's workspace to open on this device.</p>
+    </div>;
+  }
 
   if (!plan) {
     const empty = !(state.questions ?? []).length && !(state.tracker ?? []).length;
@@ -149,7 +206,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
           {DAY_BUDGETS.map(budget => <button type="button" key={budget} aria-pressed={plan.budget === budget}
             className={plan.budget === budget ? "on" : ""} onClick={() => choose(budget)}>{budgetLabel(budget)}</button>)}
         </div>
-        <button type="button" className="gbtn sm icon" onClick={() => { setError(""); persist(replanDay(plan, candidates, plan.budget, statuses(), Date.now(), released)); }}
+        <button type="button" className="gbtn sm icon" onClick={() => { setError(""); persist(replanDay(plan, candidates, plan.budget, progress, Date.now())); }}
           aria-label="Replan from your record now" title="Replan from your record now">
           <RefreshCw size={ICON_SIZE.body} aria-hidden="true" />
         </button>
@@ -190,7 +247,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
 
     {later.length > 0 && <div className="today-plan-more">
       <p>{current ? "Also ready" : "More is ready"}: {plural(later.length, "block")}, about {laterMinutes} min.</p>
-      <button type="button" className={`gbtn sm${current ? "" : " primary"}`} onClick={() => { const next = addNextBlock(plan, candidates, Date.now(), released); if (next) persist(next); }}>
+      <button type="button" className={`gbtn sm${current ? "" : " primary"}`} onClick={() => { const next = addNextBlock(plan, candidates, Date.now(), progress); if (next) persist(next); }}>
         <ListPlus size={ICON_SIZE.microInline} aria-hidden="true" /> Add the next block
       </button>
     </div>}

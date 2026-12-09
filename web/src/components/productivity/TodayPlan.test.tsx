@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSeed } from "../../lib/seed";
 import { useStore } from "../../lib/store";
 import { localDateKey } from "../../lib/dailyRollover";
-import { DAY_PLAN_KEY } from "../../lib/dayPlan";
+import { DAY_BUDGET_KEY, DAY_PLAN_PREFIX, dayPlanKey } from "../../lib/dayPlan";
+import { STORAGE_KEYS } from "../../lib/brand";
+import { activeQuizOwnerKey, quizRecoveryOwner, type QuizRecoveryOwner } from "../../lib/quizRecovery";
+import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
+import { recordWorkspaceHydration, resetWorkspaceHydrationReceiptForTests } from "../../lib/workspaceHydrationReceipt";
 import { takeRecommendedPractice } from "../../lib/exam/practiceLaunch";
 import type { QuestionAttempt, QuestionRecord } from "../../lib/questions";
 import { StudyReportPanel } from "../reports/StudyReportPanel";
@@ -41,18 +45,33 @@ function answerNow(ids: readonly string[]) {
     : entry) });
 }
 const blocks = () => within(screen.getByRole("region", { name: "Plan for today" })).getAllByRole("listitem");
+/** The owner the page plans for while no account is signed in: this device's local profile. */
+const localOwner = () => quizRecoveryOwner(useStore.getState().profile.userId)!;
+const savedPlan = (owner: QuizRecoveryOwner = localOwner()) => JSON.parse(localStorage.getItem(dayPlanKey(owner)) ?? "null");
+function savedPlanKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(DAY_PLAN_PREFIX)) keys.push(key);
+  }
+  return keys.sort();
+}
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   localStorage.clear();
   sessionStorage.clear();
+  resetQuestionAttachmentScopeForTests();
+  resetWorkspaceHydrationReceiptForTests();
   useStore.setState({ ...makeSeed(), questions: [], tracker: [], logs: [], quizSessions: [], cardReviews: [], questionSets: [], activeDayKey: localDateKey(NOW) });
 });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   window.location.hash = "";
+  resetQuestionAttachmentScopeForTests();
+  resetWorkspaceHydrationReceiptForTests();
 });
 
 describe("plan for today", () => {
@@ -70,7 +89,7 @@ describe("plan for today", () => {
     expect(screen.getByText(/0 of 4 blocks done · about 44 min left of your 1 hour\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: "1 hour" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText(/Times assume 90 seconds a question until AXOM has timed 6 of your answers\./)).toBeTruthy();
-    expect(JSON.parse(localStorage.getItem(DAY_PLAN_KEY)!)).toMatchObject({ dayKey: "2026-12-09", budget: 60 });
+    expect(savedPlan()).toMatchObject({ version: 2, owner: localOwner(), dayKey: "2026-12-09", budget: 60 });
   });
 
   it("fits the plan to less time and keeps the rest one press away", () => {
@@ -79,7 +98,8 @@ describe("plan for today", () => {
     fireEvent.click(screen.getByRole("button", { name: "30 min" }));
     expect(blocks()).toHaveLength(3);
     expect(screen.getByText("Also ready: 1 block, about 30 min.")).toBeTruthy();
-    expect(JSON.parse(localStorage.getItem(DAY_PLAN_KEY)!)).toMatchObject({ budget: 30 });
+    expect(savedPlan()).toMatchObject({ budget: 30 });
+    expect(localStorage.getItem(DAY_BUDGET_KEY)).toBe("30");
     fireEvent.click(screen.getByRole("button", { name: "Add the next block" }));
     expect(blocks()).toHaveLength(4);
     expect(screen.queryByRole("button", { name: "Add the next block" })).toBeNull();
@@ -133,7 +153,7 @@ describe("plan for today", () => {
     act(() => { useStore.setState({ activeDayKey: "2026-12-10" }); });
     render(<TodayPlan />);
     expect(blocks()[0].getAttribute("aria-current")).toBe("step");
-    expect(JSON.parse(localStorage.getItem(DAY_PLAN_KEY)!)).toMatchObject({ dayKey: "2026-12-10", skipped: [] });
+    expect(savedPlan()).toMatchObject({ dayKey: "2026-12-10", skipped: [] });
   });
 
   it("hands over to the general next step when the record holds nothing to plan", () => {
@@ -142,7 +162,7 @@ describe("plan for today", () => {
     expect(screen.getByText(/AXOM plans your day from what you do in it/)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Plan for today" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Plan for today" })).toBeNull();
-    expect(localStorage.getItem(DAY_PLAN_KEY)).toBeNull();
+    expect(savedPlanKeys()).toEqual([]);
   });
 
   it("offers a question missed in its block again as a retry", () => {
@@ -163,6 +183,31 @@ describe("plan for today", () => {
     expect(screen.queryByText(/Nothing else is waiting/)).toBeNull();
   });
 
+  it("keeps a missed question in one retry block at a time, and offers it again only after another miss", () => {
+    const earlier = question("Invented Renal", [right(3)]);
+    const only = question("Invented Renal");
+    useStore.setState({ questions: [earlier, only] });
+    const missAt = (at: number) => act(() => { useStore.setState({ questions: useStore.getState().questions.map((entry) => entry.id === only.id ? { ...entry, status: "incorrect",
+      attempts: [...entry.attempts, { at: new Date(at).toISOString(), status: "incorrect", answerKey: "B" }] } : entry) }); });
+    render(<TodayPlan />);
+    missAt(NOW.getTime());
+    vi.setSystemTime(NOW.getTime() + 60_000);
+    fireEvent.click(screen.getByRole("button", { name: "Add the next block" }));
+    // The retry holds the question now: it is not offered a second time.
+    expect(blocks().map((item) => item.querySelector("h3")?.textContent)).toEqual(["Meet 1 new question in Invented Renal", "Retry 1 missed question in Invented Renal"]);
+    expect(screen.queryByText(/Also ready|More is ready/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add the next block" })).toBeNull();
+    // Missed again in the retry: one more retry, once. Returning to the window brings the page's clock up to now.
+    vi.setSystemTime(NOW.getTime() + 120_000);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    missAt(NOW.getTime() + 120_000);
+    expect(screen.getByText("More is ready: 1 block, about 2 min.")).toBeTruthy();
+    vi.setSystemTime(NOW.getTime() + 180_000);
+    fireEvent.click(screen.getByRole("button", { name: "Add the next block" }));
+    expect(blocks()).toHaveLength(3);
+    expect(screen.queryByText(/Also ready|More is ready/)).toBeNull();
+  });
+
   it("says when the day is done and nothing else is waiting", () => {
     const only = question("Invented Renal", [wrong(1)]);
     useStore.setState({ questions: [only] });
@@ -170,6 +215,138 @@ describe("plan for today", () => {
     act(() => answerNow([only.id]));
     expect(screen.getByText(/Done for today: 1 block finished\./)).toBeTruthy();
     expect(screen.getByText(/Nothing else is waiting in your record/)).toBeTruthy();
+  });
+});
+
+describe("whose plan it is", () => {
+  const SURE_TITLE = "Recheck 3 answers you were sure of";
+  /** An account signs in. Its workspace is not open yet, so nothing of a plan is shown or saved. */
+  function signIn(accountId: string | undefined) {
+    act(() => { setQuestionAttachmentAccount(accountId); });
+  }
+  /** The account's own workspace opens, as an authenticated restore does. */
+  function openWorkspace(accountId: string, questions: QuestionRecord[]) {
+    act(() => {
+      useStore.getState().replaceAll({ ...makeSeed(), questions, tracker: [], logs: [], quizSessions: [], cardReviews: [], questionSets: [], activeDayKey: localDateKey(NOW) }, accountId);
+    });
+  }
+  const waiting = () => screen.queryByText("Plan for today is waiting for this account's workspace to open on this device.");
+  const accountOwner = (id: string): QuizRecoveryOwner => ({ accountOwner: `account:${id}`, profileUserId: useStore.getState().profile.userId });
+
+  it("never shows one account's plan to the next, even with the same question IDs, and keeps it for the first", () => {
+    seedRecord();
+    const questionsA = useStore.getState().questions;
+    signIn("invented-a");
+    openWorkspace("invented-a", questionsA);
+    render(<TodayPlan />);
+    fireEvent.click(screen.getByRole("button", { name: `Skip for today: ${SURE_TITLE}` }));
+    expect(savedPlan(accountOwner("invented-a")).skipped).toHaveLength(1);
+
+    // B signs in on the same device, the same day. Until B's workspace opens, the page shows no plan at all.
+    signIn("invented-b");
+    expect(waiting()).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Plan for today" })).toBeNull();
+    expect(screen.queryByText(SURE_TITLE)).toBeNull();
+    // B's workspace holds the same shared question IDs, unanswered.
+    openWorkspace("invented-b", questionsA.map((entry) => ({ ...entry, status: "unseen", attempts: [] })));
+    expect(waiting()).toBeNull();
+    expect(screen.queryByText(SURE_TITLE)).toBeNull();
+    expect(screen.queryByText("Skipped for today")).toBeNull();
+    expect(blocks()[0].getAttribute("aria-current")).toBe("step");
+    expect(savedPlan(accountOwner("invented-b"))).toMatchObject({ owner: { accountOwner: "account:invented-b" }, skipped: [] });
+
+    // A comes back: A's own plan, skip and all, is still there.
+    signIn("invented-a");
+    expect(waiting()).toBeTruthy();
+    openWorkspace("invented-a", questionsA);
+    expect(blocks()[0].querySelector("h3")?.textContent).toBe(SURE_TITLE);
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+    expect(savedPlanKeys()).toEqual([dayPlanKey(accountOwner("invented-a")), dayPlanKey(accountOwner("invented-b"))].sort());
+  });
+
+  it("gives an account with nothing to plan the hand-over, never the last account's plan", () => {
+    seedRecord();
+    signIn("invented-a");
+    openWorkspace("invented-a", useStore.getState().questions);
+    render(<TodayPlan fallback={<p>Invented fallback</p>} />);
+    expect(blocks()[0].querySelector("h3")?.textContent).toBe(SURE_TITLE);
+    signIn("invented-b");
+    openWorkspace("invented-b", []);
+    expect(screen.getByText("Invented fallback")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Plan for today" })).toBeNull();
+    expect(screen.queryByText(SURE_TITLE)).toBeNull();
+    expect(savedPlanKeys()).toEqual([dayPlanKey(accountOwner("invented-a"))]);
+  });
+
+  it("keeps a guest's plan apart from the account that signs in, and gives it back after sign-out and reload", () => {
+    seedRecord();
+    const guest = localOwner();
+    render(<TodayPlan />);
+    fireEvent.click(screen.getByRole("button", { name: `Skip for today: ${SURE_TITLE}` }));
+    const guestPlan = savedPlan(guest);
+    expect(guestPlan.skipped).toHaveLength(1);
+
+    signIn("invented-a");
+    expect(waiting()).toBeTruthy();
+    // A keeps this device's workspace as its own: A gets a plan of its own, and the guest's stays as it was.
+    act(() => { recordWorkspaceHydration("invented-a", useStore.getState().journal); });
+    expect(blocks()[0].getAttribute("aria-current")).toBe("step");
+    expect(savedPlan(accountOwner("invented-a")).skipped).toEqual([]);
+    expect(savedPlan(guest)).toEqual(guestPlan);
+
+    signIn(undefined);
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+    cleanup();
+    render(<TodayPlan />);
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+    expect(savedPlan(accountOwner("invented-a")).skipped).toEqual([]);
+  });
+
+  it("saves nothing for a press made while the account changes", () => {
+    seedRecord();
+    signIn("invented-a");
+    openWorkspace("invented-a", useStore.getState().questions);
+    render(<TodayPlan />);
+    const before = savedPlan(accountOwner("invented-a"));
+    // The account changes after the page was drawn and before the press reaches it.
+    window.addEventListener("click", () => setQuestionAttachmentAccount("invented-b"), { capture: true, once: true });
+    fireEvent.click(screen.getByRole("button", { name: `Skip for today: ${SURE_TITLE}` }));
+    expect(savedPlan(accountOwner("invented-a"))).toEqual(before);
+    expect(savedPlanKeys()).toEqual([dayPlanKey(accountOwner("invented-a"))]);
+    expect(waiting()).toBeTruthy();
+  });
+
+  it("carries on from another tab's save for the same owner and ignores other owners' saves", () => {
+    seedRecord();
+    render(<TodayPlan />);
+    const plan = savedPlan();
+    const other = { ...plan, owner: { accountOwner: "device", profileUserId: "other-guest" }, skipped: [plan.blocks[1].id] };
+    localStorage.setItem(dayPlanKey(other.owner), JSON.stringify(other));
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: dayPlanKey(other.owner) })); });
+    expect(screen.queryByText("Skipped for today")).toBeNull();
+    localStorage.setItem(dayPlanKey(localOwner()), JSON.stringify({ ...plan, skipped: [plan.blocks[0].id] }));
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: dayPlanKey(localOwner()) })); });
+    expect(blocks()[0].textContent).toContain("Skipped for today");
+    expect(blocks()[1].getAttribute("aria-current")).toBe("step");
+  });
+
+  it("offers to finish only this owner's unfinished block", () => {
+    seedRecord();
+    const run = (recoveryOwner?: QuizRecoveryOwner) => JSON.stringify({
+      mode: "tutor", poolIds: ["plan-run-1", "plan-run-2", "plan-run-3"], index: 0, answers: [], revealed: false,
+      startedAt: NOW.toISOString(), timed: false, filters: {}, runId: "invented-run", ...(recoveryOwner ? { recoveryOwner } : {}),
+    });
+    // A run another local profile left, and one no owner claims, are not this owner's to finish.
+    localStorage.setItem(activeQuizOwnerKey({ accountOwner: "device", profileUserId: "other-guest" }), run({ accountOwner: "device", profileUserId: "other-guest" }));
+    localStorage.setItem(STORAGE_KEYS.quizActiveSession, run());
+    render(<TodayPlan />);
+    expect(screen.queryByText("Finish the block you started")).toBeNull();
+    cleanup();
+    localStorage.removeItem(dayPlanKey(localOwner()));
+    localStorage.setItem(activeQuizOwnerKey(localOwner()), run(localOwner()));
+    render(<TodayPlan />);
+    expect(blocks()[0].querySelector("h3")?.textContent).toBe("Finish the block you started");
+    expect(blocks()[0].textContent).toContain("About 5 min");
   });
 });
 

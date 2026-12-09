@@ -2,19 +2,25 @@
 // A plan for today that fits the time the learner has. It reads the next-step
 // engine (studyPlan.ts) and the shared study record, adds the reviews that are
 // due, and fits blocks to a time budget in priority order. The plan is kept
-// as a per-device snapshot for the study day, so answering questions moves it
-// forward instead of reshuffling it. A question waits in one block at a time:
-// it comes back the same day only after it was answered wrong, as a retry.
-// Everything here is pure apart from the two storage helpers
-// at the end; nothing is written to the workspace.
+// on this device for the study day, so answering questions moves it forward
+// instead of reshuffling it. A question waits in one block at a time: it comes
+// back the same day only after it was answered wrong, as a retry.
+// The plan names the learner's own questions and weak areas, so it is saved
+// per workspace owner, the same owner identity saved quiz copies use, and is
+// read back only by that owner. The chosen time is a separate device
+// preference. Everything here is pure apart from the storage helpers at the
+// end; nothing is written to the workspace.
 // ===========================================================================
 import type { NoctyriumState, TrackerItem } from "./types";
 import { buildStudyPlan, type ActiveRun, type StudyActionKind } from "./studyPlan";
-import { revisitQueue, STUDY_BLOCK_LIMIT, type StudyRecord } from "./studyRecord";
+import { countedTime, revisitQueue, STUDY_BLOCK_LIMIT, type StudyRecord } from "./studyRecord";
 import { median } from "./learning-intelligence/attempts";
+import { quizRecoveryOwnerSuffix, sameQuizRecoveryOwner, type QuizRecoveryOwner } from "./quizRecovery";
 
-/** Per-device courtesy state, not workspace data. */
-export const DAY_PLAN_KEY = "axom.dayPlan.v1";
+/** Saved plans: one per workspace owner on this device. */
+export const DAY_PLAN_PREFIX = "axom.dayPlan.v2:owner:";
+/** A device preference, not study data: the time the learner chose last. */
+export const DAY_BUDGET_KEY = "axom.dayBudget.v1";
 export const DAY_BUDGETS = [30, 60, 90, 120] as const;
 export const DEFAULT_DAY_BUDGET = 60;
 /** Used only until enough answers are timed, and said on screen whenever it is used. */
@@ -48,8 +54,13 @@ export interface DayBlock {
 /** A block in today's plan, with the moment it joined, so only later answers count toward it. */
 export interface PlannedBlock extends DayBlock { addedAt: number }
 
+/** The signed-in account, or this device's local profile: the owner identity saved quiz copies use. */
+export type DayPlanOwner = QuizRecoveryOwner;
+
 export interface DayPlanSnapshot {
-  version: 1;
+  version: 2;
+  /** Whose plan this is. Only the same owner reads it back. */
+  owner: DayPlanOwner;
   dayKey: string;
   budget: number;
   blocks: PlannedBlock[];
@@ -120,14 +131,40 @@ export function fitToBudget<T extends DayBlock>(blocks: readonly T[], minutes: n
   return { planned, later };
 }
 
+/** Where each planned block stands, by block id: all that claiming its questions needs. */
+export type BlockClaims = ReadonlyMap<string, Pick<BlockProgress, "status" | "missedIds">>;
+
+/**
+ * Questions free for a retry. A question belongs to the newest block that
+ * holds it, and is free again only once that block saw it answered wrong, so
+ * a question in an open retry block is never offered twice. A skipped block
+ * frees nothing today.
+ */
+export function releasedQuestions(blocks: readonly PlannedBlock[], progress: BlockClaims): Set<string> {
+  const newest = new Map<string, PlannedBlock>();
+  for (const block of blocks) {
+    for (const id of block.questionIds ?? []) {
+      const holder = newest.get(id);
+      if (!holder || block.addedAt >= holder.addedAt) newest.set(id, block);
+    }
+  }
+  const released = new Set<string>();
+  for (const [id, block] of newest) {
+    const entry = progress.get(block.id);
+    if (entry && entry.status !== "skipped" && entry.missedIds.includes(id)) released.add(id);
+  }
+  return released;
+}
+
 /**
  * Candidates with every question already in today's plan taken out, so a
- * question waits in one block at a time. `released` holds questions answered
- * wrong in their block: those may come back as a retry. A practice block left
- * empty drops out; a page block drops out while the same kind is planned.
+ * question waits in one block at a time, until the newest block holding it
+ * saw it answered wrong: then it may come back as a retry. A practice block
+ * left empty drops out; a page block drops out while the same kind is planned.
  */
-export function unclaimedBlocks(candidates: readonly DayBlock[], plan: Pick<DayPlanSnapshot, "blocks"> | null, released: ReadonlySet<string> = new Set()): DayBlock[] {
+export function unclaimedBlocks(candidates: readonly DayBlock[], plan: Pick<DayPlanSnapshot, "blocks"> | null, progress: BlockClaims = new Map()): DayBlock[] {
   const blocks = plan?.blocks ?? [];
+  const released = releasedQuestions(blocks, progress);
   const claimed = new Set(blocks.flatMap(block => block.questionIds ?? []).filter(id => !released.has(id)));
   const routeKinds = new Set(blocks.filter(block => block.route).map(block => block.kind));
   return candidates.flatMap((block): DayBlock[] => {
@@ -142,8 +179,8 @@ export function unclaimedBlocks(candidates: readonly DayBlock[], plan: Pick<DayP
 const toPlanned = (block: DayBlock, at: number): PlannedBlock => ({ ...block, id: `${block.id}@${at}`, addedAt: at });
 
 /** A fresh plan for the study day: the candidates fitted to the budget. */
-export function createDayPlan(candidates: readonly DayBlock[], budget: number, dayKey: string, at: number): DayPlanSnapshot {
-  return { version: 1, dayKey, budget, blocks: fitToBudget(candidates, budget).planned.map(block => toPlanned(block, at)), skipped: [] };
+export function createDayPlan(candidates: readonly DayBlock[], budget: number, dayKey: string, at: number, owner: DayPlanOwner): DayPlanSnapshot {
+  return { version: 2, owner, dayKey, budget, blocks: fitToBudget(candidates, budget).planned.map(block => toPlanned(block, at)), skipped: [] };
 }
 
 export type BlockStatus = "open" | "done" | "skipped";
@@ -185,9 +222,9 @@ export function blockProgress(block: PlannedBlock, record: StudyRecord, context:
   return { status: context.skipped.has(block.id) ? "skipped" : finished ? "done" : "open", answered: 0, total: 0, remainingIds: [], missedIds: [] };
 }
 
-/** Course passes recorded at or after `at`, across the whole tracker. */
-export function trackerPassesSince(tracker: readonly Pick<TrackerItem, "passEvents">[], at: number): number {
-  return tracker.reduce((count, item) => count + (item.passEvents ?? []).filter(event => Date.parse(event.at) >= at).length, 0);
+/** Course passes recorded at or after `at`, across the whole tracker, by the study record's time rule (never after now). */
+export function trackerPassesSince(tracker: readonly Pick<TrackerItem, "passEvents">[], at: number, nowMs: number): number {
+  return tracker.reduce((count, item) => count + (item.passEvents ?? []).filter(event => (countedTime(event.at, nowMs) ?? -Infinity) >= at).length, 0);
 }
 
 /**
@@ -195,11 +232,12 @@ export function trackerPassesSince(tracker: readonly Pick<TrackerItem, "passEven
  * blocks stay as they were; open blocks are replaced by a fresh fit of what
  * the record supports now, in the minutes the finished blocks left.
  */
-export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[], budget: number, statuses: ReadonlyMap<string, BlockStatus>, at: number,
-  released: ReadonlySet<string> = new Set()): DayPlanSnapshot {
-  const kept = plan.blocks.filter(block => statuses.get(block.id) === "done" || statuses.get(block.id) === "skipped");
-  const used = kept.filter(block => statuses.get(block.id) === "done").reduce((sum, block) => sum + block.minutes, 0);
-  const fresh = fitToBudget(unclaimedBlocks(candidates, { blocks: kept }, released), Math.max(0, budget - used), Math.max(1, MAX_PLANNED_BLOCKS - kept.length));
+export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[], budget: number, progress: BlockClaims, at: number): DayPlanSnapshot {
+  const status = (block: PlannedBlock): BlockStatus | undefined => progress.get(block.id)?.status;
+  const kept = plan.blocks.filter(block => status(block) === "done" || status(block) === "skipped");
+  const used = kept.filter(block => status(block) === "done").reduce((sum, block) => sum + block.minutes, 0);
+  // Open blocks go, so a question is claimed only by the finished and skipped blocks that stay.
+  const fresh = fitToBudget(unclaimedBlocks(candidates, { blocks: kept }, progress), Math.max(0, budget - used), Math.max(1, MAX_PLANNED_BLOCKS - kept.length));
   return {
     ...plan, budget,
     blocks: [...kept, ...fresh.planned.map(block => toPlanned(block, at))],
@@ -208,8 +246,8 @@ export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[]
 }
 
 /** One more block at the end of the plan: the most pressing one not already in it. */
-export function addNextBlock(plan: DayPlanSnapshot, candidates: readonly DayBlock[], at: number, released: ReadonlySet<string> = new Set()): DayPlanSnapshot | null {
-  const next = unclaimedBlocks(candidates, plan, released)[0];
+export function addNextBlock(plan: DayPlanSnapshot, candidates: readonly DayBlock[], at: number, progress: BlockClaims = new Map()): DayPlanSnapshot | null {
+  const next = unclaimedBlocks(candidates, plan, progress)[0];
   return next ? { ...plan, blocks: [...plan.blocks, toPlanned(next, at)] } : null;
 }
 
@@ -227,41 +265,67 @@ function validBlock(value: unknown): value is PlannedBlock {
       : Array.isArray(ids) && ids.length > 0 && ids.length <= STUDY_BLOCK_LIMIT && ids.every(id => typeof id === "string" && id.length > 0) && block.route === undefined);
 }
 
-/** Today's saved plan on this device, or null when there is none, it is for another day, or it cannot be read. */
-export function readDayPlan(dayKey: string, storage: Pick<Storage, "getItem"> = localStorage): DayPlanSnapshot | null {
+const validOwner = (value: unknown): value is DayPlanOwner => Boolean(value) && typeof value === "object"
+  && typeof (value as DayPlanOwner).accountOwner === "string" && typeof (value as DayPlanOwner).profileUserId === "string";
+
+/** Where this owner's plan is kept on this device. */
+export const dayPlanKey = (owner: DayPlanOwner): string => `${DAY_PLAN_PREFIX}${quizRecoveryOwnerSuffix(owner)}`;
+
+/**
+ * This owner's saved plan for the study day, or null when there is none, it
+ * is for another day or another owner, or it cannot be read. Plans from
+ * earlier builds carry no owner and are never read.
+ */
+export function readDayPlan(dayKey: string, owner: DayPlanOwner, storage: Pick<Storage, "getItem"> = localStorage): DayPlanSnapshot | null {
   try {
-    const value = JSON.parse(storage.getItem(DAY_PLAN_KEY) ?? "null") as Partial<DayPlanSnapshot> | null;
-    if (!value || value.version !== 1 || value.dayKey !== dayKey || !(DAY_BUDGETS as readonly number[]).includes(value.budget ?? -1)) return null;
+    const value = JSON.parse(storage.getItem(dayPlanKey(owner)) ?? "null") as Partial<DayPlanSnapshot> | null;
+    if (!value || value.version !== 2 || !validOwner(value.owner) || !sameQuizRecoveryOwner(value.owner, owner)) return null;
+    if (value.dayKey !== dayKey || !(DAY_BUDGETS as readonly number[]).includes(value.budget ?? -1)) return null;
     if (!Array.isArray(value.blocks) || value.blocks.length > 24 || !value.blocks.every(validBlock)) return null;
     const ids = new Set(value.blocks.map(block => block.id));
     const skipped = Array.isArray(value.skipped) ? value.skipped.filter((id): id is string => typeof id === "string" && ids.has(id)) : [];
-    return { version: 1, dayKey, budget: value.budget!, blocks: value.blocks, skipped };
+    return { version: 2, owner, dayKey, budget: value.budget!, blocks: value.blocks, skipped };
   } catch {
     return null;
   }
 }
 
-/** The time the learner chose last, on any day, so tomorrow starts from it. */
-export function lastDayBudget(storage: Pick<Storage, "getItem"> = localStorage): number {
-  try {
-    const budget = (JSON.parse(storage.getItem(DAY_PLAN_KEY) ?? "null") as Partial<DayPlanSnapshot> | null)?.budget;
-    return (DAY_BUDGETS as readonly number[]).includes(budget ?? -1) ? budget! : DEFAULT_DAY_BUDGET;
-  } catch {
-    return DEFAULT_DAY_BUDGET;
-  }
-}
-
-/** Keeps the plan for the rest of the day. A refused write only means the plan is rebuilt on the next visit. */
+/** Keeps the plan for the rest of the day, under its own owner. A refused write only means the plan is rebuilt on the next visit. */
 export function saveDayPlan(plan: DayPlanSnapshot, storage: Pick<Storage, "setItem"> = localStorage): boolean {
   try {
-    storage.setItem(DAY_PLAN_KEY, JSON.stringify(plan));
+    storage.setItem(dayPlanKey(plan.owner), JSON.stringify(plan));
     return true;
   } catch {
     return false;
   }
 }
 
-/** False when a saved plan names questions this workspace does not hold, as after switching account. */
+/** The time the learner chose last, on any day, so tomorrow starts from it. */
+export function lastDayBudget(storage: Pick<Storage, "getItem"> = localStorage): number {
+  try {
+    const budget = Number(storage.getItem(DAY_BUDGET_KEY));
+    return (DAY_BUDGETS as readonly number[]).includes(budget) ? budget : DEFAULT_DAY_BUDGET;
+  } catch {
+    return DEFAULT_DAY_BUDGET;
+  }
+}
+
+/** Remembers the chosen time. A refused write only means the next plan starts from the default. */
+export function saveDayBudget(budget: number, storage: Pick<Storage, "setItem"> = localStorage): boolean {
+  if (!(DAY_BUDGETS as readonly number[]).includes(budget)) return false;
+  try {
+    storage.setItem(DAY_BUDGET_KEY, String(budget));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * False when this owner's saved plan names questions the workspace no longer
+ * holds, as after restoring an older backup, so a fresh plan is made. This is
+ * about staleness only: whose plan it is was settled when it was read.
+ */
 export function planFitsRecord(plan: DayPlanSnapshot, record: StudyRecord): boolean {
   const ids = plan.blocks.flatMap(block => block.questionIds ?? []);
   return !ids.length || ids.some(id => record.byId.has(id));

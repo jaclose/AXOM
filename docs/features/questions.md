@@ -55,20 +55,28 @@ flagged. Every practice button starts at most 20 questions it names.
 
 Productivity opens on **Plan for today** (`lib/dayPlan.ts`, `TodayPlan.tsx`). It fits
 the next-step engine's blocks and the due reviews to 30, 60, 90 or 120 minutes in
-priority order, at the learner's median timed answer, or 90 seconds a question (said
-on screen) until 6 answers are timed. The plan is a per-device snapshot for the study
-day (`axom.dayPlan.v1`): answers after a block was added move it forward without
-reshuffling, a question waits in one block at a time and comes back the same day only
-as a retry after a miss, blocks can be skipped and put back, and more waits behind
-"Add the next block". With nothing to plan (nothing answered and no course in progress)
-it hands over to Up next. The next-step engine (`lib/studyPlan.ts`) reads answers
-through the study record (`countedAttemptEvents`): only records with their own ID,
-never an answer dated later than now or unreadable, ordered by time whatever offset
-the time is written with. "Recorded by AXOM today" is the Study report's own day
-(`studyDay`): every answer, then accuracy over scored answers to practice-ready
-questions, so held keys and shared IDs read the same on both screens. Tests:
-`studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`, `StudyReportPanel.test.tsx`,
-`TodayPlan.test.tsx`.
+priority order, at the learner's median timed answer, or 90 seconds a question (said on
+screen) until 6 answers are timed. The plan is a snapshot for the study day, kept on the
+device per workspace owner (`axom.dayPlan.v2:owner:`, the owner identity saved quiz
+copies use) and read back only by that owner; question IDs never decide whose plan it
+is. While a signed-in account's workspace has not opened, the panel waits and neither
+shows nor saves a plan; a change made after the account or workspace changed is not
+saved. The chosen time is a separate device preference (`axom.dayBudget.v1`). Answers
+after a block was added move it forward without reshuffling, a question waits in one
+block at a time and comes back the same day only as a retry after a miss in the newest
+block holding it (`releasedQuestions`), so each miss offers one retry; blocks can be
+skipped and put back, and more waits behind "Add the next block". "Finish the block you
+started" reads only this owner's unfinished run. With nothing to plan (nothing answered
+and no course in progress) it hands over to Up next. The next-step engine
+(`lib/studyPlan.ts`) reads answers through the study record (`countedAttemptEvents`):
+only records with their own ID, never an answer dated later than now or unreadable,
+ordered by time whatever offset the time is written with. Course passes and card reviews
+follow the same time rule (`countedTime`) wherever the plan reads them: today's counts,
+the course in progress and whether a course block is done. "Recorded by AXOM today" is
+the Study report's own day (`studyDay`): every answer, then accuracy over scored answers
+to practice-ready questions, so held keys and shared IDs read the same on both screens.
+Tests: `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`,
+`StudyReportPanel.test.tsx`, `TodayPlan.test.tsx`.
 
 **Practice by module** and the Dashboard widget read the bank through
 `lib/qbankReport.ts`. Only

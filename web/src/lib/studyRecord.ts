@@ -105,6 +105,16 @@ function readableTime(at: string): number | undefined {
 }
 
 /**
+ * The time rule every screen shares for recorded events: a readable time no
+ * later than now, as an instant, whatever offset it is written with.
+ * Otherwise undefined, and the event is not counted.
+ */
+export function countedTime(at: string, nowMs: number): number | undefined {
+  const time = readableTime(at);
+  return time !== undefined && time <= nowMs ? time : undefined;
+}
+
+/**
  * The answers this record counts, as attempt events, for readers that work
  * from events (the next-step engine): records with their own ID, answers with
  * a readable time that is not after `now`, oldest first by time. Stored
@@ -114,8 +124,8 @@ export function countedAttemptEvents(questions: readonly QuestionRecord[], now: 
   const nowMs = now.getTime();
   return attemptEvents(questionsWithOwnId(questions))
     .flatMap(event => {
-      const time = readableTime(event.at);
-      return time !== undefined && time <= nowMs ? [{ event, time }] : [];
+      const time = countedTime(event.at, nowMs);
+      return time !== undefined ? [{ event, time }] : [];
     })
     .sort((left, right) => left.time - right.time)
     .map(({ event }) => event);

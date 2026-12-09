@@ -5,9 +5,10 @@ import type { NoctyriumState, TrackerItem } from "./types";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 import { buildStudyRecord } from "./studyRecord";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, COURSE_BLOCK_MINUTES, createDayPlan, DAY_PLAN_KEY, dayPace,
-  DEFAULT_DAY_BUDGET, fitToBudget, lastDayBudget, MAX_PLANNED_BLOCKS, planFitsRecord, readDayPlan, replanDay, saveDayPlan, trackerPassesSince, unclaimedBlocks,
-  type BlockStatus, type DayBlock, type DayPlanSnapshot, type ProgressContext,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, COURSE_BLOCK_MINUTES, createDayPlan, DAY_BUDGET_KEY, DAY_PLAN_PREFIX, dayPace,
+  dayPlanKey, DEFAULT_DAY_BUDGET, fitToBudget, lastDayBudget, MAX_PLANNED_BLOCKS, planFitsRecord, readDayPlan, replanDay, saveDayBudget, saveDayPlan,
+  releasedQuestions, trackerPassesSince, unclaimedBlocks, type BlockClaims, type BlockStatus, type DayBlock, type DayPlanOwner, type DayPlanSnapshot,
+  type ProgressContext,
 } from "./dayPlan";
 
 // Invented questions only.
@@ -27,6 +28,19 @@ const block = (id: string, minutes: number, patch: Partial<DayBlock> = {}): DayB
   id, kind: "retry-missed", title: `Invented ${id}`, reason: "Invented reason.", minutes, questionIds: [`${id}-q`], actionLabel: "Start", ...patch,
 });
 const context = (patch: Partial<ProgressContext> = {}): ProgressContext => ({ skipped: new Set(), activeRun: null, passesSince: () => 0, ...patch });
+// Invented owners: two accounts, and two local profiles on one device.
+const GUEST: DayPlanOwner = { accountOwner: "device", profileUserId: "invented-guest" };
+const OTHER_GUEST: DayPlanOwner = { accountOwner: "device", profileUserId: "other-guest" };
+const ACCOUNT_A: DayPlanOwner = { accountOwner: "account:invented-a", profileUserId: "invented-guest" };
+const ACCOUNT_B: DayPlanOwner = { accountOwner: "account:invented-b", profileUserId: "invented-guest" };
+/** Block progress for claiming, by block id: [id, status, questions answered wrong since it joined]. */
+function claims(...entries: Array<[string, BlockStatus, string[]?]>): BlockClaims {
+  return new Map(entries.map(([id, status, missedIds = []]) => [id, { status, missedIds }]));
+}
+function memoryStorage() {
+  const store = new Map<string, string>();
+  return { store, getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } };
+}
 
 describe("plan for today", () => {
   it("uses the learner's typical answer time once six answers are timed, and a stated assumption before", () => {
@@ -99,64 +113,143 @@ describe("plan for today", () => {
     const course = { ...block("course", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" }), id: "course@1", addedAt: 100 };
     expect(blockProgress(course, record, context({ passesSince: since => since <= 100 ? 0 : 1 })).status).toBe("open");
     expect(blockProgress(course, record, context({ passesSince: () => 1 })).status).toBe("done");
-    const tracker = [{ passEvents: [{ id: "a", method: "study" as const, at: "2026-12-09T10:00:00.000Z" }, { id: "b", method: "study" as const, at: "2026-12-08T10:00:00.000Z" }] }];
-    expect(trackerPassesSince(tracker, Date.parse("2026-12-09T00:00:00.000Z"))).toBe(1);
+    const pass = (id: string, at: string) => ({ id, method: "study" as const, at });
+    const tracker = [{ passEvents: [pass("a", "2026-12-09T10:00:00.000Z"), pass("b", "2026-12-08T10:00:00.000Z")] }];
+    expect(trackerPassesSince(tracker, Date.parse("2026-12-09T00:00:00.000Z"), NOW.getTime())).toBe(1);
+    // A pass dated after now, or with no readable time, never finishes a course block.
+    const later = [{ passEvents: [pass("future", new Date(NOW.getTime() + 3_600_000).toISOString()), pass("unreadable", "zz-invalid")] }];
+    expect(trackerPassesSince(later, NOW.getTime() - 3_600_000, NOW.getTime())).toBe(0);
+    expect(trackerPassesSince([{ passEvents: [pass("now", NOW.toISOString())] }], NOW.getTime() - 1, NOW.getTime())).toBe(1);
   });
 
   it("takes questions already in today's plan out of new blocks, until one is answered wrong", () => {
-    const plan = createDayPlan([block("a", 5, { questionIds: ["q1", "q2"] })], 60, "2026-12-09", 10);
+    const plan = createDayPlan([block("a", 5, { questionIds: ["q1", "q2"] })], 60, "2026-12-09", 10, GUEST);
     expect(plan.blocks[0]).toMatchObject({ id: "a@10", addedAt: 10 });
     const fresh = unclaimedBlocks([block("b", 4, { questionIds: ["q2", "q3"] }), block("c", 2, { questionIds: ["q1"] })], plan);
     expect(fresh).toEqual([expect.objectContaining({ id: "b", questionIds: ["q3"], minutes: 2 })]);
     // A question missed in its block may come back as a retry.
-    expect(unclaimedBlocks([block("c", 2, { questionIds: ["q1"] })], plan, new Set(["q1"]))).toEqual([expect.objectContaining({ id: "c", questionIds: ["q1"] })]);
-    expect(addNextBlock(plan, [block("c", 2, { questionIds: ["q1"] })], 20, new Set(["q1"]))?.blocks.map(entry => entry.id)).toEqual(["a@10", "c@20"]);
+    const missed = claims(["a@10", "done", ["q1"]]);
+    expect(unclaimedBlocks([block("c", 2, { questionIds: ["q1"] })], plan, missed)).toEqual([expect.objectContaining({ id: "c", questionIds: ["q1"] })]);
+    expect(addNextBlock(plan, [block("c", 2, { questionIds: ["q1"] })], 20, missed)?.blocks.map(entry => entry.id)).toEqual(["a@10", "c@20"]);
     expect(addNextBlock(plan, [block("c", 2, { questionIds: ["q1"] })], 20)).toBeNull();
     expect(unclaimedBlocks([block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" })],
       { blocks: [{ ...block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" }), id: "run@1", addedAt: 1 }] })).toEqual([]);
   });
 
   it("replans open blocks for a new budget and keeps what was finished or skipped", () => {
-    const plan: DayPlanSnapshot = { ...createDayPlan([block("done", 30, { questionIds: ["d1"] }), block("skip", 10, { questionIds: ["s1"] }), block("open", 10, { questionIds: ["o1"] })], 60, "2026-12-09", 10), skipped: ["skip@10"] };
-    const statuses = new Map<string, BlockStatus>([["done@10", "done"], ["skip@10", "skipped"], ["open@10", "open"]]);
-    const next = replanDay(plan, [block("fresh", 20, { questionIds: ["o1", "f1"] }), block("again", 5, { questionIds: ["d1"] })], 90, statuses, 20);
+    const plan: DayPlanSnapshot = { ...createDayPlan([block("done", 30, { questionIds: ["d1"] }), block("skip", 10, { questionIds: ["s1"] }), block("open", 10, { questionIds: ["o1"] })], 60, "2026-12-09", 10, GUEST), skipped: ["skip@10"] };
+    const progress = claims(["done@10", "done"], ["skip@10", "skipped"], ["open@10", "open"]);
+    const next = replanDay(plan, [block("fresh", 20, { questionIds: ["o1", "f1"] }), block("again", 5, { questionIds: ["d1"] })], 90, progress, 20);
     expect(next.budget).toBe(90);
     expect(next.blocks.map(entry => entry.id)).toEqual(["done@10", "skip@10", "fresh@20"]);
     expect(next.blocks[2].questionIds).toEqual(["o1", "f1"]);
     expect(next.skipped).toEqual(["skip@10"]);
   });
 
+  it("keeps a missed question in the newest block that holds it, so a retry is offered once", () => {
+    const retryQ1 = [block("r", 2, { questionIds: ["q1"] })];
+    const plan = createDayPlan([block("a", 5, { questionIds: ["q1", "q2"] })], 60, "2026-12-09", 10, GUEST);
+    const withRetry = addNextBlock(plan, retryQ1, 20, claims(["a@10", "done", ["q1"]]))!;
+    expect(withRetry.blocks.map(entry => entry.id)).toEqual(["a@10", "r@20"]);
+    // While the retry is open, the older miss no longer frees the question.
+    const open = claims(["a@10", "done", ["q1"]], ["r@20", "open"]);
+    expect(releasedQuestions(withRetry.blocks, open)).toEqual(new Set());
+    expect(unclaimedBlocks(retryQ1, withRetry, open)).toEqual([]);
+    expect(addNextBlock(withRetry, retryQ1, 30, open)).toBeNull();
+    // Missed again in the retry, it may come back once more; a skipped retry frees nothing today.
+    expect(addNextBlock(withRetry, retryQ1, 30, claims(["a@10", "done", ["q1"]], ["r@20", "done", ["q1"]]))?.blocks.map(entry => entry.id)).toEqual(["a@10", "r@20", "r@30"]);
+    expect(unclaimedBlocks(retryQ1, withRetry, claims(["a@10", "done", ["q1"]], ["r@20", "skipped"]))).toEqual([]);
+    // A replan drops the open retry, so the miss in the block that stays frees the question for the new plan, once.
+    const replanned = replanDay(withRetry, [...retryQ1, block("n", 3, { questionIds: ["q3"] })], 60, open, 40);
+    expect(replanned.blocks.map(entry => entry.id)).toEqual(["a@10", "r@40", "n@40"]);
+    expect(replanned.blocks.filter(entry => entry.questionIds?.includes("q1") && entry.addedAt === 40)).toHaveLength(1);
+  });
+
   it("adds the most pressing block not yet in the plan, or says there is none", () => {
-    const plan = createDayPlan([block("a", 5)], 30, "2026-12-09", 10);
+    const plan = createDayPlan([block("a", 5)], 30, "2026-12-09", 10, GUEST);
     expect(addNextBlock(plan, [block("a", 5), block("b", 5)], 20)!.blocks.map(entry => entry.id)).toEqual(["a@10", "b@20"]);
     expect(addNextBlock(plan, [block("a", 5)], 20)).toBeNull();
   });
 
   it("keeps the plan for the study day on this device and refuses anything it cannot trust", () => {
-    const store = new Map<string, string>();
-    const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } };
-    const plan = { ...createDayPlan([block("a", 5)], 60, "2026-12-09", 10), skipped: ["a@10", "unknown"] };
+    const storage = memoryStorage();
+    const plan = { ...createDayPlan([block("a", 5)], 60, "2026-12-09", 10, GUEST), skipped: ["a@10", "unknown"] };
     expect(saveDayPlan(plan, storage)).toBe(true);
-    expect(readDayPlan("2026-12-09", storage)).toEqual({ ...plan, skipped: ["a@10"] });
-    expect(readDayPlan("2026-12-10", storage)).toBeNull();
-    const tampered = (patch: object) => { store.set(DAY_PLAN_KEY, JSON.stringify({ ...plan, ...patch })); return readDayPlan("2026-12-09", storage); };
+    expect([...storage.store.keys()]).toEqual([`${DAY_PLAN_PREFIX}device:invented-guest`]);
+    expect(readDayPlan("2026-12-09", GUEST, storage)).toEqual({ ...plan, skipped: ["a@10"] });
+    expect(readDayPlan("2026-12-10", GUEST, storage)).toBeNull();
+    const tampered = (patch: object) => { storage.store.set(dayPlanKey(GUEST), JSON.stringify({ ...plan, ...patch })); return readDayPlan("2026-12-09", GUEST, storage); };
     expect(tampered({ budget: 45 })).toBeNull();
     expect(tampered({ blocks: [{ ...plan.blocks[0], kind: "invented" }] })).toBeNull();
     expect(tampered({ blocks: [{ ...plan.blocks[0], questionIds: Array.from({ length: 21 }, (_, index) => `q${index}`) }] })).toBeNull();
     expect(tampered({ blocks: [{ ...plan.blocks[0], questionIds: undefined }] })).toBeNull();
-    store.set(DAY_PLAN_KEY, JSON.stringify({ ...plan, dayKey: "2026-12-01", budget: 90 }));
-    expect(lastDayBudget(storage)).toBe(90);
-    store.set(DAY_PLAN_KEY, "{not json");
-    expect(readDayPlan("2026-12-09", storage)).toBeNull();
-    expect(lastDayBudget(storage)).toBe(DEFAULT_DAY_BUDGET);
+    // A plan from an earlier build has no owner and is never read.
+    expect(tampered({ version: 1, owner: undefined })).toBeNull();
+    expect(tampered({ owner: "device" })).toBeNull();
+    storage.store.set(dayPlanKey(GUEST), "{not json");
+    expect(readDayPlan("2026-12-09", GUEST, storage)).toBeNull();
     expect(saveDayPlan(plan, { setItem: () => { throw new Error("quota"); } })).toBe(false);
   });
 
-  it("notices a saved plan from another workspace", () => {
-    const plan = createDayPlan([block("a", 5, { questionIds: ["elsewhere"] })], 60, "2026-12-09", 10);
+  it("remembers the chosen time as a device preference, apart from any plan", () => {
+    const storage = memoryStorage();
+    expect(lastDayBudget(storage)).toBe(DEFAULT_DAY_BUDGET);
+    // Saving a plan does not set the preference, and the preference holds only the number.
+    saveDayPlan(createDayPlan([block("a", 5)], 120, "2026-12-09", 10, ACCOUNT_A), storage);
+    expect(lastDayBudget(storage)).toBe(DEFAULT_DAY_BUDGET);
+    expect(saveDayBudget(90, storage)).toBe(true);
+    expect(storage.store.get(DAY_BUDGET_KEY)).toBe("90");
+    expect(lastDayBudget(storage)).toBe(90);
+    expect(saveDayBudget(45, storage)).toBe(false);
+    storage.store.set(DAY_BUDGET_KEY, "45");
+    expect(lastDayBudget(storage)).toBe(DEFAULT_DAY_BUDGET);
+    storage.store.set(DAY_BUDGET_KEY, "{not a number");
+    expect(lastDayBudget(storage)).toBe(DEFAULT_DAY_BUDGET);
+    expect(saveDayBudget(30, { setItem: () => { throw new Error("quota"); } })).toBe(false);
+    expect(lastDayBudget({ getItem: () => { throw new Error("blocked"); } })).toBe(DEFAULT_DAY_BUDGET);
+  });
+
+  it("notices a saved plan naming questions this workspace no longer holds", () => {
+    const plan = createDayPlan([block("a", 5, { questionIds: ["elsewhere"] })], 60, "2026-12-09", 10, GUEST);
     expect(planFitsRecord(plan, buildStudyRecord([question("here")], NOW))).toBe(false);
     expect(planFitsRecord(plan, buildStudyRecord([question("elsewhere")], NOW))).toBe(true);
-    expect(planFitsRecord(createDayPlan([block("c", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" })], 60, "2026-12-09", 10), buildStudyRecord([], NOW))).toBe(true);
+    expect(planFitsRecord(createDayPlan([block("c", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" })], 60, "2026-12-09", 10, GUEST), buildStudyRecord([], NOW))).toBe(true);
+  });
+});
+
+describe("a saved plan is read back only by its owner", () => {
+  // Question IDs say nothing about whose plan it is: shared collections give every owner the same ones.
+  it.each([
+    ["the same question IDs", [block("a", 5, { questionIds: ["shared-1", "shared-2"] })]],
+    ["partly the same question IDs", [block("a", 5, { questionIds: ["shared-1", "only-a"] })]],
+    ["no question IDs, only a page", [block("c", 25, { kind: "continue-course", questionIds: undefined, route: "tracker" })]],
+  ])("with %s, another owner never reads it and both plans are kept", (_label, blocks) => {
+    const storage = memoryStorage();
+    const planA = createDayPlan(blocks, 60, "2026-12-09", 10, ACCOUNT_A);
+    saveDayPlan(planA, storage);
+    for (const other of [ACCOUNT_B, GUEST, OTHER_GUEST]) expect(readDayPlan("2026-12-09", other, storage)).toBeNull();
+    const planB = createDayPlan([block("b", 5, { questionIds: ["shared-1"] })], 30, "2026-12-09", 20, ACCOUNT_B);
+    saveDayPlan(planB, storage);
+    expect(readDayPlan("2026-12-09", ACCOUNT_B, storage)).toEqual(planB);
+    expect(readDayPlan("2026-12-09", ACCOUNT_A, storage)).toEqual(planA);
+  });
+
+  it("refuses a copy whose owner does not match the place it is kept", () => {
+    const storage = memoryStorage();
+    const planA = createDayPlan([block("a", 5, { questionIds: ["shared-1"] })], 60, "2026-12-09", 10, ACCOUNT_A);
+    storage.store.set(dayPlanKey(ACCOUNT_B), JSON.stringify(planA));
+    expect(readDayPlan("2026-12-09", ACCOUNT_B, storage)).toBeNull();
+    storage.store.set(dayPlanKey(GUEST), JSON.stringify({ ...planA, owner: OTHER_GUEST }));
+    expect(readDayPlan("2026-12-09", GUEST, storage)).toBeNull();
+  });
+
+  it("keeps local profiles on one device apart, and an account's plan through a profile rename", () => {
+    const storage = memoryStorage();
+    saveDayPlan(createDayPlan([block("a", 5)], 60, "2026-12-09", 10, GUEST), storage);
+    expect(readDayPlan("2026-12-09", OTHER_GUEST, storage)).toBeNull();
+    const planA = createDayPlan([block("a", 5)], 60, "2026-12-09", 10, ACCOUNT_A);
+    saveDayPlan(planA, storage);
+    expect(readDayPlan("2026-12-09", { ...ACCOUNT_A, profileUserId: "renamed" }, storage)?.blocks).toEqual(planA.blocks);
   });
 });
 

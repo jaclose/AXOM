@@ -11,11 +11,11 @@ import { uniquePracticeQuestions } from "./exam/nextPractice";
 import { questionScope, trackerPathScope } from "./course-engine/scope";
 import { canonicalModuleKey } from "./course-engine/vocabulary";
 import { median, type AttemptEvent } from "./learning-intelligence/attempts";
-import { buildStudyRecord, countedAttemptEvents, studyDay, type StudyRecord } from "./studyRecord";
+import { buildStudyRecord, countedAttemptEvents, countedTime, studyDay, type StudyRecord } from "./studyRecord";
 import { localDateKey } from "./dailyRollover";
 import { canonicalStudyLogs } from "./targetContributions";
 import { quizPracticeLogId } from "./quizPracticeProgress";
-import { STORAGE_KEYS } from "./brand";
+import { readActiveQuiz, type QuizRecoveryOwner } from "./quizRecovery";
 
 export type StudyActionKind = "resume-run" | "sure-and-wrong" | "retry-missed" | "continue-course" | "new-questions" | "flagged";
 
@@ -64,21 +64,14 @@ export interface ActiveRun { total: number }
 
 /**
  * The only reader of browser storage here; buildStudyPlan itself stays pure.
- * An unreadable saved run is the Question Bank's to recover, so the plan
- * simply does not mention it.
+ * It reads this owner's unfinished run the way the Question Bank resumes it,
+ * so another owner's run, or a copy no owner claims, is never mentioned. An
+ * unreadable saved run is the Question Bank's to recover, so the plan simply
+ * does not mention it.
  */
-export function readActiveRun(): ActiveRun | null {
-  try {
-    const key = STORAGE_KEYS.quizActiveSession;
-    const tabRun = sessionStorage.getItem(`${key}:run-id`);
-    for (const raw of [localStorage.getItem(key), tabRun ? localStorage.getItem(`${key}:run:${tabRun}`) : null]) {
-      const value = JSON.parse(raw ?? "null") as { poolIds?: unknown } | null;
-      if (value && Array.isArray(value.poolIds) && value.poolIds.length) return { total: value.poolIds.length };
-    }
-  } catch {
-    return null;
-  }
-  return null;
+export function readActiveRun(owner: QuizRecoveryOwner | undefined): ActiveRun | null {
+  const run = readActiveQuiz(owner);
+  return run ? { total: run.poolIds.length } : null;
 }
 
 export interface StudyPlanOptions {
@@ -102,10 +95,10 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 
 interface Scoped { question: QuestionRecord; module: string; moduleKey: string; last?: AttemptEvent }
 
-/** The newest recorded touch of a tracker row: a pass event or its last update. */
-function lastTouched(item: TrackerItem): number {
-  const times = [(item.passEvents ?? []).map((event) => Date.parse(event.at)), item.passes > 0 || item.ankiPasses > 0 ? [Date.parse(item.updated)] : []]
-    .flat().filter(Number.isFinite);
+/** The newest recorded touch of a tracker row: a pass event or its last update, by the study record's time rule. */
+function lastTouched(item: TrackerItem, nowMs: number): number {
+  const times = [...(item.passEvents ?? []).map((event) => event.at), ...(item.passes > 0 || item.ankiPasses > 0 ? [item.updated] : [])]
+    .flatMap((at) => { const time = countedTime(at, nowMs); return time === undefined ? [] : [time]; });
   return times.length ? Math.max(...times) : -Infinity;
 }
 
@@ -189,8 +182,9 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
 
   // The course the learner is in is the one they last recorded work on. AXOM never guesses a schedule.
   const open = tracker.filter((item) => !item.archivedAt);
-  const latest = [...open].sort((left, right) => lastTouched(right) - lastTouched(left))[0];
-  const current = latest && Number.isFinite(lastTouched(latest)) ? trackerPathScope(latest.path) : {};
+  const touched = new Map(open.map((item) => [item, lastTouched(item, now.getTime())]));
+  const latest = [...open].sort((left, right) => touched.get(right)! - touched.get(left)!)[0];
+  const current = latest && Number.isFinite(touched.get(latest)!) ? trackerPathScope(latest.path) : {};
   const currentKey = current.module ? canonicalModuleKey(current.module) : "";
   if (current.module) {
     const untouched = open.filter((item) => item.passes === 0 && item.ankiPasses === 0
@@ -245,14 +239,15 @@ export function buildStudyPlan(state: NoctyriumState, now: Date = new Date(), ac
  */
 export function observedDay(state: NoctyriumState, dayKey: string, record: StudyRecord = buildStudyRecord(state.questions ?? [], new Date(), state.questionSets ?? [])): ObservedDay {
   const answers = studyDay(record, dayKey);
-  const onDay = (at: string): boolean => {
-    const time = Date.parse(at);
-    return Number.isFinite(time) && localDateKey(new Date(time)) === dayKey;
-  };
+  // Course passes and card reviews follow the study record's time rule: an event's latest
+  // counted time (readable, not after now, compared as an instant) decides its day.
   const latestOnDay = (entries: readonly { id: string; at: string }[]): number => {
-    const latest = new Map<string, string>();
-    for (const entry of entries) if (!latest.has(entry.id) || entry.at > latest.get(entry.id)!) latest.set(entry.id, entry.at);
-    return [...latest.values()].filter(onDay).length;
+    const latest = new Map<string, number>();
+    for (const entry of entries) {
+      const time = countedTime(entry.at, record.now);
+      if (time !== undefined && time > (latest.get(entry.id) ?? -Infinity)) latest.set(entry.id, time);
+    }
+    return [...latest.values()].filter((time) => localDateKey(new Date(time)) === dayKey).length;
   };
   const runLogs = new Set((state.quizSessions ?? []).map((session) => quizPracticeLogId(session.id)));
   let observedMinutes = 0;
