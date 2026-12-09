@@ -156,13 +156,16 @@ export function loadDayPlan(dayKey: string, owner: DayPlanOwner): Promise<DayPla
  * In the opening transaction of a page that has not moved on: removes this
  * owner's plans beyond its newest kept study days, never the day being
  * opened. Other owners' plans, and the copy an earlier build kept, are never
- * touched here.
+ * touched here. A page that moves on while the saved days are listed removes
+ * nothing; a plan it already wrote in this transaction is still saved.
  */
-function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: string): void {
+function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: string, current: () => boolean): void {
   const dayPrefix = `${dayPlanKey(owner)}:day:`;
   // The store holds a few small plans per owner, so every key is listed and this owner's days are picked out by name.
   const request = store.getAllKeys();
   request.onsuccess = () => {
+    // The owner, workspace or day may have changed while the keys were being read.
+    if (!current()) return;
     const days = [...new Set([...request.result.map(String).filter(name => name.startsWith(dayPrefix)), openedKey])].sort();
     for (const name of days.slice(0, -KEPT_PLAN_DAYS)) if (name !== openedKey) store.delete(name);
   };
@@ -198,14 +201,14 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
         const latest = parseDayPlan(storedText(request.result), dayKey, owner);
         if (latest && check.fits(latest)) {
           opening = { plan: latest, saved: true, wrote: false };
-          if (check.current()) keepNewestDays(store, owner, key);
+          if (check.current()) keepNewestDays(store, owner, key, check.current);
           return;
         }
         const earlier = parseDayPlan(storedText(single.result), dayKey, owner);
         const plan = startingPlan(earlier);
         if (!plan) {
           opening = { plan: null, saved: true, wrote: false };
-          if (check.current()) keepNewestDays(store, owner, key);
+          if (check.current()) keepNewestDays(store, owner, key, check.current);
           return;
         }
         if (!check.current()) {
@@ -217,7 +220,7 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
         if (!isReadableDayPlan(plan) || !put(store, transaction, plan, key)) return;
         // Removed with the write that carries its plan over, so one never happens without the other.
         if (plan === earlier) store.delete(dayPlanKey(owner));
-        keepNewestDays(store, owner, key);
+        keepNewestDays(store, owner, key, check.current);
         opening = { plan, saved: true, wrote: true };
       };
       return () => opening;

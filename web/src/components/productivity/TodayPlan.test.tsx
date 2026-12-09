@@ -420,6 +420,52 @@ describe("whose plan it is", () => {
     expect(waiting()).toBeTruthy();
   });
 
+  it.each(["account", "study day"] as const)("removes no saved day when the %s changes as the opening lists them, and only a current page keeps the newest seven", async change => {
+    seedRecord();
+    signIn("invented-a");
+    await openWorkspace("invented-a", useStore.getState().questions);
+    const owner = accountOwner("invented-a");
+    const opened = today();
+    const older = Array.from({ length: 9 }, (_, index) => `2026-11-${String(21 + index).padStart(2, "0")}`);
+    for (const day of older) await planStore("readwrite", store => store.put(JSON.stringify({ dayKey: day }), storedPlanKey(owner, day)));
+    // The opening lists the saved days to keep the newest seven, and the account or day changes just then.
+    const listKeys = FakeObjectStore.prototype.getAllKeys;
+    const remove = FakeObjectStore.prototype.delete;
+    let opening: IDBTransaction | null = null;
+    const removedByOpening: string[] = [];
+    const listed = vi.spyOn(FakeObjectStore.prototype, "getAllKeys").mockImplementation(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["getAllKeys"]>) {
+      const request = listKeys.apply(this, args);
+      if (this.name === DAY_PLAN_STORE && !opening) {
+        opening = this.transaction;
+        request.addEventListener("success", () => {
+          if (change === "account") setQuestionAttachmentAccount("invented-b");
+          else useStore.setState({ activeDayKey: "2026-12-10" });
+        });
+      }
+      return request;
+    } as never);
+    const removed = vi.spyOn(FakeObjectStore.prototype, "delete").mockImplementation(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["delete"]>) {
+      if (this.transaction === opening) removedByOpening.push(String(args[0]));
+      return remove.apply(this, args);
+    } as never);
+    render(<TodayPlan />);
+    await settle();
+    listed.mockRestore();
+    removed.mockRestore();
+    expect(opening).not.toBeNull();
+    expect(removedByOpening).toEqual([]);
+    const olderKeys = older.map(day => storedPlanKey(owner, day));
+    if (change === "account") {
+      // Nothing opens for an account whose workspace has not opened: every day stays, with today's plan saved before the change.
+      expect(waiting()).toBeTruthy();
+      expect(await savedPlanKeys()).toEqual([...olderKeys, storedPlanKey(owner, opened)].sort());
+    } else {
+      // The next day's page opens and keeps the newest seven days.
+      expect(await savedPlan(owner, "2026-12-10")).toMatchObject({ dayKey: "2026-12-10" });
+      expect(await savedPlanKeys()).toEqual([...olderKeys.slice(4), storedPlanKey(owner, opened), storedPlanKey(owner, "2026-12-10")].sort());
+    }
+  });
+
   it("carries on from another tab's save for the same owner and ignores other owners' saves", async () => {
     seedRecord();
     render(<TodayPlan />);

@@ -196,6 +196,32 @@ function readPlans(tab: Page) {
   }));
 }
 
+/** The study day `days` after `dayKey`, as YYYY-MM-DD. */
+function shiftDay(dayKey: string, days: number) {
+  const at = new Date(`${dayKey}T12:00:00`);
+  at.setDate(at.getDate() + days);
+  return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+}
+
+const FAIL_PLAN_SAVES = "axom.test.failPlanSaves";
+/**
+ * From now on in this tab, through reloads: while its session holds the flag, a transaction that writes a plan
+ * ends without saving anything once its write is made, as when the device runs out of room as it saves.
+ */
+function failPlanSavesWhenFlagged(tab: Page) {
+  return tab.addInitScript(flag => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      const request = put.call(this, value, key);
+      if (this.transaction.db.name === "axom-day-plan" && sessionStorage.getItem(flag)) {
+        const transaction = this.transaction;
+        request.addEventListener("success", () => transaction.abort());
+      }
+      return request;
+    };
+  }, FAIL_PLAN_SAVES);
+}
+
 /** Writes and removes plan copies in one transaction, as a tab still on the earlier build that kept one copy per owner would. */
 function writePlans(tab: Page, puts: Record<string, string>, removals: string[] = []) {
   return tab.evaluate(([entries, removed]) => new Promise<void>((resolve, reject) => {
@@ -212,9 +238,10 @@ function writePlans(tab: Page, puts: Record<string, string>, removals: string[] 
   }), [puts, removals] as const);
 }
 
-test("Plan for today keeps the copy an earlier build saved for another day, and carries one saved for today over once", async ({ page, context }) => {
+test("Plan for today keeps the copy an earlier build saved for another day, and carries one saved for today over once it can be saved", async ({ page, context }) => {
   const errors: string[] = [];
   watchErrors(page, errors);
+  await failPlanSavesWhenFlagged(page);
   await seedOnboarded(page);
   await seedMisses(page);
   await page.goto("/#productivity");
@@ -227,9 +254,7 @@ test("Plan for today keeps the copy an earlier build saved for another day, and 
   expect(Object.keys(before)).toEqual([todayKey]);
   const ownerKey = todayKey.slice(0, todayKey.indexOf(":day:"));
   const today = JSON.parse(before[todayKey]) as { dayKey: string; blocks: Array<{ id: string }>; skipped: string[] };
-  const next = new Date(`${today.dayKey}T12:00:00`);
-  next.setDate(next.getDate() + 1);
-  const tomorrow = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
+  const tomorrow = shiftDay(today.dayKey, 1);
 
   // Its one copy per owner holds tomorrow's plan with a block skipped. Opening today keeps it exactly as it was.
   const forTomorrow = JSON.stringify({ ...today, dayKey: tomorrow, skipped: [today.blocks[0].id] });
@@ -239,8 +264,16 @@ test("Plan for today keeps the copy an earlier build saved for another day, and 
   await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(0);
   expect(await readPlans(earlierBuild)).toEqual({ ...before, [ownerKey]: forTomorrow });
 
-  // Now it holds today's plan with that block skipped, and this build has no copy of today: the plan is carried over and the copy removed with it.
-  await writePlans(earlierBuild, { [ownerKey]: JSON.stringify({ ...today, skipped: [today.blocks[0].id] }) }, [todayKey]);
+  // Now it holds today's plan with that block skipped, and this build has no copy of today.
+  const forToday = JSON.stringify({ ...today, skipped: [today.blocks[0].id] });
+  await writePlans(earlierBuild, { [ownerKey]: forToday }, [todayKey]);
+  // While saving fails as the transaction ends, the page says so, and the copy stays exactly as it was with no copy of today written.
+  await page.evaluate(flag => sessionStorage.setItem(flag, "yes"), FAIL_PLAN_SAVES);
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(plan(page).getByRole("status").filter({ hasText: "This plan could not be saved on this device" })).toBeVisible();
+  expect(await readPlans(earlierBuild)).toEqual({ [ownerKey]: forToday });
+  // Once saving works again, the plan is carried over and the copy removed with it.
+  await page.evaluate(flag => sessionStorage.removeItem(flag), FAIL_PLAN_SAVES);
   await page.reload({ waitUntil: "networkidle" });
   await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
   await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(2);
@@ -251,6 +284,67 @@ test("Plan for today keeps the copy an earlier build saved for another day, and 
   await page.reload({ waitUntil: "networkidle" });
   await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
   expect(await readPlans(earlierBuild)).toEqual(after);
+  expect(errors).toEqual([]);
+});
+
+test("Plan for today removes no saved day for a page whose study day changes as it opens, and keeps the newest seven", async ({ page, context }) => {
+  const errors: string[] = [];
+  watchErrors(page, errors);
+  await seedOnboarded(page);
+  await seedMisses(page);
+  await page.goto("/#productivity");
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(3);
+  // Another tab reads and writes the plans, so nothing it does passes through this page.
+  const reader = await context.newPage();
+  await reader.goto("/version.json");
+  const saved = await readPlans(reader);
+  const [todayKey] = Object.keys(saved);
+  expect(Object.keys(saved)).toEqual([todayKey]);
+  const ownerKey = todayKey.slice(0, todayKey.indexOf(":day:"));
+  const today = JSON.parse(saved[todayKey]) as { dayKey: string };
+  const dayKeyOf = (day: string) => `${ownerKey}:day:${day}`;
+  // Nine earlier days, as a device used for weeks keeps them.
+  const older = Array.from({ length: 9 }, (_, index) => shiftDay(today.dayKey, index - 30));
+  await writePlans(reader, Object.fromEntries(older.map(day => [dayKeyOf(day), JSON.stringify({ ...today, dayKey: day })])));
+  const tomorrow = shiftDay(today.dayKey, 1);
+
+  // The next opening lists the saved days to keep the newest seven, and the page's study day changes to tomorrow just then.
+  await page.evaluate(async later => {
+    const dev = await (window as unknown as { __AXOM_DEV__: Promise<{ useStore: {
+      getState: () => { activeDayKey: string }; setState: (patch: { activeDayKey: string }) => unknown;
+    } }> }).__AXOM_DEV__;
+    const listKeys = IDBObjectStore.prototype.getAllKeys;
+    const remove = IDBObjectStore.prototype.delete;
+    const fault = { store: null as IDBObjectStore | null, listedFor: "", removed: [] as string[] };
+    (window as unknown as { planFault: typeof fault }).planFault = fault;
+    IDBObjectStore.prototype.getAllKeys = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["getAllKeys"]>) {
+      const request = listKeys.apply(this, args);
+      if (this.transaction.db.name === "axom-day-plan" && !fault.store) {
+        fault.store = this;
+        fault.listedFor = dev.useStore.getState().activeDayKey;
+        request.addEventListener("success", () => { dev.useStore.setState({ activeDayKey: later }); });
+      }
+      return request;
+    };
+    IDBObjectStore.prototype.delete = function (this: IDBObjectStore, query: IDBValidKey | IDBKeyRange) {
+      if (this === fault.store) fault.removed.push(String(query));
+      return remove.call(this, query);
+    };
+  }, tomorrow);
+  // Leaving Productivity and coming back opens today again.
+  await page.evaluate(() => { location.hash = "#dashboard"; });
+  await expect(plan(page)).toHaveCount(0);
+  await page.evaluate(() => { location.hash = "#productivity"; });
+  // Tomorrow's page then opens on its own and keeps the newest seven days.
+  await expect.poll(async () => Object.keys(await readPlans(reader)).sort())
+    .toEqual([...older.slice(4), today.dayKey, tomorrow].map(dayKeyOf).sort());
+  const fault = await page.evaluate(() => {
+    const seen = (window as unknown as { planFault: { store: IDBObjectStore | null; listedFor: string; removed: string[] } }).planFault;
+    return { listed: seen.store !== null, listedFor: seen.listedFor, removed: seen.removed };
+  });
+  // The page that moved on removed nothing; the four oldest days went with tomorrow's opening.
+  expect(fault).toEqual({ listed: true, listedFor: today.dayKey, removed: [] });
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(3);
   expect(errors).toEqual([]);
 });
 

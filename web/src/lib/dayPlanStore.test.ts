@@ -432,6 +432,46 @@ describe("a page still on an earlier study day", () => {
     await openDayPlan("2026-11-01", GUEST, { ...threeBlocks(GUEST, 40), dayKey: "2026-11-01" }, always);
     expect(await storedKeys()).toEqual([storedPlanKey(GUEST, "2026-11-01"), ...kept, ...others].sort());
   });
+
+  it.each([
+    ["a day that already has a plan", "saved"],
+    ["a day with nothing to plan", "nothing"],
+    ["a day whose plan it starts and saves", "start"],
+  ] as const)("removes no older day once the page moves on while the saved days are listed, when it opens %s", async (_, opening) => {
+    const older = Array.from({ length: 9 }, (_, index) => `2026-11-${String(21 + index).padStart(2, "0")}`);
+    for (const day of older) await keep({ ...threeBlocks(), dayKey: day });
+    await keep({ ...threeBlocks(ACCOUNT_A), dayKey: "2026-10-01" }, ACCOUNT_A);
+    await keepSingle("invented bytes an earlier build kept");
+    const start = threeBlocks(GUEST, 20);
+    if (opening === "saved") await keep(start);
+    const open = (current: () => boolean) => openDayPlan(DAY, GUEST, opening === "start" ? start : null, { ...always, current });
+    const before = await storedKeys();
+    const bytes = await Promise.all(before.map(key => rawStore("readonly", store => store.get(key))));
+    // The page moves on as the saved days are listed, before the older ones would be removed.
+    let current = true;
+    const listKeys = FakeObjectStore.prototype.getAllKeys;
+    const spy = vi.spyOn(FakeObjectStore.prototype, "getAllKeys").mockImplementation(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["getAllKeys"]>) {
+      const request = listKeys.apply(this, args);
+      request.addEventListener("success", () => { current = false; });
+      return request;
+    } as never);
+    let opened: Awaited<ReturnType<typeof openDayPlan>>;
+    try {
+      opened = await open(() => current);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(current).toBe(false);
+    // A plan saved while the page was current still counts.
+    expect(opened).toEqual(opening === "nothing" ? { plan: null, saved: true, wrote: false } : { plan: start, saved: true, wrote: opening === "start" });
+    const written = opening === "start" ? [storedPlanKey(GUEST, DAY)] : [];
+    expect(await storedKeys()).toEqual([...before, ...written].sort());
+    expect(await Promise.all(before.map(key => rawStore("readonly", store => store.get(key))))).toEqual(bytes);
+    // A page that has not moved on removes the three oldest days, and nothing else.
+    await open(() => true);
+    const removed = older.slice(0, 3).map(day => storedPlanKey(GUEST, day));
+    expect(await storedKeys()).toEqual([...before, ...written].filter(key => !removed.includes(key)).sort());
+  });
 });
 
 describe("when local storage cannot be reached", () => {

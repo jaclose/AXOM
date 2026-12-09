@@ -100,7 +100,9 @@ database kept, when it is that day's and fits, or else from local storage, where
 versions kept it and which is never changed. That single copy is removed only in the
 transaction that saves its plan as its day's copy; one for another day, one that does not
 fit and one whose day already has a copy that fits are kept as they are. A page that has
-moved on to another owner or day changes nothing, not even the removal of old days. When
+moved on to another owner or day changes nothing, not even the removal of old days, also
+when it moves on while its opening lists the saved days; a plan it saved before that stays
+saved. When
 the site's local storage cannot be reached at all, the plan still opens and saves, and
 the chosen time is simply not remembered. Local safety backups do not hold this database; a
 lost plan is drawn again from the study record.
