@@ -4,16 +4,22 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { AcademicBatchJob, AcademicBatchOutcome } from "../../lib/academicLibrary/batch";
 import type { AcademicUpload } from "../../lib/academicLibrary/upload";
 import { bank, library } from "../../lib/academicLibrary/publicationFixture.testing";
+import { FILING_DECISIONS_FORMAT, FILING_PROPOSALS_FORMAT } from "../../lib/academicLibrary/filingDecisions";
 import { MI_NMI_DECISION_FORMAT } from "../../lib/academicLibrary/miNmiCorrection";
 import { sha256 } from "../../lib/question-content/assets";
 import { AcademicLibraryPublisher } from "./AcademicLibraryPublisher";
 
-const mocks = vi.hoisted(() => ({ share: vi.fn(), batch: vi.fn(), folder: vi.fn() }));
+const mocks = vi.hoisted(() => ({ share: vi.fn(), batch: vi.fn(), folder: vi.fn(), accountId: "owner-1", generation: 0 }));
 vi.mock("../../lib/account/accountStore", () => ({
-  useAccount: (select: (state: { user: { id: string } }) => unknown) => select({ user: { id: "owner-1" } }),
+  useAccount: (select: (state: { user: { id: string } }) => unknown) => select({ user: { id: mocks.accountId } }),
 }));
 vi.mock("../../lib/academicLibrary/accountScope", () => ({
-  academicAccountScope: () => ({ key: "owner-1", assertCurrent: () => {}, dispose: () => {} }),
+  academicAccountScope: (id: string) => {
+    const generation = mocks.generation;
+    return { key: id, assertCurrent: () => {
+      if (mocks.accountId !== id || mocks.generation !== generation) throw new Error("The account changed.");
+    }, dispose: () => {} };
+  },
 }));
 vi.mock("../../lib/academicLibrary/client", () => ({
   shareAcademicCourses: (...args: unknown[]) => mocks.share(...args),
@@ -63,6 +69,8 @@ async function chooseLibrary(container: HTMLElement) {
 describe("publishing a prepared library", () => {
   let fixture: Awaited<ReturnType<typeof library>>;
   beforeEach(async () => {
+    mocks.accountId = "owner-1";
+    mocks.generation = 0;
     fixture = await library();
     mocks.folder.mockReturnValue(fixture.read);
     mocks.share.mockImplementation(async (ids: string[]) =>
@@ -157,6 +165,73 @@ describe("publishing a prepared library", () => {
     expect(mocks.share).not.toHaveBeenCalled();
   });
 
+  it("rejects malformed worksheet and decisions before replacing the selected filing", async () => {
+    const source = fixture.catalog.sources.find(row => row.name === "unfiled-pq.pdf")!;
+    const catalogSha256 = (await sha256(fixture.files.get("catalog.json")!)).slice(7);
+    const entry = { sourceId: source.id, sourceChecksum: source.checksum,
+      bankSha256: (await sha256(fixture.files.get(source.bankFile!)!)).slice(7) };
+    const worksheet = { format: FILING_PROPOSALS_FORMAT, schemaVersion: 1, catalogSha256,
+      sources: [{ ...entry, bankFile: source.bankFile, originalFile: source.originalFile,
+        proposedTerm: "Term 4", proposedModule: "NCRS" }] };
+    const decision = { format: FILING_DECISIONS_FORMAT, schemaVersion: 2, catalogSha256, sourceCount: 1,
+      exportedAtUtc: "2026-11-01T00:00:00Z", decisions: [{ ...entry, action: "correct", term: "Term 4",
+        module: "NCRS", note: "Reviewed synthetic source", decidedAtUtc: "2026-11-01T00:00:00Z" }] };
+    const rawFile = (value: unknown, name: string, marker?: string) => {
+      const text = JSON.stringify(value);
+      const bytes = new TextEncoder().encode(text);
+      if (marker) {
+        const offset = text.indexOf(marker);
+        if (offset < 0) throw new Error("Synthetic marker missing");
+        bytes[offset] = 0x80;
+      }
+      return { name, arrayBuffer: async () => bytes.buffer, text: async () => new TextDecoder().decode(bytes) };
+    };
+    const before = new Map([...fixture.files].map(([name, bytes]) => [name, bytes.slice()]));
+    const { container } = render(<AcademicLibraryPublisher onPublished={vi.fn()} />);
+    await chooseLibrary(container);
+    const worksheetInput = container.querySelector<HTMLInputElement>('input[aria-label="Unfiled review worksheet"]')!;
+    const decisionInput = container.querySelector<HTMLInputElement>('input[aria-label="Filing decisions file"]')!;
+    fireEvent.change(worksheetInput, { target: { files: [rawFile(worksheet, "bad.json", "NCRS")] } });
+    expect(await screen.findByText(/Invalid UTF-8/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Add filing decisions" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(worksheetInput, { target: { files: [rawFile(worksheet, "valid.json")] } });
+    expect(await screen.findByRole("button", { name: "Worksheet: valid.json" })).toBeTruthy();
+    fireEvent.change(worksheetInput, { target: { files: [rawFile(worksheet, "bad.json", "NCRS")] } });
+    expect(await screen.findByText(/Invalid UTF-8/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Worksheet: valid.json" })).toBeTruthy();
+    fireEvent.change(decisionInput, { target: { files: [rawFile(decision, "bad-decision.json", "Reviewed synthetic source")] } });
+    expect(await screen.findByText(/Invalid UTF-8/)).toBeTruthy();
+    expect(screen.queryByText(/1 source filed as you decided/)).toBeNull();
+    expect(mocks.batch).not.toHaveBeenCalled();
+    expect(mocks.share).not.toHaveBeenCalled();
+    fireEvent.change(decisionInput, { target: { files: [rawFile(decision, "valid-decision.json")] } });
+    expect(await screen.findByText(/1 source filed as you decided/)).toBeTruthy();
+    expect(fixture.files).toEqual(before);
+  });
+
+  it("does not adopt a worksheet from a previous account generation", async () => {
+    const worksheet = { format: FILING_PROPOSALS_FORMAT, schemaVersion: 1,
+      catalogSha256: (await sha256(fixture.files.get("catalog.json")!)).slice(7), sources: [] };
+    const bytes = new TextEncoder().encode(JSON.stringify(worksheet));
+    let complete!: (bytes: ArrayBuffer) => void;
+    const file = { name: "delayed.json", arrayBuffer: () => new Promise<ArrayBuffer>(resolve => { complete = resolve; }),
+      text: async () => JSON.stringify(worksheet) };
+    const onPublished = vi.fn();
+    const { container, rerender } = render(<AcademicLibraryPublisher onPublished={onPublished} />);
+    await chooseLibrary(container);
+    fireEvent.change(container.querySelector('input[aria-label="Unfiled review worksheet"]')!, { target: { files: [file] } });
+    mocks.accountId = "owner-2"; mocks.generation += 1;
+    rerender(<AcademicLibraryPublisher onPublished={onPublished} />);
+    mocks.accountId = "owner-1"; mocks.generation += 1;
+    rerender(<AcademicLibraryPublisher onPublished={onPublished} />);
+    complete(bytes.buffer);
+    expect(await screen.findByText(/The account changed/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Worksheet: delayed.json" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Add filing decisions" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.batch).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+  });
+
   it("applies and removes the exact MI to NMI decision through the publisher control", async () => {
     const original = new TextEncoder().encode("%PDF-1.4 synthetic MI source");
     const checksum = (await sha256(original)).slice(7);
@@ -179,7 +254,21 @@ describe("publishing a prepared library", () => {
     await chooseLibrary(container);
     expect(screen.getByRole("button", { name: "Add MI to NMI decision" })).toBeTruthy();
     const input = container.querySelector<HTMLInputElement>('input[aria-label="MI to NMI decision file"]')!;
-    fireEvent.change(input, { target: { files: [{ text: async () => JSON.stringify(decision) }] } });
+    const valid = new TextEncoder().encode(JSON.stringify(decision));
+    const malformed = valid.slice();
+    malformed[JSON.stringify(decision).indexOf("MI belongs")] = 0x80;
+    const selectedFile = (bytes: Uint8Array) => ({
+      name: "decision.json",
+      arrayBuffer: async () => Uint8Array.from(bytes).buffer,
+      text: async () => new TextDecoder().decode(bytes),
+    });
+    fireEvent.change(input, { target: { files: [selectedFile(malformed)] } });
+    expect(await screen.findByText(/Invalid UTF-8/)).toBeTruthy();
+    expect(screen.getByText("MI")).toBeTruthy();
+    expect(screen.queryByText("NMI")).toBeNull();
+    expect(mocks.batch).not.toHaveBeenCalled();
+    expect(mocks.share).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { files: [selectedFile(valid)] } });
     expect(await screen.findByText(/1 MI source verified and placed under Term 5 NMI/)).toBeTruthy();
     expect(screen.getByText("NMI")).toBeTruthy();
     expect(screen.queryByText("MI")).toBeNull();
@@ -188,7 +277,7 @@ describe("publishing a prepared library", () => {
     expect(mocks.batch).not.toHaveBeenCalled();
   });
 
-  it("explains when a bank's unsupported original stays on this device", async () => {
+  it("explains an omitted bank original without claiming its local availability", async () => {
     const bankSource = fixture.catalog.sources.find(source => source.name === "goer-pq.pdf")!;
     const original = bankSource.originalFile!;
     bankSource.originalFile = original.replace(/\.pdf$/, ".pptx");
@@ -200,7 +289,7 @@ describe("publishing a prepared library", () => {
     fireEvent.click(screen.getByRole("button", { name: /Check 2 courses/ }));
     const goer = screen.getByText("GOER").closest("article")!;
     expect(await within(goer).findByText("Ready to publish")).toBeTruthy();
-    expect(within(goer).getByText(/1 source file will stay on this device because the file type or course size limit prevents upload/)).toBeTruthy();
+    expect(within(goer).getByText(/1 source file will not be uploaded because the file type or course size limit prevents upload\. Availability of these omitted files has not been verified/)).toBeTruthy();
     expect(mocks.batch).not.toHaveBeenCalled();
   });
 
