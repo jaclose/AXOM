@@ -107,6 +107,20 @@ describe("Plan for today and backups", () => {
     expect(localStorage.getItem(DAY_BUDGET_KEY)).toBe("30");
     expect(await loadDayPlan(DAY, GUEST)).toEqual(thisBuild);
   });
+
+  const savedInstead: [string, (text: string) => string | null][] = [
+    ["is never saved", () => null],
+    ["is saved as another workspace", text => text.replace(NEWER_LEARNER, "Invented other learner")],
+  ];
+  it.each(savedInstead)("cannot set up the restore cases when the newer workspace %s", async (_, saved) => {
+    const save = localVaultStorage.setItem;
+    vi.spyOn(localVaultStorage, "setItem").mockImplementation(async (name, text) => {
+      if (!text.includes(NEWER_LEARNER)) return save(name, text);
+      const instead = saved(text);
+      if (instead !== null) await save(name, instead);
+    });
+    await expect(snapshotThenMoveOn()).rejects.toThrow();
+  });
 });
 
 const SNAPSHOT_LEARNER = "Invented learner in the snapshot";
@@ -114,18 +128,31 @@ const NEWER_LEARNER = "Invented newer learner";
 
 /**
  * Takes a safety snapshot of a workspace, then moves the device on: a newer
- * workspace, the earlier build's copy gone and a new time budget.
+ * workspace, the earlier build's copy gone and a new time budget. It checks
+ * each workspace reached the vault and that the snapshot holds the first one
+ * only, so the restore cases cannot pass on a device that never moved on.
  */
 async function snapshotThenMoveOn(): Promise<string> {
-  const workspace = (name: string) => {
-    const state = makeSeed();
-    state.profile = { ...state.profile, name };
-    return JSON.stringify({ state, version: SCHEMA_VERSION });
-  };
-  await localVaultStorage.setItem(STORAGE_KEYS.persistedState, workspace(SNAPSHOT_LEARNER));
-  const key = (await createLocalBackup(SCHEMA_VERSION))!;
-  await localVaultStorage.setItem(STORAGE_KEYS.persistedState, workspace(NEWER_LEARNER));
+  await writeWorkspace(SNAPSHOT_LEARNER);
+  const key = await createLocalBackup(SCHEMA_VERSION);
+  expect(key).toEqual(expect.stringMatching(/\S/));
+  const snapshot = JSON.stringify(await readLocalBackup(key!));
+  expect(snapshot).toContain(SNAPSHOT_LEARNER);
+  expect(snapshot).not.toContain(NEWER_LEARNER);
+  await writeWorkspace(NEWER_LEARNER);
   localStorage.removeItem(dayPlanKey(GUEST));
   localStorage.setItem(DAY_BUDGET_KEY, "30");
-  return key;
+  return key!;
+}
+
+/** Saves a workspace for this learner, then checks no vault write failed since and the vault reads back the same text. */
+async function writeWorkspace(name: string): Promise<void> {
+  const state = makeSeed();
+  state.profile = { ...state.profile, name };
+  const text = JSON.stringify({ state, version: SCHEMA_VERSION });
+  const checkpoint = localVault.getVaultWriteCheckpoint();
+  await localVaultStorage.setItem(STORAGE_KEYS.persistedState, text);
+  await localVault.flushLocalVaultWrites();
+  localVault.assertVaultWritesSince(checkpoint);
+  expect(await localVaultStorage.getItem(STORAGE_KEYS.persistedState)).toBe(text);
 }
