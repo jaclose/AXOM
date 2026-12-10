@@ -30,14 +30,24 @@ export function enrichPublicQuestionSetVisualTags(
 ): SharedQuestionSetSnapshot {
   const setTags = [...snapshot.tags];
   const questions = snapshot.questions.map(question => {
-    const plan = planMedicalVisual(question);
+    // Public visual hints can appear before an answer is revealed. Topic,
+    // category, system and authored tags may encode the correct answer even
+    // when the question stem does not. Derive NEW hint tags only from stem
+    // vocabulary the learner already sees; preserve author tags unchanged.
+    const plan = planMedicalVisual({ stem: question.stem, tags: [] });
     if (plan.kind === "none") return question;
 
     const tags = [...question.tags];
     const intent = `${INTENT_PREFIX}${plan.kind}`;
     appendBoundedTag(tags, intent);
     appendBoundedTag(setTags, intent);
-    for (const keyword of plan.keywords) appendBoundedTag(tags, `${KEYWORD_PREFIX}${keyword}`);
+    for (const keyword of plan.keywords) {
+      const hint = `${KEYWORD_PREFIX}${keyword}`;
+      appendBoundedTag(tags, hint);
+      // The live library searches entry-level tags, not per-question tags.
+      // Make stem-derived keywords discoverable without exposing answer metadata.
+      appendBoundedTag(setTags, hint);
+    }
 
     return { ...question, tags };
   });

@@ -35,8 +35,23 @@ describe("community visual intent publication", () => {
     expect(result.questions[0].tags).toContain("visual:keyword:brachial plexus");
     expect(result.questions[1].tags).toContain("visual:intent:gross-pathology-specimen");
     expect(result.tags).toContain("visual:intent:anatomical-schematic");
+    // list_question_set_library searches snapshot.tags projected to entry tags.
+    expect(result.tags).toContain("visual:keyword:brachial plexus");
     expect(result.tags).toContain("visual:intent:gross-pathology-specimen");
     expect(JSON.stringify(result)).not.toMatch(/assetId|sourceDocumentId|rightsReviewed/);
+    expect(() => validateShare(result)).not.toThrow();
+  });
+
+  it("indexes a repeated stem-derived keyword once at the set level without touching original questions", () => {
+    const recurring: SharedQuestionSetSnapshot = {
+      ...original,
+      questions: [original.questions[0], { ...original.questions[0], id: "shared-question-2" }],
+    };
+    const result = enrichPublicQuestionSetVisualTags(recurring);
+    expect(result.tags.filter(tag => tag === "visual:keyword:brachial plexus")).toHaveLength(1);
+    expect(result.questions[0].tags).toContain("visual:keyword:brachial plexus");
+    expect(result.questions[1].tags).toContain("visual:keyword:brachial plexus");
+    expect(recurring.tags).toEqual(["reviewed"]);
     expect(() => validateShare(result)).not.toThrow();
   });
 
@@ -71,5 +86,37 @@ describe("community visual intent publication", () => {
     const source = { ...original, questions: [{ ...original.questions[0], topic }] };
     const result = enrichPublicQuestionSetVisualTags(source);
     expect(result.questions[0].tags.some(tag => tag.startsWith("visual:keyword:") && tag.includes("aaa"))).toBe(false);
+  });
+
+  it("never derives a new public keyword from an answer-bearing topic", () => {
+    const source = { ...original, orderedQuestionIds: ["shared-question-1"], questions: [{
+      ...original.questions[0],
+      stem: "In a brachial plexus lesion, which nerve supplies the deltoid?",
+      topic: "Axillary nerve", category: "Anatomy", tags: ["reviewed"],
+    }] };
+    const result = enrichPublicQuestionSetVisualTags(source);
+    expect(result.questions[0].tags).toContain("visual:intent:anatomical-schematic");
+    expect(result.questions[0].tags).toContain("visual:keyword:brachial plexus");
+    // The topic names the correct choice, but the stem does not. Never add
+    // that answer to pre-answer discovery metadata as a generated keyword.
+    expect(result.questions[0].tags).not.toContain("visual:keyword:axillary nerve");
+    expect(result.tags).not.toContain("visual:keyword:axillary nerve");
+    expect(result.questions[0].topic).toBe("Axillary nerve");
+    expect(result.questions[0].correctKey).toBe("A");
+    expect(source.questions[0].tags).toEqual(["reviewed"]);
+    expect(() => validateShare(result)).not.toThrow();
+  });
+
+  it("does not infer a new visual intent from answer-bearing topic or metadata alone", () => {
+    const source = { ...original, orderedQuestionIds: ["shared-question-1"], questions: [{
+      ...original.questions[0],
+      stem: "A patient presents with a painless mass. Which diagnosis is most likely?",
+      topic: "Neoplasm", category: "Pathology", tags: ["reviewed"],
+    }] };
+    const result = enrichPublicQuestionSetVisualTags(source);
+    expect(result.questions[0].tags).toEqual(["reviewed"]);
+    expect(result.tags).toEqual(["reviewed"]);
+    expect(result.questions[0].correctKey).toBe("A");
+    expect(() => validateShare(result)).not.toThrow();
   });
 });

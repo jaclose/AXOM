@@ -8,7 +8,9 @@ const library = vi.hoisted(() => ({
   loadPendingQuestionSetReviewPreview: vi.fn(),
   reviewQuestionSetSubmission: vi.fn(),
 }));
-vi.mock("../../lib/sharing/questionSetLibrary", () => library);
+vi.mock("../../lib/sharing/questionSetLibrary", async importOriginal => ({
+  ...await importOriginal<typeof import("../../lib/sharing/questionSetLibrary")>(), ...library,
+}));
 vi.mock("../../lib/academicLibrary/client", () => ({ isAcademicReviewer: vi.fn(async () => true) }));
 
 import { QuestionSetLibraryReviewQueue } from "./QuestionSetLibraryReviewQueue";
@@ -21,7 +23,7 @@ const preview = {
   id: "submission-1", contentDigest: "digest", status: "pending", reviewRevision: 1,
   snapshot: {
     shareFormatVersion: 1, title: "Synthetic set", tags: [], orderedQuestionIds: ["q1"], createdAt: "2026-11-28T12:00:00.000Z",
-    copyrightNotice: "Synthetic", questions: [{ id: "q1", stem: "Which synthetic option is right?", options: [{ key: "A", text: "Alpha" }, { key: "B", text: "Beta" }], correctKey: "B", citation: "Synthetic" }],
+    copyrightNotice: "Synthetic", questions: [{ id: "q1", stem: "Which synthetic option is right?", options: [{ key: "A", text: "Alpha" }, { key: "B", text: "Beta" }], correctKey: "B", citation: "Synthetic", explanation: "Beta is correct according to the synthetic fixture; Alpha is intentionally incorrect." }],
   },
 } as unknown as LibraryQuestionSetPreview;
 
