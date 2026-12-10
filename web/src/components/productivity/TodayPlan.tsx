@@ -7,7 +7,7 @@ import { buildStudyRecord } from "../../lib/studyRecord";
 import { observedDay, readActiveRun, type ObservedDay } from "../../lib/studyPlan";
 import {
   addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, canStartBlock, courseRows, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
-  lastDayBudget, MAX_SAVED_DAY_BLOCKS, MIN_TIMED_ANSWERS, planFitsRecord, planIsFull, replanDay, saveDayBudget, trackerPassesSince, unclaimedBlocks,
+  lastDayBudget, MAX_SAVED_DAY_BLOCKS, MIN_TIMED_ANSWERS, newDayPlanOperationId, planFitsRecord, planIsFull, replanDay, saveDayBudget, trackerPassesSince, unclaimedBlocks,
   type BlockProgress, type DayPlanEdit, type DayPlanOwner, type DayPlanSnapshot, type PlannedBlock,
 } from "../../lib/dayPlan";
 import { DayPlanSession, type DayPlanView } from "../../lib/dayPlanStore";
@@ -125,7 +125,7 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const usable = view.plan && view.plan.dayKey === dayKey && fits(view.plan) ? view.plan : null;
   // No plan for this owner today, or one naming questions this workspace no longer holds, starts a fresh plan at the last chosen time.
   const startingPlan = useMemo(() => !holder || usable || !candidates.length ? null
-    : createDayPlan(candidates, lastDayBudget(), dayKey, Date.now(), holder.owner), [holder, usable, candidates, dayKey]);
+    : createDayPlan(candidates, lastDayBudget(), dayKey, Date.now(), holder.owner, newDayPlanOperationId()), [holder, usable, candidates, dayKey]);
   useEffect(() => {
     // Opening reads the saved copy and saves the fresh plan only when no copy that fits is there, in one transaction.
     if (live && !(view.ready && (usable || !startingPlan))) live.open(startingPlan, fits);
@@ -164,16 +164,19 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
     if (!plan || budget === plan.budget) return;
     setError("");
     const at = Date.now();
-    if (persist(base => replanDay(base, candidates, budget, progressFor(base), at))) saveDayBudget(budget);
+    const operationId = newDayPlanOperationId();
+    if (persist(base => replanDay(base, candidates, budget, progressFor(base), at, operationId))) saveDayBudget(budget);
   }
   function replan() {
     setError("");
     const at = Date.now();
-    persist(base => replanDay(base, candidates, base.budget, progressFor(base), at));
+    const operationId = newDayPlanOperationId();
+    persist(base => replanDay(base, candidates, base.budget, progressFor(base), at, operationId));
   }
   function addNext() {
     const at = Date.now();
-    persist(base => addNextBlock(base, candidates, at, progressFor(base)));
+    const operationId = newDayPlanOperationId();
+    persist(base => addNextBlock(base, candidates, at, progressFor(base), operationId));
   }
   function start(block: PlannedBlock, entry: BlockProgress) {
     setError("");

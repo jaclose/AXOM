@@ -462,3 +462,34 @@ describe("changes made on a plan", () => {
     expect(replayChanges(plan, [])).toBeNull();
   });
 });
+
+describe("operation identity across identical timestamps", () => {
+  const DAY = "2026-12-09";
+  it("does not conflate two additions from the same action in the same millisecond", () => {
+    const base = createDayPlan([], 60, DAY, 10, GUEST);
+    const first = addNextBlock(base, [block("action", 5, { questionIds: ["x"] })], 10, new Map(), "op-a")!;
+    const second = addNextBlock(first, [block("action", 5, { questionIds: ["y"] })], 10, new Map(), "op-b")!;
+    expect(new Set(second.blocks.map(b => b.id)).size).toBe(2);
+    const read = parseDayPlan(JSON.stringify({...second, skipped: [second.blocks[0].id]}), DAY, GUEST)!;
+    const record = buildStudyRecord([question("x"), question("y")], NOW);
+    expect(read.blocks.map(b => blockProgress(b, record, context({skipped: new Set(read.skipped)})).status)).toEqual(["skipped", "open"]);
+  });
+  it("does not reuse an open block identity when replanning in the same millisecond", () => {
+    const candidates = [block("action", 5)];
+    const base = createDayPlan(candidates, 60, DAY, 10, GUEST, "op-a");
+    const next = replanDay(base, candidates, 60, new Map(), 10, "op-b");
+    expect(next.blocks[0].id).not.toBe(base.blocks[0].id);
+    expect(next.blocks[0].addedAt).toBe(10);
+  });
+  it("keeps candidate identity across rebase and handles duplicate candidate action IDs", () => {
+    const candidates = [block("action", 5, {questionIds: ["x"]}), block("action", 5, {questionIds: ["y"]})];
+    const base = createDayPlan([], 60, DAY, 10, GUEST);
+    const before = createDayPlan(candidates, 60, DAY, 10, GUEST, "op");
+    expect(new Set(before.blocks.map(b => b.id)).size).toBe(2);
+    const other = addNextBlock(base, [candidates[0]], 10, new Map(), "other")!;
+    const rebased = addNextBlock(other, candidates, 10, new Map(), "op")!;
+    expect(rebased.blocks[1].id).toBe(before.blocks[1].id);
+    expect(rebased.blocks[1].questionIds).toEqual(["y"]);
+    expect(addNextBlock(other, candidates, 10, new Map(), "op")).toEqual(rebased);
+  });
+});

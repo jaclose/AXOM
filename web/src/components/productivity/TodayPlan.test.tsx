@@ -916,3 +916,56 @@ describe("two tabs, a full day and a plan that cannot be saved", () => {
     expect(screen.queryByRole("button", { name: "Add the next block" })).toBeNull();
   });
 });
+
+describe("same-millisecond identity across mounted tabs", () => {
+  it("does not let a stale tab skip a newly replanned block with the old identity", async () => {
+    vi.stubGlobal("BroadcastChannel", undefined);
+    seedRecord();
+    render(<><TodayPlan /><TodayPlan /></>);
+    await settle();
+    const before = await savedPlan();
+    const [tabA, tabB] = screen.getAllByRole("region", {name: "Plan for today"});
+    fireEvent.click(within(tabA).getByRole("button", {name: "Replan from your record now"}));
+    await settle();
+    const replaced = await savedPlan();
+    fireEvent.click(within(tabB).getByRole("button", {name: /^Skip for today: Recheck/}));
+    await settle();
+    expect((await savedPlan()).skipped).toEqual([]);
+    expect(replaced.blocks[0].id).not.toBe(before.blocks[0].id);
+    cleanup();
+    render(<TodayPlan />);
+    await settle();
+    expect((await savedPlan()).blocks[0].id).toBe(replaced.blocks[0].id);
+    expect(screen.queryByText("Skipped for today")).toBeNull();
+  });
+});
+
+
+describe("operation identity on failed-save recovery", () => {
+  it("keeps a skip made against a failed replan when the draft is replayed and saved", async () => {
+    seedRecord();
+    render(<TodayPlan />);
+    await settle();
+    const original = await savedRaw();
+    const refuse = vi.spyOn(FakeObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      if (this.name === DAY_PLAN_STORE) throw new DOMException("Invented quota", "QuotaExceededError");
+      return browserPut.call(this, value, key);
+    });
+    try {
+      await press(screen.getByRole("button", {name: "Replan from your record now"}));
+      await press(screen.getByRole("button", {name: /^Skip for today: Recheck/}));
+      expect(screen.getAllByText("Skipped for today")).toHaveLength(1);
+      expect(await savedRaw()).toBe(original);
+    } finally {
+      refuse.mockRestore();
+    }
+    await press(screen.getByRole("button", {name: "Try saving again"}));
+    const recovered = await savedPlan();
+    expect(recovered.blocks[0].id).not.toBe(JSON.parse(String(original)).blocks[0].id);
+    expect(recovered.skipped).toEqual([recovered.blocks[0].id]);
+    cleanup();
+    render(<TodayPlan />);
+    await settle();
+    expect(screen.getAllByText("Skipped for today")).toHaveLength(1);
+  });
+});

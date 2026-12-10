@@ -7,6 +7,7 @@ import { STORAGE_KEYS } from "./brand";
 import { createDayPlan, DAY_BUDGET_KEY, DAY_PLAN_PREFIX, dayPlanKey, type DayBlock, type DayPlanOwner } from "./dayPlan";
 import { DAY_PLAN_DB, loadDayPlan, openDayPlan, type DayPlanCheck } from "./dayPlanStore";
 import { createLocalBackup, readLocalBackup, resetLocalBackupRuntimeForTests } from "./localBackup";
+import * as localVault from "./localVault";
 import { localVaultStorage, resetLocalVaultRuntimeForTests } from "./localVault";
 import { makeSeed, SCHEMA_VERSION } from "./seed";
 import { restoreLocalWorkspaceBackup } from "./storageRecovery";
@@ -72,20 +73,59 @@ describe("Plan for today and backups", () => {
   });
 
   it("is never copied from its own database into a local safety backup, and a restore puts back only the workspace", async () => {
-    await localVaultStorage.setItem(STORAGE_KEYS.persistedState, JSON.stringify({ state: makeSeed(), version: SCHEMA_VERSION }));
-    const key = (await createLocalBackup(SCHEMA_VERSION))!;
+    const key = await snapshotThenMoveOn();
     const snapshot = await readLocalBackup(key);
     expect(snapshot?.indexedDb?.dbName).toBe(STORAGE_KEYS.vaultDb);
     expect(JSON.stringify(snapshot)).not.toContain("plan-from-this-build");
     // A safety backup copies this device's local storage as it is, so it holds the copy an earlier build left there.
     expect(snapshot?.localStorage[dayPlanKey(GUEST)]).toBe(earlierBuild);
     expect(snapshot?.localStorage[DAY_BUDGET_KEY]).toBe("45");
-    // Restoring it puts back the workspace alone: that copy is not put back, and this build's plan is not touched.
-    localStorage.removeItem(dayPlanKey(GUEST));
-    localStorage.removeItem(DAY_BUDGET_KEY);
-    await restoreLocalWorkspaceBackup(key);
+    // Restoring it puts back the snapshot's workspace over the newer one, and the vault reads it back.
+    const restored = await restoreLocalWorkspaceBackup(key);
+    expect(restored.state.profile.name).toBe(SNAPSHOT_LEARNER);
+    const vault = await localVaultStorage.getItem(STORAGE_KEYS.persistedState);
+    expect(vault).toBe(JSON.stringify({ state: restored.state, version: SCHEMA_VERSION }));
+    expect(vault).toContain(SNAPSHOT_LEARNER);
+    expect(vault).not.toContain(NEWER_LEARNER);
+    // It puts back nothing else: not the earlier copy, not the old budget, and this build's plan is not touched.
     expect(localStorage.getItem(dayPlanKey(GUEST))).toBeNull();
-    expect(localStorage.getItem(DAY_BUDGET_KEY)).toBeNull();
+    expect(localStorage.getItem(DAY_BUDGET_KEY)).toBe("30");
+    expect(await loadDayPlan(DAY, GUEST)).toEqual(thisBuild);
+  });
+
+  it("keeps the snapshot, this build's plan and the local keys when a restore fails", async () => {
+    const key = await snapshotThenMoveOn();
+    const before = await readLocalBackup(key);
+    const newerVault = await localVaultStorage.getItem(STORAGE_KEYS.persistedState);
+    // The write is skipped, so the vault never reads back the snapshot's workspace.
+    vi.spyOn(localVault, "replaceLocalVaultItem").mockResolvedValue(undefined);
+    await expect(restoreLocalWorkspaceBackup(key)).rejects.toThrow(/could not verify the restored workspace/i);
+    // This shows what a refused restore leaves, not that a partial write would be rolled back.
+    expect(await readLocalBackup(key)).toEqual(before);
+    expect(await localVaultStorage.getItem(STORAGE_KEYS.persistedState)).toBe(newerVault);
+    expect(localStorage.getItem(dayPlanKey(GUEST))).toBeNull();
+    expect(localStorage.getItem(DAY_BUDGET_KEY)).toBe("30");
     expect(await loadDayPlan(DAY, GUEST)).toEqual(thisBuild);
   });
 });
+
+const SNAPSHOT_LEARNER = "Invented learner in the snapshot";
+const NEWER_LEARNER = "Invented newer learner";
+
+/**
+ * Takes a safety snapshot of a workspace, then moves the device on: a newer
+ * workspace, the earlier build's copy gone and a new time budget.
+ */
+async function snapshotThenMoveOn(): Promise<string> {
+  const workspace = (name: string) => {
+    const state = makeSeed();
+    state.profile = { ...state.profile, name };
+    return JSON.stringify({ state, version: SCHEMA_VERSION });
+  };
+  await localVaultStorage.setItem(STORAGE_KEYS.persistedState, workspace(SNAPSHOT_LEARNER));
+  const key = (await createLocalBackup(SCHEMA_VERSION))!;
+  await localVaultStorage.setItem(STORAGE_KEYS.persistedState, workspace(NEWER_LEARNER));
+  localStorage.removeItem(dayPlanKey(GUEST));
+  localStorage.setItem(DAY_BUDGET_KEY, "30");
+  return key;
+}

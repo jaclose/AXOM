@@ -74,7 +74,14 @@ offers only ready questions, and a block with none is passed over for the next s
 (`blockProgress`, `canStartBlock`). A question waits in one
 block at a time and comes back the same day only as a retry after a miss in the newest
 block holding it (`releasedQuestions`), so each miss offers one retry; blocks can be
-skipped and put back, and more waits behind "Add the next block". A day keeps at most 24
+skipped and put back, and more waits behind "Add the next block". Each press that makes
+blocks (a fresh plan, a replan, a new time or the next block) takes a random token, and
+each block it makes is named by that token and its place in the list the press read
+(`newDayPlanOperationId`). No two blocks share an id, even when two tabs press in the same
+millisecond or the browser rounds its clock, so a skip from a tab that missed a replan
+never lands on the replan's new blocks; the press made again on a newer copy names its
+blocks the same way. Blocks saved earlier keep the ids they were saved with (the
+candidate and the time), and two of those that share one are left as they are. A day keeps at most 24
 blocks (`MAX_SAVED_DAY_BLOCKS`), the reader's own limit: adding and replanning stop
 there, finished and skipped blocks are never dropped to make room, and the panel says
 the plan is full. Opening the plan and every change are each one database transaction

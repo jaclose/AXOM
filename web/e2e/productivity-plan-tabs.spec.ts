@@ -136,6 +136,72 @@ test("Plan for today keeps both changes when two tabs press at the same instant"
   expect(errors).toEqual([]);
 });
 
+test("Plan for today gives a replan made in the same millisecond new block ids, so a tab that missed it cannot skip the new blocks", async ({ page, context }) => {
+  // Every clock in these tabs reads one moment, as on a browser that rounds its time,
+  // so the replan makes its blocks in the very millisecond the first plan made its own.
+  await context.clock.setFixedTime(Date.now());
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const errors: string[] = [];
+  watchErrors(page, errors);
+  await seedOnboarded(page);
+  await seedMisses(page);
+  await page.goto("/#productivity");
+  const skips = plan(page).getByRole("button", { name: /^Skip for today: / });
+  await expect(skips).toHaveCount(3);
+  const titles = (await skips.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label") ?? "")))
+    .map(label => label.replace("Skip for today: ", ""));
+  const saved = async () => Object.values(await readPlans(page)).map(raw => JSON.parse(raw) as { blocks: Array<{ id: string; addedAt: number }>; skipped: string[] });
+  const [first] = await saved();
+  expect(first.blocks).toHaveLength(3);
+
+  // The second tab is never told about the first tab's saves, and counts the plan writes it finishes.
+  const other = await context.newPage();
+  await other.setViewportSize({ width: 1440, height: 900 });
+  watchErrors(other, errors);
+  await other.addInitScript(() => {
+    const Channel = window.BroadcastChannel;
+    window.BroadcastChannel = class extends Channel {
+      constructor(name: string) {
+        super(name);
+        if (name === "axom.dayPlan") this.addEventListener("message", event => event.stopImmediatePropagation());
+      }
+    };
+    const writes = { done: 0 };
+    (window as unknown as { planWrites: typeof writes }).planWrites = writes;
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (this: IDBDatabase, names: string | string[], mode?: IDBTransactionMode, options?: IDBTransactionOptions) {
+      const made = transaction.call(this, names, mode, options);
+      if (this.name === "axom-day-plan" && made.mode === "readwrite") made.addEventListener("complete", () => { writes.done += 1; });
+      return made;
+    } as IDBDatabase["transaction"];
+  });
+  await other.goto("/#productivity");
+  await expect(skip(other, titles[0])).toBeVisible();
+  const writesIn = (tab: Page) => tab.evaluate(() => (window as unknown as { planWrites: { done: number } }).planWrites.done);
+
+  // The first tab replans: the same three blocks, made in the same millisecond, each under an id of its own.
+  await plan(page).getByRole("button", { name: "Replan from your record now" }).click();
+  await expect.poll(async () => (await saved())[0].blocks.map(block => block.id)).not.toEqual(first.blocks.map(block => block.id));
+  const [replanned] = await saved();
+  expect(replanned.blocks.map(block => block.addedAt)).toEqual(first.blocks.map(block => block.addedAt));
+  expect(new Set([...first.blocks, ...replanned.blocks].map(block => block.id)).size).toBe(6);
+
+  // The second tab still shows the first plan and skips its first block. Its change is made on the newest
+  // saved plan, where that block is gone, so nothing is skipped.
+  const before = await writesIn(other);
+  await skip(other, titles[0]).click();
+  await expect.poll(() => writesIn(other)).toBe(before + 1);
+  expect(await saved()).toEqual([replanned]);
+  await expect(skip(other, titles[0])).toBeVisible();
+  await expect(putBack(other, titles[0])).toHaveCount(0);
+  for (const tab of [page, other]) {
+    await tab.reload({ waitUntil: "networkidle" });
+    for (const title of titles) await expect(skip(tab, title)).toBeVisible();
+  }
+  expect(await saved()).toEqual([replanned]);
+  expect(errors).toEqual([]);
+});
+
 test("Plan for today keeps a change it could not save when another tab saves, and saves both when tried again", async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const errors: string[] = [];

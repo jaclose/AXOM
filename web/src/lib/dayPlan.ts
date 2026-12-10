@@ -10,8 +10,9 @@
 // read back only by that owner. It is kept in its own browser database
 // (dayPlanStore.ts), one copy per owner and study day; the chosen time is a
 // separate device preference.
-// Everything here is pure apart from the preference and the reader for copies
-// the earlier local storage kept; nothing is written to the workspace.
+// Everything here is pure apart from the preference, the reader for copies
+// the earlier local storage kept, and the token each press takes for the ids
+// of the blocks it makes; nothing is written to the workspace.
 // ===========================================================================
 import type { NoctyriumState, TrackerItem } from "./types";
 import { buildStudyPlan, singleTrackerIds, type ActiveRun, type StudyActionKind } from "./studyPlan";
@@ -60,7 +61,11 @@ export interface DayBlock {
   actionLabel: string;
 }
 
-/** A block in today's plan, with the moment it joined, so only later answers count toward it. */
+/**
+ * A block in today's plan, with the moment it joined, so only later answers
+ * count toward it. A block made by a press that took a token has an id no
+ * other block shares; a block saved before keeps the id it was saved with.
+ */
 export interface PlannedBlock extends DayBlock { addedAt: number }
 
 /** The signed-in account, or this device's local profile: the owner identity saved quiz copies use. */
@@ -186,11 +191,32 @@ export function unclaimedBlocks(candidates: readonly DayBlock[], plan: Pick<DayP
   });
 }
 
-const toPlanned = (block: DayBlock, at: number): PlannedBlock => ({ ...block, id: `${block.id}@${at}`, addedAt: at });
+/**
+ * A token for one press that makes blocks, taken when the learner presses and
+ * before the change is queued, so making the change again on a newer copy
+ * names its blocks the same way. Random, so two tabs pressing in the same
+ * millisecond still differ.
+ */
+export function newDayPlanOperationId(): string {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(16).padStart(8, "0")).join("");
+}
+
+/**
+ * The candidates as one press names them: each takes the press's token and its
+ * place in the list the press read, before any is left out, so blocks from two
+ * presses never share an id, even in the same millisecond, and the press made
+ * again on a newer copy gives each candidate the same id. Without a token a
+ * block keeps the earlier form, the candidate's id and the time, which two
+ * presses in the same millisecond can share.
+ */
+const operationCandidates = (candidates: readonly DayBlock[], operationId?: string): readonly DayBlock[] =>
+  operationId ? candidates.map((block, index) => ({ ...block, id: `plan:${operationId}:${index}` })) : candidates;
+const toPlanned = (block: DayBlock, at: number, operationId?: string): PlannedBlock =>
+  ({ ...block, id: operationId ? block.id : `${block.id}@${at}`, addedAt: at });
 
 /** A fresh plan for the study day: the candidates fitted to the budget. */
-export function createDayPlan(candidates: readonly DayBlock[], budget: number, dayKey: string, at: number, owner: DayPlanOwner): DayPlanSnapshot {
-  return { version: 2, owner, dayKey, budget, blocks: fitToBudget(candidates, budget).planned.map(block => toPlanned(block, at)), skipped: [] };
+export function createDayPlan(candidates: readonly DayBlock[], budget: number, dayKey: string, at: number, owner: DayPlanOwner, operationId?: string): DayPlanSnapshot {
+  return { version: 2, owner, dayKey, budget, blocks: fitToBudget(operationCandidates(candidates, operationId), budget).planned.map(block => toPlanned(block, at, operationId)), skipped: [] };
 }
 
 export type BlockStatus = "open" | "done" | "skipped";
@@ -283,17 +309,17 @@ export function trackerPassesSince(tracker: readonly Pick<TrackerItem, "id" | "p
  * blocks stay as they were; open blocks are replaced by a fresh fit of what
  * the record supports now, in the minutes the finished blocks left.
  */
-export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[], budget: number, progress: BlockClaims, at: number): DayPlanSnapshot {
+export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[], budget: number, progress: BlockClaims, at: number, operationId?: string): DayPlanSnapshot {
   const status = (block: PlannedBlock): BlockStatus | undefined => progress.get(block.id)?.status;
   const kept = plan.blocks.filter(block => status(block) === "done" || status(block) === "skipped");
   const used = kept.filter(block => status(block) === "done").reduce((sum, block) => sum + block.minutes, 0);
   // Open blocks go, so a question is claimed only by the finished and skipped blocks that stay.
   // Nothing new joins once the kept blocks fill the day: they are never dropped to make room.
   const room = Math.min(MAX_SAVED_DAY_BLOCKS - kept.length, Math.max(1, MAX_PLANNED_BLOCKS - kept.length));
-  const fresh = fitToBudget(unclaimedBlocks(candidates, { blocks: kept }, progress), Math.max(0, budget - used), room);
+  const fresh = fitToBudget(unclaimedBlocks(operationCandidates(candidates, operationId), { blocks: kept }, progress), Math.max(0, budget - used), room);
   return {
     ...plan, budget,
-    blocks: [...kept, ...fresh.planned.map(block => toPlanned(block, at))],
+    blocks: [...kept, ...fresh.planned.map(block => toPlanned(block, at, operationId))],
     skipped: plan.skipped.filter(id => kept.some(block => block.id === id)),
   };
 }
@@ -302,10 +328,10 @@ export function replanDay(plan: DayPlanSnapshot, candidates: readonly DayBlock[]
 export const planIsFull = (plan: Pick<DayPlanSnapshot, "blocks">): boolean => plan.blocks.length >= MAX_SAVED_DAY_BLOCKS;
 
 /** One more block at the end of the plan: the most pressing one not already in it, while the day has room. */
-export function addNextBlock(plan: DayPlanSnapshot, candidates: readonly DayBlock[], at: number, progress: BlockClaims = new Map()): DayPlanSnapshot | null {
+export function addNextBlock(plan: DayPlanSnapshot, candidates: readonly DayBlock[], at: number, progress: BlockClaims = new Map(), operationId?: string): DayPlanSnapshot | null {
   if (planIsFull(plan)) return null;
-  const next = unclaimedBlocks(candidates, plan, progress)[0];
-  return next ? { ...plan, blocks: [...plan.blocks, toPlanned(next, at)] } : null;
+  const next = unclaimedBlocks(operationCandidates(candidates, operationId), plan, progress)[0];
+  return next ? { ...plan, blocks: [...plan.blocks, toPlanned(next, at, operationId)] } : null;
 }
 
 function validBlock(value: unknown): value is PlannedBlock {
