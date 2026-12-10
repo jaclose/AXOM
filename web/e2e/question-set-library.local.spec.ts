@@ -489,7 +489,7 @@ test("Question Set Library submit, review, import, like and withdrawal use real 
   } finally {
     await otherContext.close();
     await reviewerContext.close();
-    await database.close();
+    await page.close(); await database.close();
   }
 });
 
@@ -558,7 +558,7 @@ test("four-question pending set blocks approval for an unseen source citation ga
     expect(after.snapshot_payload).toEqual(evidence.snapshot_payload);
   } finally {
     await reviewerContext.close();
-    await database.close();
+    await page.close(); await database.close();
   }
 });
 
@@ -752,7 +752,7 @@ test("withdrawn publication cannot be imported from an already-open learner prev
   } finally {
     await learnerContext.close();
     await reviewerContext.close();
-    await database.close();
+    await page.close(); await database.close();
   }
 });
 
@@ -846,7 +846,7 @@ test("same-owner tabs revoke stale attestations across SQL submission and withdr
     expect(secondUnexpected).toEqual([]);
   } finally {
     await second.close();
-    await database.close();
+    await page.close(); await database.close();
   }
 });
 
@@ -932,7 +932,7 @@ test("SQL withdrawal readback outage requires a fresh rights and source attestat
     expect(await database.rpc(learner.id, "list_question_set_library", { p_search: TITLE, p_offset: 0 })).toEqual([]);
     expect(unexpected).toEqual([]);
   } finally {
-    await database.close();
+    await page.close(); await database.close();
   }
 });
 
@@ -1071,7 +1071,7 @@ test("SQL withdrawal with a lost RPC response and failed readback revokes other-
     expect(secondUnexpected).toEqual([]);
   } finally {
     await second.close();
-    await database.close();
+    await page.close(); await database.close();
   }
 });
 
@@ -1159,7 +1159,7 @@ test("Community imported two-question tutor block resumes after reload with dura
     const reloaded = await readR505Durable(learner);
     expect(reloaded.questions.filter(q=>imported.some(i=>i.id===q.id)).flatMap(q=>q.attempts)).toEqual(attempts);
     expect(reloaded.quizSessions).toEqual(finished.quizSessions);
-  } finally { await learnerContext.close(); await reviewerContext.close(); await database.close(); }
+  } finally { await learnerContext.close(); await reviewerContext.close(); await page.close(); await database.close(); }
 });
 
 
@@ -1246,5 +1246,5 @@ test("Community import reuses exact local ID and retains prior attempt across re
     await openSharedLibrary(learner);
     await learner.locator(".qsl-card").filter({hasText:TITLE}).getByRole("button",{name:"Preview set"}).click();
     await expect(learner.getByRole("dialog",{name:TITLE}).getByRole("button",{name:"Already in my AXOM"})).toBeDisabled();
-  } finally { await learnerContext.close(); await reviewerContext.close(); await database.close(); }
+  } finally { await learnerContext.close(); await reviewerContext.close(); await page.close(); await database.close(); }
 });
