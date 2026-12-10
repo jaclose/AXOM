@@ -1,5 +1,7 @@
 import { accountOperationClient } from "../account/supabase";
-import { sharedQuestionSetDigest, validateShare, type SharedQuestionSetSnapshot } from "./questionSetShare";
+import { hasExplanationProse } from "../questionExplanationCoverage";
+import { communityEvidenceSafetyText, containsPrivateCommunityEmail, containsPrivateCommunityPhone } from "./communityReviewedKeywords";
+import { hasPrivateDeviceCitation, sharedQuestionSetDigest, validateShare, type SharedQuestionSetSnapshot } from "./questionSetShare";
 
 export interface LibraryQuestionSet {
   id: string;
@@ -43,6 +45,97 @@ const uuid = (value: unknown): value is string => typeof value === "string"
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const boundedText = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** Text-only shares cannot smuggle a device file or embedded image/document
+ * through a question stem, choice, rationale or tag. Normal medical prose,
+ * slash-delimited concepts and public source links remain valid.
+ *
+ * First look for an explicit private URI/path marker, then reuse the same
+ * bounded encoded-URI validator used by publication citations. Do not apply
+ * the broader citation path heuristic indiscriminately to anatomy prose.
+ */
+const INLINE_PRIVATE_REFERENCE = /https?:\/\/[^\s/?#<>"'|;,]+@|(?:file|content|blob|data)(?::|%(?:25)*3a)|\/(?:Users|home|Volumes|mnt|root|tmp|opt)\/|\/var\/mobile\/|\/storage\/emulated\/|\/\/[a-z0-9._~-]+\/|(?:source|path|file)\s*[:=]\s*\/[a-z0-9._~-]+|~\/|[a-z]:\\|\\\\/i;
+
+function containsPrivateInlineReference(snapshot: SharedQuestionSetSnapshot): boolean {
+  const fields = [
+    snapshot.title, snapshot.copyrightNotice, ...snapshot.tags,
+    ...snapshot.questions.flatMap(question => [
+      question.stem, question.explanation, question.system, question.topic,
+      question.objective, question.category, question.subcategory, ...question.tags,
+      ...question.options.map(option => option.text),
+      ...Object.values(question.choiceRationales ?? {}),
+    ]),
+  ];
+  return fields.some(value => typeof value === "string" && containsPrivateInlineText(value));
+}
+
+function containsPrivateInlineText(value: string): boolean {
+  // HTML entities can conceal device URI delimiters in otherwise public
+  // question text (file&#58;//, data&colon;, source&#58;/Users). Check only a
+  // decoded comparison copy; never rewrite the author's source or snapshot.
+  const decoded = communityEvidenceSafetyText(value);
+  return [value, decoded].some(text => INLINE_PRIVATE_REFERENCE.test(text) && hasPrivateDeviceCitation(text));
+}
+
+function containsPrivateSourceCitation(value: string | undefined): boolean {
+  if (!value) return false;
+  // Citations have a stricter local-path boundary than ordinary clinical
+  // prose. Apply the same entity decoding to both publisher and moderator.
+  return hasPrivateDeviceCitation(value)
+    || hasPrivateDeviceCitation(communityEvidenceSafetyText(value));
+}
+
+/** All public question prose, citations and metadata reach learners after approval.
+ * Author-supplied content can bypass the AI proposal and reviewed-keyword gates.
+ * Check a read-only view of the exact snapshot at submission and pending approval.
+ * This is contact-data detection only, not medical or rights review. Never rewrite
+ * source evidence, public tags, prior approvals or historical imported content. */
+function containsPrivatePublicText(snapshot: SharedQuestionSetSnapshot, credit?: string): boolean {
+  const visible = [
+    snapshot.title, snapshot.copyrightNotice, ...snapshot.tags, credit,
+    ...snapshot.questions.flatMap(question => [
+      question.stem, question.explanation, question.correctAnswerText,
+      question.system, question.topic, question.objective,
+      question.category, question.subcategory, question.citation,
+      ...question.tags, ...question.options.map(option => option.text),
+      ...Object.values(question.choiceRationales ?? {}),
+    ]),
+  ];
+  return visible.some(value => containsPrivateCommunityEmail(value) || containsPrivateCommunityPhone(value));
+}
+
+/** The publisher dialog filters unreadable stems and equivalent choices, but
+ * service callers and historical pending sets can bypass that dialog.
+ * Validate the exact public snapshot again at submission and pending approval.
+ * Comparison-only decoding must not silently "repair" source keys or mutate
+ * previously approved historical snapshots.
+ */
+function containsAmbiguousPublicQuestionText(snapshot: SharedQuestionSetSnapshot): boolean {
+  const comparable = (value: string): string =>
+    communityEvidenceSafetyText(value).replace(/\s+/g, " ").trim().toLowerCase();
+  return snapshot.questions.some(question => {
+    if (!comparable(question.stem)) return true;
+    const labels = question.options.map(option => comparable(option.key));
+    const texts = question.options.map(option => comparable(option.text));
+    return labels.some(label => !label) || new Set(labels).size !== labels.length
+      || texts.some(text => !text) || new Set(texts).size !== texts.length;
+  });
+}
+
+// Obvious answer labels and unresolved-draft notices do not teach the learner
+// why a choice is correct. This is a bounded presence heuristic, NOT a check
+// of medical accuracy or evidence: author and academic review still apply.
+// Keep this only at new submission/legacy pending approval boundaries so
+// already-approved historical content remains unchanged.
+const COMMUNITY_NON_RATIONALE_LINE = /^(?:[A-J]|(?:the\s+)?(?:correct|right)\s+(?:option|choice)\s*(?:(?:is|:)\s*)?\(?[A-J]\)?|(?:option|choice)\s*(?:(?:is|:)\s*)?\(?[A-J]\)?(?:\s+is\s+(?:correct|right))?|it\s+is\s+\(?[A-J]\)?|tbd|todo|n\/?a|(?:explanation|rationale)\s*[:=]?\s*(?:is\s+)?(?:pending|missing|tbd|todo|to\s+be\s+(?:added|written|provided)|under\s+review|will\s+be\s+added|coming\s+soon)|(?:source|answer)\s+verification\s+(?:pending|required)|(?:needs|awaiting)\s+(?:review|verification)|no\s+(?:teaching\s+)?(?:explanation|rationale)\s+(?:(?:has\s+been|was|is)\s+)?(?:provided|supplied|recorded|available)|(?:see|refer\s+to)\s+(?:lecture\s+)?(?:slide|page)\s*#?\d+)\s*[.!;:]*$/i;
+
+export function hasCommunityTeachingRationale(value: string | undefined): boolean {
+  if (!hasExplanationProse(value)) return false;
+  return value!.split(/\r?\n/).some(raw => {
+    const line = raw.trim().replace(/^[-*]\s+/, "");
+    return line.length >= 12 && hasExplanationProse(line) && !COMMUNITY_NON_RATIONALE_LINE.test(line);
+  });
+}
 
 async function withAccount<T>(accountId: string, action: (client: Awaited<ReturnType<typeof accountOperationClient>>["client"]) => Promise<T>): Promise<T> {
   const operation = await accountOperationClient();
@@ -177,19 +270,59 @@ export async function listMyQuestionSetSubmissions(accountId: string): Promise<L
 
 export async function submitQuestionSetToLibrary(accountId: string, sourceId: string,
   snapshot: SharedQuestionSetSnapshot, credit: string,
-  attestations: CommunityPublicationAttestations): Promise<string> {
+  attestations: CommunityPublicationAttestations,
+  // The publisher can provide an exact local-revision readback. This runs
+  // synchronously after the async auth gate and immediately before the RPC.
+  // A saved checkbox cannot authorize source evidence changed during auth.
+  revalidateCurrent?: () => SharedQuestionSetSnapshot,
+): Promise<string> {
   // A valid answer key is not evidence of redistribution rights or human
   // source review. Reject direct callers that omit either explicit assertion.
   if (attestations?.rightsConfirmed !== true || attestations?.answersConfirmed !== true)
     throw new Error("Confirm redistribution rights and source-reviewed answers before submitting.");
   if (!sourceId.trim() || sourceId !== sourceId.trim() || sourceId.length > 200 || credit.length > 80)
     throw new Error("Check the Question Set identity and public credit.");
-  validateShare(snapshot);
-  if (!snapshot.questions.length || snapshot.questions.some(question => !question.correctKey))
+  // Pin the exact public snapshot synchronously, before account lookup yields.
+  // A source edit during authentication must not change the key, teaching
+  // rationale, or citation after the publisher's validation/attestation.
+  // JSON is the canonical on-wire shape; this also drops object identity.
+  let submittedSnapshot: SharedQuestionSetSnapshot;
+  try {
+    submittedSnapshot = JSON.parse(JSON.stringify(snapshot)) as SharedQuestionSetSnapshot;
+  } catch {
+    throw new Error("The Question Set could not be prepared for safe publication.");
+  }
+  validateShare(submittedSnapshot);
+  // Defense in depth: final RPC callers must not bypass the publishing dialog's
+  // source-text ambiguity gate using an otherwise schema-valid snapshot.
+  if (containsAmbiguousPublicQuestionText(submittedSnapshot))
+    throw new Error("This Question Set has an unreadable stem or indistinguishable answer choices. Review the original source before publishing.");
+  // Preconstructed snapshots can bypass createQuestionSetShare's outbound
+  // privacy check. Enforce it at the final new-submission RPC boundary.
+  // Historical approved sets remain readable/importable unchanged.
+  if (submittedSnapshot.questions.some(question => containsPrivateSourceCitation(question.citation)))
+    throw new Error("Question Set citation contains a private local file path, inline document URI or URL credentials and cannot be published.");
+  if (containsPrivateInlineReference(submittedSnapshot))
+    throw new Error("Question Set teaching text contains a private local file or inline media reference. Remove it before publishing.");
+  // Creator credit is public listing metadata, outside the shared snapshot.
+  // Apply the same device/inline-media privacy boundary before the RPC.
+  if (containsPrivateInlineText(credit))
+    throw new Error("Public creator credit contains a private file, inline media reference or URL credentials. Remove it before publishing.");
+  if (containsPrivatePublicText(submittedSnapshot, credit))
+    throw new Error("Public Question Set text or creator credit contains contact information. Remove it before submitting.");
+  if (!submittedSnapshot.questions.length || submittedSnapshot.questions.some(question => !question.correctKey))
     throw new Error("Every public library question needs a confirmed answer.");
+  // The dialog filters missing/placeholder rationales, but other callers can
+  // reach this service directly. Enforce explanation presence at final egress,
+  // without treating prose as medically verified or relaxing reviewer approval.
+  // Historical approved snapshots remain readable without this new admission gate.
+  if (submittedSnapshot.questions.some(question => !hasCommunityTeachingRationale(question.explanation)))
+    throw new Error("Every submitted question needs teaching explanation prose, not only a key or source notice. Review missing explanations before submitting.");
   return withAccount(accountId, async client => {
+    if (revalidateCurrent && JSON.stringify(revalidateCurrent()) !== JSON.stringify(submittedSnapshot))
+      throw new Error("The Question Set changed during account verification. Reopen it and reconfirm source review and sharing rights.");
     const { data, error } = await client.rpc("submit_question_set_library", {
-      p_source_id: sourceId, p_snapshot: snapshot, p_credit: credit.trim(),
+      p_source_id: sourceId, p_snapshot: submittedSnapshot, p_credit: credit.trim(),
       p_rights_confirmed: attestations.rightsConfirmed, p_answers_confirmed: attestations.answersConfirmed,
     });
     if (error || !uuid(data)) throw new Error(error?.message ?? "The submission could not be confirmed.");
@@ -257,6 +390,30 @@ export async function reviewQuestionSetSubmission(
     || data.review_revision !== reviewed.reviewRevision
     || await sharedQuestionSetDigest(data.snapshot_payload) !== reviewed.contentDigest)
     throw new Error("The pending Question Set changed since inspection. Reopen and review the current answers.");
+  // Historical pending submissions can also predate the publishing dialog's
+  // source-text ambiguity check. Never approve an unreadable or ambiguous
+  // question even if its old explanation and reviewed key are present.
+  // Keep rejection available and preserve existing approved publications.
+  if (approved && containsAmbiguousPublicQuestionText(data.snapshot_payload))
+    throw new Error("This Question Set has an unreadable stem or indistinguishable answer choices and cannot be approved. Return it for revision.");
+  // Older pending submissions can predate the publisher-side explanation
+  // admission gate. A moderator may return these for revision, but must not
+  // promote keyless or placeholder-only records into learner discovery.
+  // This is a local approval preflight, not proof of medical/source review;
+  // the server RPC still independently enforces reviewer authority and revision.
+  if (approved && data.snapshot_payload.questions.some(question =>
+    !question.correctKey || !hasCommunityTeachingRationale(question.explanation)))
+    throw new Error("This Question Set is not ready for approval: each question needs a confirmed answer and teaching explanation prose. Return it for revision.");
+  // Older pending submissions may also predate the outbound media/privacy gate.
+  // Refuse their approval, but allow the moderator to return them for revision.
+  // Do not change historical approved snapshots or learner import behavior.
+  if (approved && (
+    data.snapshot_payload.questions.some(question => containsPrivateSourceCitation(question.citation))
+    || containsPrivateInlineReference(data.snapshot_payload)
+  ))
+    throw new Error("This Question Set contains a private file or inline media reference and cannot be approved. Return it for revision.");
+  if (approved && containsPrivatePublicText(data.snapshot_payload))
+    throw new Error("This Question Set contains contact information in public text and cannot be approved. Return it for revision.");
   await operation.assertCurrent();
   const decision = await operation.client.rpc("review_question_set_library", {
     p_id: reviewed.id, p_approved: approved, p_reason: reason.trim(),

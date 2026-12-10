@@ -2,10 +2,12 @@ import type { QuestionSet } from "../library";
 import type { QuestionRecord } from "../questions";
 import { questionPracticeReadiness } from "../questionFilters";
 import { hasMainExplanation } from "../questionExplanationCoverage";
+import { communityEvidenceSafetyText } from "./communityReviewedKeywords";
 import { enrichPublicQuestionSetVisualTags } from "../diagrams/communityVisualSnapshot";
 import { createQuestionSetShare, type SharedQuestionSetSnapshot } from "./questionSetShare";
 
 const CHANGED = "This Question Set or its source review changed while publishing. Reopen the set and reconfirm the current answers and sharing rights.";
+const UNREADABLE = "A Question Set has an unreadable question stem, ambiguous answer-choice labels, or indistinguishable answer choices. Review the original source and correct the question before publication.";
 
 /** Shared set-identity gate for AI drafting, private draft saves and public
  * submission. Membership alone is insufficient: the same saved IDs may be
@@ -47,7 +49,33 @@ function sourceReceipt(question: QuestionRecord): string {
     question.courseId, question.module, question.week, question.bank, question.setId,
     question.objective, question.taxonomy,
     question.extraction, question.needsReview, question.ai,
+    // Source-derived teaching analyses can be re-reviewed, rejected or
+    // re-linked to a different page without updating the public projection
+    // or question timestamp. An older rights/answer confirmation must not
+    // authorize publishing after that private evidence changes.
+    question.analyses ?? null,
+    // The public snapshot intentionally omits private image metadata, but
+    // removing/replacing an exhibit changes the source the owner reviewed.
+    // A previously checked rights/answer confirmation must not survive that
+    // silent edit, even when the resulting live question is now text-only.
+    question.attachments ?? null,
   ]);
+}
+
+/** A verified key and an existing explanation do not make two equivalent
+ * displayed choices or labels distinguishable. Imported labels can differ in
+ * raw bytes but render identically (fullwidth, HTML, percent escapes, invisible
+ * marks), even when the ordinary key-integrity guard accepts them.
+ * Comparison-only: never rewrite a reviewed key, source or publication record.
+ */
+function hasUnpublishableQuestionText(question: QuestionRecord): boolean {
+  if (!communityEvidenceSafetyText(question.stem).trim()) return true;
+  const compare = (value: string): string =>
+    communityEvidenceSafetyText(value).replace(/\s+/g, " ").trim().toLowerCase();
+  const labels = question.options.map(option => compare(option.key));
+  if (labels.some(label => !label) || new Set(labels).size !== labels.length) return true;
+  const texts = question.options.map(option => compare(option.text));
+  return texts.some(text => !text) || new Set(texts).size !== texts.length;
 }
 
 /**
@@ -80,6 +108,13 @@ export function prepareCurrentCommunityQuestionSetSubmission(input: {
       || questionPracticeReadiness(live) !== "ready"
       || !hasMainExplanation(live)
       || Boolean(live.attachments?.length || live.content?.assets.length)) throw new Error(CHANGED);
+  }
+
+  // Reject source ambiguity even when an old rationale and key were previously
+  // accepted; this never selects or invents a replacement answer.
+  for (const id of openedSet.questionIds) {
+    const currentQuestion = liveById.get(id);
+    if (!currentQuestion || hasUnpublishableQuestionText(currentQuestion)) throw new Error(UNREADABLE);
   }
 
   // Share v1 includes every field that can leave the private account. Comparing

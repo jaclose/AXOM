@@ -99,7 +99,33 @@ export function createQuestionSetShare(
   bank: readonly QuestionRecord[],
   now = new Date().toISOString(),
 ): SharedQuestionSetSnapshot {
-  const byId = new Map(bank.map((question) => [question.id, question]));
+  // Snapshot-local IDs hide the original IDs. If two selected bank rows
+  // share an ID, a Map would silently take the last row, potentially exporting
+  // a different answer key from the one the learner reviewed.
+  const memberIds = new Set(set.questionIds);
+  if (memberIds.size !== set.questionIds.length) {
+    throw new Error("Question Set contains duplicate source question IDs and cannot be shared safely.");
+  }
+  const byId = new Map<string, QuestionRecord>();
+  for (const question of bank) {
+    if (!memberIds.has(question.id)) continue;
+    if (byId.has(question.id)) {
+      throw new Error("Question Set refers to ambiguous duplicate source question records and cannot be shared safely.");
+    }
+    // The stored display answer must agree with the source key. Otherwise
+    // toShared() would silently recalculate it, concealing stale or corrupt
+    // source evidence during publication. Key-only questions remain supported.
+    if (hasConflictingStoredAnswerText(question)) {
+      throw new Error("Question Set source answer text conflicts with its keyed choice and requires review before sharing.");
+    }
+    // Local device paths are not transferable citations and may expose
+    // private filesystem or document locations. Require a public source
+    // reference instead of silently removing provenance.
+    if (hasPrivateDeviceCitation(question.citation)) {
+      throw new Error("Question Set citation contains a private local file path, inline document URI or URL credentials and cannot be shared safely.");
+    }
+    byId.set(question.id, question);
+  }
   const questions = set.questionIds
     .map((id) => byId.get(id))
     .filter((question): question is QuestionRecord => Boolean(question))
@@ -140,11 +166,57 @@ export function importSharedQuestionSet(input: {
   validateShare(snapshot);
   validateImportIdentity(identity);
 
-  const previous = existingSets.find((set) => readSharedQuestionImportProvenance(set)?.shareId === identity.shareId);
+  // A share receipt is an identity claim, not a unique constraint on legacy
+  // local storage. After restore or interrupted saves, duplicate receipts may
+  // disagree about membership/digest. Never arbitrarily trust the first one.
+  // UUID hex digits are case-insensitive. Preserve the original stored shareId,
+  // but compare canonical values so case-only receipt duplicates fail closed.
+  const canonicalShareId = identity.shareId.toLowerCase();
+  // A recognizable same-share receipt with a corrupt digest, unsupported
+  // version, or malformed ID spelling must not vanish from collision checks.
+  // This is detection only: the typed receipt reader below still rejects it.
+  const matchingReceipts = existingSets.filter((set) => {
+    const raw = (set as QuestionSet & { importProvenance?: unknown }).importProvenance;
+    return isRecord(raw) && typeof raw.shareId === "string"
+      && raw.shareId.trim().toLowerCase() === canonicalShareId;
+  });
+  if (matchingReceipts.length > 1) {
+    throw new Error("This imported Question Set has ambiguous duplicate receipts for the same share ID. Resolve the original local sets without replacing question IDs before importing again.");
+  }
+  const previous = matchingReceipts[0];
   if (previous) {
-    const provenance = readSharedQuestionImportProvenance(previous)!;
+    const provenance = readSharedQuestionImportProvenance(previous);
+    if (!provenance) {
+      throw new Error("This share ID has an invalid or unsupported local import receipt. Recover the original local receipt before importing again.");
+    }
     if (provenance.contentDigest !== identity.contentDigest.toLowerCase()) {
       throw new Error("This share ID was already imported from different content. The existing local set was preserved.");
+    }
+    // An import receipt is not proof that its original question records
+    // survived deletion, restoration, or an interrupted local save.
+    // Never report a broken set as already imported or manufacture replacement
+    // IDs that could disconnect a learner's attempts and annotations.
+    const memberIds = previous.questionIds;
+    const memberIdSet = new Set(memberIds);
+    const availableById = new Map<string, QuestionRecord>();
+    const ambiguousMemberIds = new Set<string>();
+    for (const question of existingQuestions) {
+      if (!memberIdSet.has(question.id)) continue;
+      if (availableById.has(question.id)) ambiguousMemberIds.add(question.id);
+      else availableById.set(question.id, question);
+    }
+    // Count and existence alone cannot prove membership: an equal-size list
+    // may point to a different local question or reorder two existing IDs.
+    // Compare only published safe content, never attempts or private notes.
+    if (memberIds.length !== snapshot.questions.length
+      || memberIdSet.size !== memberIds.length
+      || ambiguousMemberIds.size > 0
+      || memberIds.some((id, index) => {
+        const available = availableById.get(id);
+        const view = available && existingQuestionShareView(available);
+        return !view || questionIdentity(view) !== questionIdentity(snapshot.questions[index]);
+      })) {
+      throw new Error("This already-imported Question Set has incomplete or unavailable question membership. Recover its original question IDs in Question Bank before importing again.");
     }
     return {
       set: previous as ImportedSharedQuestionSet,
@@ -155,9 +227,19 @@ export function importSharedQuestionSet(input: {
   }
 
   const now = validTimestamp(input.now ?? new Date().toISOString(), "Import time");
+  // Compare against the incoming content only. Unrelated damaged local
+  // questions must not prevent a healthy Community import.
+  const incomingIdentities = new Set(snapshot.questions.map(questionIdentity));
   const availableByIdentity = new Map<string, QuestionRecord[]>();
+  // Restored workspaces can contain two different records with the same ID.
+  // Content equality alone cannot make that ID safe to reuse: downstream
+  // question lookup and learner attempts are keyed by ID, not by content.
+  const seenExistingIds = new Set<string>();
+  const ambiguousExistingIds = new Set<string>();
   for (const existing of existingQuestions) {
-    const shared = existingQuestionShareView(existing);
+    if (seenExistingIds.has(existing.id)) ambiguousExistingIds.add(existing.id);
+    else seenExistingIds.add(existing.id);
+    const shared = existingQuestionShareView(existing, incomingIdentities);
     if (!shared) continue;
     const key = questionIdentity(shared);
     const matches = availableByIdentity.get(key) ?? [];
@@ -170,7 +252,15 @@ export function importSharedQuestionSet(input: {
   let reused = 0;
   for (const shared of snapshot.questions) {
     const matches = availableByIdentity.get(questionIdentity(shared));
-    const existing = matches?.shift();
+    // A duplicate local ID is unsafe even if its visible content matches.
+    // Question lookup and learner attempts are ID-based, so never reuse it.
+    if (matches?.some((candidate) => ambiguousExistingIds.has(candidate.id))) {
+      throw new Error("This shared question matches an ambiguous existing question ID. Recover the original local records safely before importing.");
+    }
+    // Distinct local IDs with identical public content can carry unrelated
+    // private notes and attempts. Do not arbitrarily attach a shared question
+    // to either history; create a fresh identity and leave both untouched.
+    const existing = matches?.length === 1 ? matches.shift() : undefined;
     if (existing) {
       questionIds.push(existing.id);
       reused += 1;
@@ -374,14 +464,99 @@ function toShared(question: QuestionRecord, shareId = question.id): SharedQuesti
   };
 }
 
-function existingQuestionShareView(question: QuestionRecord): SharedQuestion | undefined {
+// This is a new-publication safeguard, not a change to historical snapshot
+// validation/digests. A source prefix such as "source:" or "=" must not hide a
+// local path, while a public HTTPS URL containing "/home/" stays acceptable.
+// Keep the new-publication client admission aligned with the staged SQL gate.
+// A public URL may contain paths in its query; a separate labeled local path
+// after that URL is still private. Historical snapshots are not revalidated.
+// HTTP(S) URL authority userinfo may contain a password or private email.
+// Never hide it behind the public-URL exemption, including nested URLs.
+// RFC 3986 permits commas and semicolons in URL userinfo, so they cannot
+// terminate an authority scan before a private username or password.
+const PRIVATE_HTTP_CITATION_USERINFO = /https?:\/\/[^\s/?#<>"'|]+@/i;
+// Public web URLs are otherwise masked below to spare ordinary paths like
+// /home/ in a legitimate citation. A token in a URL query/fragment is not a
+// public citation: match high-risk credential parameter names before masking,
+// including after each bounded percent-decoding pass. Signed-URL query keys
+// (S3, Google Cloud Storage and Azure SAS) also grant bearer access even when
+// the URL has no ordinary token/password field.
+// Commas also occur in URL paths and query values ahead of a bearer token;
+// scan across them before the ordinary public-URL exemption masks the link.
+const PRIVATE_HTTP_CITATION_QUERY_CREDENTIAL =
+  /https?:\/\/[^\s<>"'|]*[?&#;](?:access[_-]?token|api[_-]?key|x[_-]?api[_-]?key|token|id[_-]?token|refresh[_-]?token|auth(?:orization)?[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?(?:token|key)|bearer[_-]?token|password|secret|x[_-]?amz[_-]?(?:signature|security[_-]?token)|x[_-]?goog[_-]?signature|awsaccesskeyid|googleaccessid|signature|sig)=/i;
+
+// A public HTTPS wrapper does not make a nested device URI safe to publish.
+// Check these explicit schemes before masking ordinary public URL spans.
+const PRIVATE_NESTED_DEVICE_URI = /(?:^|[^a-z0-9])(?:file:\/+|content:\/\/)/i;
+// Browser object URLs and data URIs can embed private or unlicensed bytes.
+// They are not transferable source citations, even inside public URL parameters.
+const PRIVATE_INLINE_DOCUMENT_URI = /(?:^|[^a-z0-9])(?:blob:(?:https?:\/\/|null\/)|data:[^\s,;]*[,;])/i;
+// Reject residual encoded scheme delimiters at any percent-nesting depth. The
+// usual three decode passes are bounded and can otherwise miss a fourth layer.
+const PRIVATE_RESIDUAL_URI_SCHEME = /(?:^|[^a-z0-9])(?:file|content|data|blob)%(?:25)*3a/i;
+// For fully percent-encoded schemes whose letters are also hidden, hold
+// anomalous 4+ layers for manual source review instead of guessing provenance.
+const PRIVATE_EXCESSIVE_PERCENT_NESTING = /%(?:25){3,}[0-9a-f]{2}/i;
+const PUBLIC_HTTP_CITATION_URL = /https?:\/\/[^\s<>"'|;,]+/gi;
+const PRIVATE_DEVICE_CITATION = /(?:^|[^a-z0-9/@])(?:file:\/+|content:\/\/|\/\/[^\s\x2f]+\/|\/[a-z0-9._~-]+(?:\/|$)|~\/|[a-z]:[\\/])|\\\\/i;
+
+export function hasPrivateDeviceCitation(citation: string | undefined): boolean {
+  if (!citation) return false;
+  let value = citation.trim();
+  let replacements = 0;
+  // Apply at most three ASCII percent-decoding rounds. PostgreSQL preserves
+  // percent-encoded UTF-8 octets, and fails closed on controls/oversized input.
+  for (let pass = 0; pass <= 3; pass += 1) {
+    if (PRIVATE_HTTP_CITATION_USERINFO.test(value) || PRIVATE_HTTP_CITATION_QUERY_CREDENTIAL.test(value)) return true;
+    if (PRIVATE_NESTED_DEVICE_URI.test(value)) return true;
+    if (PRIVATE_INLINE_DOCUMENT_URI.test(value)) return true;
+    if (PRIVATE_RESIDUAL_URI_SCHEME.test(value) || PRIVATE_EXCESSIVE_PERCENT_NESTING.test(value)) return true;
+    const withoutPublicUrls = value.replace(PUBLIC_HTTP_CITATION_URL, " ");
+    if (PRIVATE_DEVICE_CITATION.test(withoutPublicUrls)) return true;
+    if (pass === 3) break;
+    let unsafeEscape = false;
+    const decoded = value.replace(/%([a-f0-9]{2})/gi, (original, hex: string) => {
+      replacements += 1;
+      const octet = Number.parseInt(hex, 16);
+      if (octet < 32 || octet === 127) unsafeEscape = true;
+      return octet > 127 ? original : String.fromCharCode(octet);
+    });
+    if (unsafeEscape || replacements > 512) return true;
+    if (decoded === value) break;
+    value = decoded;
+  }
+  return false;
+}
+
+function hasConflictingStoredAnswerText(question: QuestionRecord): boolean {
+  if (question.correctAnswerText === undefined) return false;
+  const correctKey = question.correctKey?.trim().toUpperCase();
+  const keyedChoice = question.options.find(
+    (option) => option.key.trim().toUpperCase() === correctKey,
+  );
+  return !keyedChoice || question.correctAnswerText.trim() !== keyedChoice.text.trim();
+}
+
+function existingQuestionShareView(
+  question: QuestionRecord, incomingIdentities?: ReadonlySet<string>,
+): SharedQuestion | undefined {
   const shared = toShared(question);
   try {
     validateSharedQuestion(shared, 0);
-    return shared;
   } catch {
     return undefined;
   }
+  // Projection recomputes answer text from the key. Do not let that
+  // normalization conceal contradictory stored answer evidence and reuse
+  // a learner's original ID, notes or attempts under a different answer.
+  if (hasConflictingStoredAnswerText(question)) {
+    if (incomingIdentities?.has(questionIdentity(shared))) {
+      throw new Error("A matching local question has conflicting source answer text. Review its original answer evidence before importing this shared set.");
+    }
+    return undefined;
+  }
+  return shared;
 }
 
 function questionIdentity(question: SharedQuestion): string {
@@ -390,11 +565,18 @@ function questionIdentity(question: SharedQuestion): string {
       .map(([key, value]) => [key.trim().toUpperCase(), value.trim()])
       .sort(([left], [right]) => left.localeCompare(right)))
     : undefined;
+  // Legacy v1 snapshots may omit redundant answer display text. Import
+  // derives it from the validated key, so compare that same projection on
+  // replay without changing the approved snapshot or its digest.
+  const correctKey = question.correctKey?.trim().toUpperCase();
+  const correctAnswerText = question.correctAnswerText?.trim() ?? (correctKey
+    ? question.options.find(option => option.key.trim().toUpperCase() === correctKey)?.text.trim()
+    : undefined);
   return canonicalJson({
     stem: question.stem.trim(),
     options: question.options.map((option) => ({ key: option.key.trim().toUpperCase(), text: option.text.trim() })),
-    correctKey: question.correctKey?.trim().toUpperCase(),
-    correctAnswerText: question.correctAnswerText?.trim(),
+    correctKey,
+    correctAnswerText,
     explanation: cleanOptional(question.explanation),
     choiceRationales: rationales,
     system: cleanOptional(question.system),

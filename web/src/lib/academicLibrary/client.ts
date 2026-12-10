@@ -152,13 +152,33 @@ export function isAcademicReviewer(accountId: string): Promise<boolean> {
 
 /** Approve or withdraw approval of a course's current revision. */
 export async function reviewAcademicCourse(collection: string, approved: boolean, accountId: string,
-  receipt?: ExplanationReviewReceipt, rationaleReviewed = false): Promise<void> {
+  receipt?: ExplanationReviewReceipt, rationaleReviewed = false, expectedRevisionId?: string): Promise<void> {
   if (approved) {
     if (!receipt || receipt.collectionId !== collection) throw new Error("Check this exact revision's explanations before approval.");
     await attestAcademicExplanations(receipt, accountId, rationaleReviewed);
   }
   const { error } = await (await academicClient(accountId)).rpc("academic_review", { collection, approved });
-  if (error) throw new Error(/Reviewer access/.test(error.message ?? "")
+  if (!error) return;
+  // Community submissions intentionally use a different, exact-revision review RPC.
+  // Only the server can identify this exception; never guess from the course title
+  // or bypass its independent reviewer and revision-bound explanation checks.
+  if (/Use exact community revision review/.test(error.message ?? "")) {
+    // Approval requires an attested explanation receipt. Withdrawal is revocation,
+    // not a new clinical approval: use the *selected* course's exact revision ID.
+    // Do not look up and silently switch to a different, newly uploaded revision.
+    const revision = approved ? receipt?.revisionId : expectedRevisionId;
+    if (!uuid(revision) || (receipt && (receipt.collectionId !== collection || receipt.revisionId !== revision))
+      || (approved && expectedRevisionId && expectedRevisionId !== revision)) {
+      throw new Error("This course has a Community submission. Open Question Bank > Community Uploads to review its exact current revision.");
+    }
+    // Recheck account after the first RPC before any Community review mutation.
+    const community = await (await academicClient(accountId)).rpc("academic_community_review", {
+      collection, revision, approved,
+    });
+    if (community.error) throw new Error("The Community submission changed or its review could not be saved. Reopen the exact revision and retry.");
+    return;
+  }
+  throw new Error(/Reviewer access/.test(error.message ?? "")
     ? "Only an academic reviewer can approve shared courses."
     : "The review could not be saved. Refresh the course to check its status, then retry.");
 }
