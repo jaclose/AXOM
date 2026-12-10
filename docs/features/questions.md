@@ -126,8 +126,13 @@ the chosen time is simply not remembered. Exports, complete backups and local sa
 never hold this database; a safety backup copies local storage as it is, so it can hold a
 plan an earlier version left there, and a restore puts back only the workspace
 ([data model](../architecture/data-model.md)). A lost plan is drawn again from the study record.
-"Finish the block you started" reads only this owner's unfinished run. With nothing to
-plan (nothing answered and no course in progress) it hands over to Up next. The
+"Finish the block you started" reads only this owner's unfinished run, and is done only
+once no run is saved. Whether one is saved is the check that stops a new quiz from
+starting (`activeQuizPresence`, read by `readSavedRun`), so while a saved copy cannot be
+read (damaged, refused, or another owner's record in this owner's place) the block stays
+open with nothing to start and says it is not marked done; reading writes nothing, and a
+new plan does not offer the run. With nothing to plan (nothing answered and no course in
+progress) it hands over to Up next. The
 next-step engine (`lib/studyPlan.ts`) reads answers through the study record
 (`countedAttemptEvents`): only records with their own ID, never an answer dated later
 than now or unreadable, ordered by time whatever offset the time is written with,

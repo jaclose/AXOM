@@ -15,7 +15,7 @@
 // of the blocks it makes; nothing is written to the workspace.
 // ===========================================================================
 import type { NoctyriumState, TrackerItem } from "./types";
-import { buildStudyPlan, singleTrackerIds, type ActiveRun, type StudyActionKind } from "./studyPlan";
+import { buildStudyPlan, singleTrackerIds, type ActiveRun, type SavedRun, type StudyActionKind } from "./studyPlan";
 import { countedTime, revisitQueue, STUDY_BLOCK_LIMIT, type StudyRecord } from "./studyRecord";
 import { median } from "./learning-intelligence/attempts";
 import { quizRecoveryOwnerSuffix, sameQuizRecoveryOwner, type QuizRecoveryOwner } from "./quizRecovery";
@@ -234,11 +234,14 @@ export interface BlockProgress {
   missingIds: string[];
   /** Questions whose latest answer since the block joined was wrong: free for a retry block. */
   missedIds: string[];
+  /** An unfinished run whose saved copy cannot be read now: open, with nothing to start, until it can be read or is gone. */
+  unreadable?: true;
 }
 
 export interface ProgressContext {
   skipped: ReadonlySet<string>;
-  activeRun: ActiveRun | null;
+  /** This owner's unfinished run as storage holds it now (readSavedRun). */
+  savedRun: SavedRun;
   /** Course passes recorded at or after a moment on the named Course Tracker rows. */
   passesSince: (at: number, rowIds: readonly string[]) => number;
 }
@@ -246,9 +249,10 @@ export interface ProgressContext {
 /**
  * Where a block stands, read from the record: a practice block is done when
  * every question in it was answered after the block joined the plan, an
- * unfinished run when no run is saved any more, and course work when a pass
- * on one of its own rows is recorded after the block joined. Course work that
- * names no rows it can use stays open. A practice question not answered yet
+ * unfinished run when no run is saved any more (never while a saved copy
+ * cannot be read), and course work when a pass on one of its own rows is
+ * recorded after the block joined. Course work that names no rows it can use
+ * stays open. A practice question not answered yet
  * that is held for review, or that the record no longer holds, keeps its block
  * open with nothing to start for it; an answer it was given in the block
  * counts even when it is held afterwards.
@@ -265,20 +269,23 @@ export function blockProgress(block: PlannedBlock, record: StudyRecord, context:
     return { status, answered: block.questionIds.length - unanswered.length, total: block.questionIds.length, remainingIds, heldIds, missingIds, missedIds };
   }
   const rows = courseRows(block);
-  const finished = block.kind === "resume-run" ? !context.activeRun : rows ? context.passesSince(block.addedAt, rows) > 0 : false;
+  const run = block.kind === "resume-run" ? context.savedRun.state : undefined;
+  const finished = run ? run === "none" : rows ? context.passesSince(block.addedAt, rows) > 0 : false;
+  const status: BlockStatus = context.skipped.has(block.id) ? "skipped" : finished ? "done" : "open";
   return {
-    status: context.skipped.has(block.id) ? "skipped" : finished ? "done" : "open",
+    status,
     answered: 0, total: 0, remainingIds: [], heldIds: [], missingIds: [], missedIds: [],
+    ...(status === "open" && run === "unreadable" ? { unreadable: true as const } : {}),
   };
 }
 
 /**
- * True when the block has something to start now: course work and an
- * unfinished run always do while open; a practice block only while one of
- * its questions is ready.
+ * True when the block has something to start now: course work always does
+ * while open, an unfinished run while open and its saved copy can be read,
+ * and a practice block only while one of its questions is ready.
  */
-export function canStartBlock(block: Pick<PlannedBlock, "questionIds">, progress: Pick<BlockProgress, "status" | "remainingIds"> | undefined): boolean {
-  return progress?.status === "open" && (!block.questionIds || progress.remainingIds.length > 0);
+export function canStartBlock(block: Pick<PlannedBlock, "questionIds">, progress: Pick<BlockProgress, "status" | "remainingIds" | "unreadable"> | undefined): boolean {
+  return progress?.status === "open" && !progress.unreadable && (!block.questionIds || progress.remainingIds.length > 0);
 }
 
 /**

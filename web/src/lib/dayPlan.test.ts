@@ -5,7 +5,7 @@ import type { NoctyriumState, TrackerItem } from "./types";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 import { buildStudyRecord } from "./studyRecord";
 import {
-  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, COURSE_BLOCK_MINUTES, courseRows, createDayPlan, DAY_BUDGET_KEY,
+  addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, canStartBlock, COURSE_BLOCK_MINUTES, courseRows, createDayPlan, DAY_BUDGET_KEY,
   DAY_PLAN_PREFIX, dayPace, dayPlanKey, DEFAULT_DAY_BUDGET, fitToBudget, isReadableDayPlan, lastDayBudget, MAX_PLANNED_BLOCKS, MAX_SAVED_DAY_BLOCKS,
   parseDayPlan, planFitsRecord, planIsFull, readLocalDayPlan, replanDay, saveDayBudget,
   releasedQuestions, replayChanges, trackerPassesSince, unclaimedBlocks, type BlockClaims, type BlockStatus, type DayBlock, type DayPlanEdit, type DayPlanOwner,
@@ -28,7 +28,7 @@ const assumed = { seconds: ASSUMED_SECONDS_PER_QUESTION, measured: false };
 const block = (id: string, minutes: number, patch: Partial<DayBlock> = {}): DayBlock => ({
   id, kind: "retry-missed", title: `Invented ${id}`, reason: "Invented reason.", minutes, questionIds: [`${id}-q`], actionLabel: "Start", ...patch,
 });
-const context = (patch: Partial<ProgressContext> = {}): ProgressContext => ({ skipped: new Set(), activeRun: null, passesSince: () => 0, ...patch });
+const context = (patch: Partial<ProgressContext> = {}): ProgressContext => ({ skipped: new Set(), savedRun: { state: "none" }, passesSince: () => 0, ...patch });
 // Invented owners: two accounts, and two local profiles on one device.
 const GUEST: DayPlanOwner = { accountOwner: "device", profileUserId: "invented-guest" };
 const OTHER_GUEST: DayPlanOwner = { accountOwner: "device", profileUserId: "other-guest" };
@@ -182,7 +182,7 @@ describe("plan for today", () => {
   it("finishes an unfinished run when no run is saved, and course work when a pass on its rows is recorded after it joined", () => {
     const record = buildStudyRecord([], NOW);
     const run = { ...block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" }), id: "run@1", addedAt: 1 };
-    expect(blockProgress(run, record, context({ activeRun: { total: 3 } })).status).toBe("open");
+    expect(blockProgress(run, record, context({ savedRun: { state: "active", run: { total: 3 } } })).status).toBe("open");
     expect(blockProgress(run, record, context()).status).toBe("done");
     const course = { ...block("course", 25, { kind: "continue-course", questionIds: undefined, route: "tracker", trackerIds: ["row-a"] }), id: "course@1", addedAt: 100 };
     const asked: Array<[number, readonly string[]]> = [];
@@ -196,6 +196,32 @@ describe("plan for today", () => {
     const later = [{ id: "row-a", passEvents: [pass("future", new Date(NOW.getTime() + 3_600_000).toISOString()), pass("unreadable", "zz-invalid")] }];
     expect(trackerPassesSince(later, ["row-a"], NOW.getTime() - 3_600_000, NOW.getTime())).toBe(0);
     expect(trackerPassesSince([{ id: "row-a", passEvents: [pass("now", NOW.toISOString())] }], ["row-a"], NOW.getTime() - 1, NOW.getTime())).toBe(1);
+  });
+
+  it("never finishes an unfinished run while a saved copy of it cannot be read, and starts nothing for it", () => {
+    const record = buildStudyRecord([], NOW);
+    const run = { ...block("run", 5, { kind: "resume-run", questionIds: undefined, route: "questions" }), id: "run@1", addedAt: 1 };
+    const unreadable = context({ savedRun: { state: "unreadable" } });
+    expect(blockProgress(run, record, unreadable)).toEqual({ status: "open", unreadable: true, answered: 0, total: 0, remainingIds: [], heldIds: [], missingIds: [], missedIds: [] });
+    expect(canStartBlock(run, blockProgress(run, record, unreadable))).toBe(false);
+    // A readable run starts again, and only a run no longer saved is done.
+    const readable = blockProgress(run, record, context({ savedRun: { state: "active", run: { total: 3 } } }));
+    expect(readable).not.toHaveProperty("unreadable");
+    expect(canStartBlock(run, readable)).toBe(true);
+    expect(blockProgress(run, record, context())).not.toHaveProperty("unreadable");
+    // Skipping still wins, and the learner can put it back.
+    expect(blockProgress(run, record, context({ savedRun: { state: "unreadable" }, skipped: new Set([run.id]) }))).toEqual(expect.objectContaining({ status: "skipped" }));
+    expect(blockProgress(run, record, context({ savedRun: { state: "unreadable" }, skipped: new Set([run.id]) }))).not.toHaveProperty("unreadable");
+    // Course work and practice are read as before: an unreadable run holds back only its own block.
+    const course = { ...block("course", 25, { kind: "continue-course", questionIds: undefined, route: "tracker", trackerIds: ["row-a"] }), id: "course@1", addedAt: 100 };
+    expect(blockProgress(course, record, context({ savedRun: { state: "unreadable" }, passesSince: () => 1 })).status).toBe("done");
+    const open = blockProgress(course, record, context({ savedRun: { state: "unreadable" } }));
+    expect(open).toEqual(expect.objectContaining({ status: "open" }));
+    expect(open).not.toHaveProperty("unreadable");
+    expect(canStartBlock(course, open)).toBe(true);
+    const practice = { ...block("retry", 2, { questionIds: ["ready"] }), id: "retry@1", addedAt: 1 };
+    const ready = blockProgress(practice, buildStudyRecord([question("ready")], NOW), context({ savedRun: { state: "unreadable" } }));
+    expect(canStartBlock(practice, ready)).toBe(true);
   });
 
   describe("course work counts a pass on its own rows only", () => {

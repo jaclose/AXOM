@@ -1,11 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSeed } from "./seed";
 import { localDateKey } from "./dailyRollover";
 import { quizPracticeLogId } from "./quizPracticeProgress";
 import type { NoctyriumState, StudyLog, TrackerItem } from "./types";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
 import type { QuestionSet } from "./library";
-import { buildStudyPlan, observedDay } from "./studyPlan";
+import { buildStudyPlan, observedDay, readSavedRun, type SavedRun } from "./studyPlan";
+import { STORAGE_KEYS } from "./brand";
+import { ACTIVE_QUIZ_RUN_ID_KEY, activeQuizOwnerKey, activeQuizRunKey, quizRecoveryOwner, quizRecoveryOwnerSuffix, type QuizRecoveryOwner } from "./quizRecovery";
+import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "./questionAttachmentScope";
 import { buildModuleWeeks } from "./course-engine/weekView";
 import { questionsWithUnambiguousCourse } from "../components/tracker/legacyCourseQuestionScope";
 import { buildStudyRecord, studyPeriod, summarizePeriod } from "./studyRecord";
@@ -449,5 +452,129 @@ describe("course passes and card reviews follow the study record's time rule", (
     expect(continueTitle([...goer, row("f1", "T1/FTM 1/Week 1", { ankiPasses: 1, updated: "zz-invalid" }), ftmWeek2])).toBe("Continue GOER, Week 2");
     // A valid later touch still moves the course on.
     expect(continueTitle([...goer, row("f1", "T1/FTM 1/Week 1", { passes: 1, updated: T, passEvents: [pass("f", NOW.toISOString())] }), ftmWeek2])).toBe("Continue FTM 1, Week 2");
+  });
+});
+
+describe("the unfinished run, read without taking an unreadable copy as finished", () => {
+  /** A storage that refuses to read the keys in `refused`, as a browser may, and records any write. */
+  function memoryStorage(refused: ReadonlySet<string>) {
+    const values = new Map<string, string>();
+    return {
+      values,
+      get length() { return values.size; },
+      key: (index: number) => [...values.keys()][index] ?? null,
+      getItem: (key: string) => {
+        if (refused.has(key)) throw new DOMException("Invented refusal", "SecurityError");
+        return values.get(key) ?? null;
+      },
+      setItem: vi.fn((key: string, value: string) => { values.set(key, value); }),
+      removeItem: vi.fn((key: string) => { values.delete(key); }),
+      clear: vi.fn(() => values.clear()),
+    };
+  }
+  // Invented runs and owners only.
+  const copy = (recoveryOwner: QuizRecoveryOwner | undefined, runId = "invented-run") => JSON.stringify({
+    mode: "tutor", poolIds: ["run-q1", "run-q2", "run-q3"], index: 0, answers: [], revealed: false,
+    startedAt: "2026-11-15T12:00:00.000Z", timed: false, filters: {}, runId, ...(recoveryOwner ? { recoveryOwner } : {}),
+  });
+  const OWNER: QuizRecoveryOwner = { accountOwner: "device", profileUserId: "invented-profile" };
+  const OTHER: QuizRecoveryOwner = { accountOwner: "device", profileUserId: "other-profile" };
+  const POINTER = `${ACTIVE_QUIZ_RUN_ID_KEY}:${quizRecoveryOwnerSuffix(OWNER)}`;
+  const ACTIVE: SavedRun = { state: "active", run: { total: 3 } };
+  const NONE: SavedRun = { state: "none" };
+  const UNREADABLE: SavedRun = { state: "unreadable" };
+
+  let local: ReturnType<typeof memoryStorage>;
+  let session: ReturnType<typeof memoryStorage>;
+  let refusedLocal: Set<string>;
+  let refusedSession: Set<string>;
+  beforeEach(() => {
+    resetQuestionAttachmentScopeForTests();
+    refusedLocal = new Set();
+    refusedSession = new Set();
+    local = memoryStorage(refusedLocal);
+    session = memoryStorage(refusedSession);
+    vi.stubGlobal("localStorage", local);
+    vi.stubGlobal("sessionStorage", session);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetQuestionAttachmentScopeForTests();
+  });
+
+  const cases: Array<[string, () => QuizRecoveryOwner | undefined, SavedRun]> = [
+    ["nothing is saved", () => OWNER, NONE],
+    ["this owner's copy", () => { local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER)); return OWNER; }, ACTIVE],
+    ["the run copy this tab points to", () => {
+      session.values.set(POINTER, "invented-run");
+      local.values.set(activeQuizRunKey("invented-run", OWNER), copy(OWNER));
+      return OWNER;
+    }, ACTIVE],
+    ["this owner's copy in the older single key", () => { local.values.set(STORAGE_KEYS.quizActiveSession, copy(OWNER)); return OWNER; }, ACTIVE],
+    ["an empty marker", () => { local.values.set(activeQuizOwnerKey(OWNER), "null"); return OWNER; }, NONE],
+    ["another local profile's copies only", () => {
+      local.values.set(activeQuizOwnerKey(OTHER), copy(OTHER));
+      local.values.set(STORAGE_KEYS.quizActiveSession, copy(OTHER));
+      return OWNER;
+    }, NONE],
+    ["a copy no owner claims", () => { local.values.set(STORAGE_KEYS.quizActiveSession, copy(undefined)); return OWNER; }, NONE],
+    ["a damaged copy of this owner's", () => { local.values.set(activeQuizOwnerKey(OWNER), "{damaged"); return OWNER; }, UNREADABLE],
+    ["an empty copy of this owner's", () => { local.values.set(activeQuizOwnerKey(OWNER), ""); return OWNER; }, UNREADABLE],
+    ["another owner's record under this owner's key", () => { local.values.set(activeQuizOwnerKey(OWNER), copy(OTHER)); return OWNER; }, UNREADABLE],
+    ["a damaged run copy this tab points to", () => {
+      session.values.set(POINTER, "invented-run");
+      local.values.set(activeQuizRunKey("invented-run", OWNER), "{damaged");
+      return OWNER;
+    }, UNREADABLE],
+    ["a refused read of this owner's copy", () => {
+      local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER));
+      refusedLocal.add(activeQuizOwnerKey(OWNER));
+      return OWNER;
+    }, UNREADABLE],
+    ["a refused read of the run this tab points to, while this owner's copy reads", () => {
+      session.values.set(POINTER, "invented-run");
+      local.values.set(activeQuizRunKey("invented-run", OWNER), copy(OWNER));
+      local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER));
+      refusedLocal.add(activeQuizRunKey("invented-run", OWNER));
+      return OWNER;
+    }, UNREADABLE],
+    ["a refused read of this tab's pointer, with no copy", () => { refusedSession.add(POINTER); return OWNER; }, UNREADABLE],
+    ["a refused read of this tab's pointer, with this owner's copy", () => {
+      local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER));
+      refusedSession.add(POINTER);
+      return OWNER;
+    }, ACTIVE],
+    ["a refused read of the older pointer, with no copy", () => { refusedSession.add(ACTIVE_QUIZ_RUN_ID_KEY); return OWNER; }, UNREADABLE],
+    ["an owner from an account that is no longer open", () => {
+      setQuestionAttachmentAccount("invented-a");
+      const owner = quizRecoveryOwner("invented-profile")!;
+      local.values.set(activeQuizOwnerKey(owner), copy(owner));
+      setQuestionAttachmentAccount("invented-b");
+      return owner;
+    }, UNREADABLE],
+    ["no owner", () => undefined, UNREADABLE],
+  ];
+
+  it.each(cases)("%s", (_label, arrange, expected) => {
+    const owner = arrange();
+    const before = [new Map(local.values), new Map(session.values)];
+    expect(readSavedRun(owner)).toEqual(expected);
+    // Reading changes nothing: no copy is written, replaced or removed.
+    expect([local.values, session.values]).toEqual(before);
+    for (const storage of [local, session]) {
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(storage.removeItem).not.toHaveBeenCalled();
+      expect(storage.clear).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reads a run again once its copy can be read, and none once it is gone", () => {
+    local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER));
+    refusedLocal.add(activeQuizOwnerKey(OWNER));
+    expect(readSavedRun(OWNER)).toEqual(UNREADABLE);
+    refusedLocal.clear();
+    expect(readSavedRun(OWNER)).toEqual(ACTIVE);
+    local.values.delete(activeQuizOwnerKey(OWNER));
+    expect(readSavedRun(OWNER)).toEqual(NONE);
   });
 });

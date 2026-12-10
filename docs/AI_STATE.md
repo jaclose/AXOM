@@ -34,14 +34,15 @@ development and full verification of a 30k+ question study page.
   copies are read, never changed, and one that could not be carried over stays on screen
   until trying again carries it over (MOTHERSHIP). The course step stays in the course last worked in,
   new questions claim it only when the catalog proves it, a course block finishes only
-  on a pass on one of its own rows, and a practice block only once all its questions are
-  answered (APEX). Only saved plans count among the newest seven days kept (FORGE R580).
+  on a pass on one of its own rows, a practice block only once all its questions are
+  answered, and a resume block only once no run is saved, never while a saved copy cannot
+  be read (APEX). Only saved plans count among the newest seven days kept (FORGE R580).
   Each press names its blocks by a random token, so no two share an id even in the same
   millisecond (MOTHERSHIP); ids saved earlier stay as saved, shared ones too (for JD).
   Exports and complete backups hold no plan; local safety backups can hold one an earlier
   build left in local storage (keeping it out is for JD and the save lane). The AEGIS
   privacy finding, the rollback contract (FORGE R575) and the retention policy itself
-  (FORGE R580 to R583) stay open for JD. Typecheck, lint, 6,656 unit tests (37 skipped)
+  (FORGE R580 to R583) stay open for JD. Typecheck, lint, 6,679 unit tests (37 skipped)
   and the 11 plan browser cases pass.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before

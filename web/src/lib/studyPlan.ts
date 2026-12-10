@@ -18,7 +18,8 @@ import { buildStudyRecord, countedAttemptEvents, countedTime, studyDay, type Stu
 import { localDateKey } from "./dailyRollover";
 import { canonicalStudyLogs } from "./targetContributions";
 import { quizPracticeLogId } from "./quizPracticeProgress";
-import { readActiveQuiz, type QuizRecoveryOwner } from "./quizRecovery";
+import { activeQuizPresence, readActiveQuiz, type QuizRecoveryOwner } from "./quizRecovery";
+import { getQuestionAttachmentScope } from "./questionAttachmentScope";
 
 export type StudyActionKind = "resume-run" | "sure-and-wrong" | "retry-missed" | "continue-course" | "new-questions" | "flagged";
 
@@ -79,15 +80,32 @@ export interface StudyPlan {
 export interface ActiveRun { total: number }
 
 /**
+ * This owner's unfinished run as this device holds it now: one that can be
+ * read, none, or saved copies that cannot be read now.
+ */
+export type SavedRun = { state: "active"; run: ActiveRun } | { state: "none" } | { state: "unreadable" };
+const NO_SAVED_RUN: SavedRun = { state: "none" };
+const UNREADABLE_RUN: SavedRun = { state: "unreadable" };
+
+/**
  * The only reader of browser storage here; buildStudyPlan itself stays pure.
  * It reads this owner's unfinished run the way the Question Bank resumes it,
- * so another owner's run, or a copy no owner claims, is never mentioned. An
- * unreadable saved run is the Question Bank's to recover, so the plan simply
- * does not mention it.
+ * so another owner's run, or a copy no owner claims, is never mentioned.
+ * Whether a run is saved at all is the check that stops a new quiz from
+ * starting (activeQuizPresence), so a copy that cannot be read, a refused
+ * read or an owner this account cannot read for is "unreadable", never
+ * "none": a run is not taken as finished while it may still be saved. An
+ * unreadable run is the Question Bank's to recover, so a new plan does not
+ * offer it. Nothing is written.
  */
-export function readActiveRun(owner: QuizRecoveryOwner | undefined): ActiveRun | null {
-  const run = readActiveQuiz(owner);
-  return run ? { total: run.poolIds.length } : null;
+export function readSavedRun(owner: QuizRecoveryOwner | undefined): SavedRun {
+  if (!owner || owner.accountOwner !== getQuestionAttachmentScope().owner) return UNREADABLE_RUN;
+  let presence: ReturnType<typeof activeQuizPresence>;
+  try { presence = activeQuizPresence(owner); } catch { return UNREADABLE_RUN; }
+  if (presence === "none") return NO_SAVED_RUN;
+  // A run that was there a moment ago but cannot be read now stays unreadable until the next reading.
+  const run = presence === "active" ? readActiveQuiz(owner) : undefined;
+  return run ? { state: "active", run: { total: run.poolIds.length } } : UNREADABLE_RUN;
 }
 
 export interface StudyPlanOptions {

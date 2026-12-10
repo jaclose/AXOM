@@ -4,7 +4,7 @@ import { useStore } from "../../lib/store";
 import { useClockNow } from "../../lib/clock";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { buildStudyRecord } from "../../lib/studyRecord";
-import { observedDay, readActiveRun, type ObservedDay } from "../../lib/studyPlan";
+import { observedDay, readSavedRun, type ObservedDay, type SavedRun } from "../../lib/studyPlan";
 import {
   addNextBlock, ASSUMED_SECONDS_PER_QUESTION, blockProgress, candidateBlocks, canStartBlock, courseRows, createDayPlan, DAY_BUDGETS, dayPace, dayPlanKey,
   lastDayBudget, MAX_SAVED_DAY_BLOCKS, MIN_TIMED_ANSWERS, newDayPlanOperationId, planFitsRecord, planIsFull, replanDay, saveDayBudget, trackerPassesSince, unclaimedBlocks,
@@ -34,9 +34,12 @@ function answersLine({ answered, scored, accuracy }: Pick<ObservedDay, "answered
   return `${plural(answered, "answer")}${scored < answered ? `, ${scored.toLocaleString()} scored` : ""}, ${accuracy}% correct`;
 }
 
-/** Minutes a block still needs: a practice block shrinks with every question answered, and needs none while nothing in it can be started. */
+/**
+ * Minutes a block still needs: a practice block shrinks with every question answered, and needs none while nothing in it
+ * can be started, nor does an unfinished run whose saved copy cannot be read.
+ */
 function minutesLeft(block: PlannedBlock, progress: BlockProgress | undefined): number {
-  if (!progress || progress.status !== "open") return 0;
+  if (!progress || progress.status !== "open" || progress.unreadable) return 0;
   if (!block.questionIds?.length) return block.minutes;
   if (!progress.remainingIds.length) return 0;
   return Math.max(1, Math.round(block.minutes * progress.remainingIds.length / block.questionIds.length));
@@ -55,6 +58,7 @@ function blockMeta(block: PlannedBlock, progress: BlockProgress): string {
     return progress.remainingIds.length ? `About ${minutesLeft(block, progress)} min · ${count}` : `Nothing to answer now · ${count}`;
   }
   if (progress.status === "done") return block.kind === "resume-run" ? "Done · no unfinished block is saved" : "Done · a course pass is recorded";
+  if (progress.unreadable) return "Not marked done · the block saved on this device cannot be read right now";
   if (block.kind !== "continue-course") return `About ${block.minutes} min`;
   // Course work saved before blocks named their rows cannot tell which pass is its own, so it waits for a replan.
   return `One ${block.minutes} min focus sprint${courseRows(block) ? "" : " · Replan so AXOM can mark it done"}`;
@@ -85,6 +89,8 @@ function holderNow(): PlanHolder | null {
 const slotNow = (): string | null => holderNow()?.slot ?? null;
 
 const OPENING: DayPlanView = { ready: false, plan: null };
+const NO_SAVED_RUN: SavedRun = { state: "none" };
+const UNREADABLE_RUN: SavedRun = { state: "unreadable" };
 const openingView = () => OPENING;
 const noSubscription = () => () => undefined;
 
@@ -104,8 +110,12 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const holder = useMemo(() => planHolder(scope, replacementVersion, profileUserId, state.journal, dayKey), [scope, replacementVersion, profileUserId, state.journal, dayKey]);
   const slot = holder?.slot ?? null;
   const record = useMemo(() => buildStudyRecord(state.questions ?? [], clock, state.questionSets ?? []), [state.questions, state.questionSets, clock]);
-  const runTotal = holder ? readActiveRun(holder.owner)?.total ?? 0 : 0;
-  const activeRun = useMemo(() => runTotal ? { total: runTotal } : null, [runTotal]);
+  // Read again on every draw. The plan and its progress follow what it says, not the object read: a run's size, none, or unreadable.
+  const read = holder ? readSavedRun(holder.owner) : NO_SAVED_RUN;
+  const runKey = read.state === "active" ? read.run.total : read.state;
+  const savedRun = useMemo((): SavedRun => typeof runKey === "number" ? { state: "active", run: { total: runKey } }
+    : runKey === "unreadable" ? UNREADABLE_RUN : NO_SAVED_RUN, [runKey]);
+  const activeRun = savedRun.state === "active" ? savedRun.run : null;
   const pace = useMemo(() => dayPace(record), [record]);
   const candidates = useMemo(() => candidateBlocks(state, record, activeRun, pace, clock), [state, record, activeRun, pace, clock]);
   // One session per owner, workspace and day. Another slot drops the plan held for the last one before anything is drawn.
@@ -137,8 +147,8 @@ export function TodayPlan({ fallback = null }: { fallback?: ReactNode }) {
   const progressFor = useCallback((target: DayPlanSnapshot | null) => {
     const skipped = new Set(target?.skipped ?? []);
     const passesSince = (at: number, rowIds: readonly string[]) => trackerPassesSince(tracker ?? [], rowIds, at, record.now);
-    return new Map((target?.blocks ?? []).map(block => [block.id, blockProgress(block, record, { skipped, activeRun, passesSince })]));
-  }, [record, activeRun, tracker]);
+    return new Map((target?.blocks ?? []).map(block => [block.id, blockProgress(block, record, { skipped, savedRun, passesSince })]));
+  }, [record, savedRun, tracker]);
   const progress = useMemo(() => progressFor(plan), [progressFor, plan]);
   // A question answered wrong in the newest block holding it is free again, so the plan can offer it as a retry, once.
   const later = useMemo(() => plan ? unclaimedBlocks(candidates, plan, progress) : [], [plan, candidates, progress]);

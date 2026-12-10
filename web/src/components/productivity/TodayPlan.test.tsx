@@ -675,6 +675,64 @@ describe("whose plan it is", () => {
     expect(blocks()[0].querySelector("h3")?.textContent).toBe("Finish the block you started");
     expect(blocks()[0].textContent).toContain("About 5 min");
   });
+
+  it("never marks the unfinished block done while its saved copy cannot be read, and writes nothing over it", async () => {
+    seedRecord();
+    const owner = localOwner();
+    const ownerKey = activeQuizOwnerKey(owner);
+    const saved = JSON.stringify({
+      mode: "tutor", poolIds: ["plan-run-1", "plan-run-2", "plan-run-3"], index: 0, answers: [], revealed: false,
+      startedAt: NOW.toISOString(), timed: false, filters: {}, runId: "invented-run", recoveryOwner: owner,
+    });
+    localStorage.setItem(ownerKey, saved);
+    render(<TodayPlan />);
+    await settle();
+    const RESUME = "Finish the block you started";
+    const UNREADABLE = "Not marked done · the block saved on this device cannot be read right now";
+    const resume = () => within(blocks()[0]).queryByRole("button", { name: `Resume: ${RESUME}` });
+    const heading = () => screen.getByRole("region", { name: "Plan for today" }).querySelector(".today-plan-head p")?.textContent ?? "";
+    const reopen = async () => { cleanup(); render(<TodayPlan />); await settle(); };
+    expect(blocks()[0].querySelector("h3")?.textContent).toBe(RESUME);
+    expect(resume()).not.toBeNull();
+    const planBefore = await savedRaw();
+
+    // A damaged copy: the block stays open with nothing to start, and the next block is the step to take.
+    localStorage.setItem(ownerKey, "{damaged");
+    await reopen();
+    expect(blocks()[0].querySelector("h3")?.textContent).toBe(RESUME);
+    expect(blocks()[0].textContent).toContain(UNREADABLE);
+    expect(blocks()[0].className).toContain("open");
+    expect(resume()).toBeNull();
+    expect(within(blocks()[0]).getByRole("button", { name: `Skip for today: ${RESUME}` })).toBeTruthy();
+    expect(blocks()[0].getAttribute("aria-current")).toBeNull();
+    expect(blocks()[1].getAttribute("aria-current")).toBe("step");
+    expect(heading()).toMatch(/^0 of /);
+    expect(localStorage.getItem(ownerKey)).toBe("{damaged");
+
+    // A refused read is read the same way.
+    localStorage.setItem(ownerKey, saved);
+    const read = Storage.prototype.getItem;
+    const refuse = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      if (key === ownerKey) throw new DOMException("Invented refusal", "SecurityError");
+      return read.call(this, key);
+    });
+    await reopen();
+    expect(blocks()[0].textContent).toContain(UNREADABLE);
+    expect(resume()).toBeNull();
+    expect(heading()).toMatch(/^0 of /);
+    refuse.mockRestore();
+
+    // Once the copy reads again the block can be resumed, and only once no copy is saved is it done.
+    await reopen();
+    expect(resume()).not.toBeNull();
+    expect(localStorage.getItem(ownerKey)).toBe(saved);
+    localStorage.removeItem(ownerKey);
+    await reopen();
+    expect(blocks()[0].textContent).toContain("Done · no unfinished block is saved");
+    expect(heading()).toMatch(/^1 of /);
+    // Reading the run never changed the saved plan.
+    expect(await savedRaw()).toBe(planBefore);
+  });
 });
 
 describe("recorded today", () => {
