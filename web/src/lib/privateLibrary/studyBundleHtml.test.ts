@@ -338,6 +338,7 @@ describe("study page sub- and superscripts, in tables and in one line of text", 
       ["10<sup>−3</sup> mol/L", "10<sup>−3</sup> mol/L", "10⁻³ mol/L"],
       ["10<sup>-3</sup> mol/L", "10<sup>-3</sup> mol/L", "10⁻³ mol/L"],
       ["H<sub>2</sub>O", "H<sub>2</sub>O", "H₂O"],
+      ["HCO<sub>3</sub><sup>-</sup>", "HCO<sub>3</sub><sup>-</sup>", "HCO₃⁻"],
       ["<strong>Ca<sup>2+</sup></strong>", "<b>Ca<sup>2+</sup></b>", "Ca²⁺"],
     ]) {
       const notes = new Set<StudyTableNote>();
@@ -367,7 +368,7 @@ describe("study page sub- and superscripts, in tables and in one line of text", 
   });
 
   it("leaves numbers and notation written plainly as they are, in a plain table", () => {
-    for (const inner of ["103/µL", "10³/µL", "10^3/µL", "10⁻³ mol/L", "H₂O", "2nd", "Na+ and K+"]) {
+    for (const inner of ["103/µL", "130 mmol/L", "10³/µL", "10^3/µL", "10⁻³ mol/L", "H₂O", "2nd", "Na+ and K+"]) {
       expect(studyHtmlToBlocks(cell(inner)), inner).toEqual([{ type: "table", rows: [[inner]] }]);
       expect(studyHtmlToPlainText(cell(inner)), inner).toBe(inner);
     }
@@ -398,6 +399,22 @@ describe("study page sub- and superscripts, in tables and in one line of text", 
     // Formatting nested deep with nothing inside it is dropped in one pass, in a paragraph and in a cell.
     expect(studyHtmlToBlocks(`${"<i>".repeat(20000)}${"</i>".repeat(20000)}x`)).toEqual([{ type: "text", text: "x" }]);
     expect(studyHtmlToBlocks(cell(`${"<u>".repeat(20000)}${"</u>".repeat(20000)}x`))).toEqual([{ type: "table", rows: [["x"]] }]);
+  });
+
+  it("holds a table with another table inside a cell, and keeps that table's words apart", () => {
+    const notes = new Set<StudyTableNote>();
+    const html = "<table><tr><td>A<table><tr><td>10</td><td>3</td></tr><tr><td>Na</td></tr></table>B</td><td>C</td></tr></table>";
+    expect(studyHtmlToBlocks(html, notes)).toEqual([{ type: "table", rows: [["A 10 3 Na B", "C"]] }]);
+    expect([...notes]).toEqual(["nested-table"]);
+    // Formatting in the inner table stays with the cell it sits in.
+    const inner = "<table><tr><td>Count<table><tr><td>10<sup>3</sup>/µL</td></tr></table></td></tr></table>";
+    const formatted = new Set<StudyTableNote>();
+    expect(studyHtmlToBlocks(inner, formatted)).toEqual([{ type: "table", rows: [["Count 10<sup>3</sup>/µL"]], rich: true }]);
+    expect([...formatted]).toEqual(["nested-table"]);
+    expect(studyHtmlToPlainText(inner)).toBe("Count 10³/µL");
+    expect(studyTableNoteMessage("nested-table", "choice B")).toBe(
+      "A table in the choice B has another table inside one of its cells, which AXOM shows as words in that cell. Compare it with the page.",
+    );
   });
 
   it("keeps notation in a table's caption and in a table too large to lay out", () => {

@@ -334,7 +334,7 @@ describe("a study page as a prepared library", () => {
     expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
     expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
     expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
-    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@4", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@5", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
 
     const missing = question(quiz, "inv-2");
     expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });

@@ -320,7 +320,7 @@ class BlockWriter {
  * Why a table could not be shown exactly as the page shows it. The question is
  * then held, with a reason a person can read (`studyTableNoteMessage`).
  */
-export type StudyTableNote = "overlapping-cells" | "table-too-large" | "unread-table-tag" | "words-outside-cells";
+export type StudyTableNote = "nested-table" | "overlapping-cells" | "table-too-large" | "unread-table-tag" | "words-outside-cells";
 
 /** A browser's own ceilings for a span. */
 const MAX_COLUMN_SPAN = 1000;
@@ -513,6 +513,8 @@ function finishTable(table: TableDraft, notes?: Set<StudyTableNote>): QuestionBl
 /** A table note as the reason a held question gives, naming where the table is. */
 export function studyTableNoteMessage(note: StudyTableNote, place: string): string {
   switch (note) {
+    case "nested-table":
+      return `A table in the ${place} has another table inside one of its cells, which AXOM shows as words in that cell. Compare it with the page.`;
     case "overlapping-cells":
       return `Cells of a table in the ${place} overlap on the study page, so AXOM cannot show that table exactly as the page does. Compare it with the page.`;
     case "table-too-large":
@@ -536,6 +538,8 @@ export function studyCellSpans(startTag: string): { rowSpan: number; columnSpan:
   return { rowSpan, columnSpan };
 }
 
+/** Tags that end a nested table's cell or row, or its caption or row group. */
+const NESTED_BOUNDARY = new Set(["caption", "tbody", "td", "tfoot", "th", "thead", "tr"]);
 /** A table tag left in the text is one AXOM could not split as a browser does, as after an unclosed quote. */
 const STRAY_TABLE_TAG = /<\/?(?:table|thead|tbody|tfoot|tr|td|th|caption|colgroup|col)(?=[\t\n\f\r />]|$)/i;
 
@@ -559,6 +563,12 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
       draft.rows.at(-1)?.cells.push({ ...shape, ...run.finish() });
     }
     draft.cell = undefined;
+  };
+  // Where a nested table's cell, row or table ends, its words stay apart in the cell it sits in.
+  const keepApart = (draft: TableDraft) => {
+    if (draft.cell) draft.cell.run.add(" ");
+    else if (draft.captionOpen) draft.caption.add(" ");
+    else draft.outside += " ";
   };
   const finish = (draft: TableDraft) => {
     closeCell(draft);
@@ -597,13 +607,17 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
         if (tableDepth === 1) {
           writer.flush();
           table = { rows: [], group: 0, rowOpen: false, caption: new RichRun(), captionOpen: false, outside: "" };
+        } else if (table) {
+          // AXOM draws no table inside a cell, so the question is held to compare with the page.
+          notes?.add("nested-table");
+          keepApart(table);
         }
       } else if (tableDepth > 0) {
         tableDepth -= 1;
         if (tableDepth === 0 && table) {
           finish(table);
           table = undefined;
-        }
+        } else if (table) keepApart(table);
       }
       continue;
     }
@@ -615,8 +629,11 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
         else if (table.captionOpen) table.caption.inline(tag, closing);
         continue;
       }
-      // A nested table's words join the cell they sit in.
-      if (tableDepth > 1) continue;
+      // A nested table's words join the cell they sit in, apart from each other.
+      if (tableDepth > 1) {
+        if (NESTED_BOUNDARY.has(name)) keepApart(table);
+        continue;
+      }
       if (name === "thead" || name === "tbody" || name === "tfoot") {
         // A row group ends the row and the cell before it.
         closeCell(table);

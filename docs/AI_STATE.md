@@ -8,11 +8,11 @@ authority: current-state
 ## Study page tables · 2026-12-10
 
 Same PR. Study pages lost `rowspan` and `colspan`, read `&#50;` spans as 1 and a cell's
-`10<sup>3</sup>` as 103 (Maintenance, FORGE R597). Tables are laid out as a browser does
-(checked in Chromium) with formatted cells, one-line text writes 10³, and doubtful tables hold
-their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)). Converter `@4`.
+`10<sup>3</sup>` as 103 (Maintenance, FORGE R597, R598). Tables are laid out as a browser does
+(checked in Chromium) with formatted cells, one-line text writes 10³, and doubtful or nested
+tables hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)). Converter `@5`.
 A repeat install that would change a saved table changes nothing saved; correcting earlier
-preview installs is for JD. JD's page: counts unchanged. 6,718 unit tests (37 skipped) pass.
+preview installs is for JD. JD's page: counts unchanged. 6,719 unit tests (37 skipped) pass.
 
 ## Study report, plan for today and scale · 2026-12-09
 
