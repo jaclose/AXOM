@@ -376,6 +376,87 @@ describe("a page still on an earlier study day", () => {
     expect(localStorage.getItem(dayPlanKey(GUEST))).toBe(JSON.stringify(local));
   });
 
+  it.each(["at once", "at commit"] as const)("keeps the plan it was carrying over from the single copy on the page when that save fails %s, and carries it over when tried again", async how => {
+    const single = { ...threeBlocks(GUEST, 10), skipped: ["a@10"] };
+    const local = { ...threeBlocks(GUEST, 20), skipped: ["b@20"] };
+    localStorage.setItem(dayPlanKey(GUEST), JSON.stringify(local));
+    await keepSingle(single);
+    const page = new DayPlanSession(GUEST, DAY, "slot", () => true);
+    try {
+      const refusal = refuseWrites(how);
+      page.open(threeBlocks(GUEST, 30), always.fits);
+      await settleDayPlanWorkForTests();
+      expect(await singleRaw()).toBe(JSON.stringify(single));
+      expect(await storedRaw(GUEST)).toBeUndefined();
+      expect(page.getView()).toMatchObject({ plan: single, draft: { base: single } });
+      refusal.mockRestore();
+      expect(await page.retry(always.fits)).toBe(true);
+      expect(await stored()).toEqual(single);
+      expect(await singleRaw()).toBeUndefined();
+      expect(localStorage.getItem(dayPlanKey(GUEST))).toBe(JSON.stringify(local));
+    } finally { page.dispose(); }
+  });
+
+  it("carries over the single copy's plan when tried again after the opening could not use the database at all", async () => {
+    const single = { ...threeBlocks(), skipped: ["a@10"] };
+    await keepSingle(single);
+    const page = new DayPlanSession(GUEST, DAY, "slot", () => true);
+    try {
+      const factory = globalThis.indexedDB;
+      Reflect.deleteProperty(globalThis, "indexedDB");
+      page.open(threeBlocks(GUEST, 30), always.fits);
+      await settleDayPlanWorkForTests();
+      globalThis.indexedDB = factory;
+      expect(await page.retry(always.fits)).toBe(true);
+      expect(await stored()).toEqual(single);
+      expect(page.getView().plan).toEqual(single);
+      expect(await singleRaw()).toBeUndefined();
+    } finally { page.dispose(); }
+  });
+
+  it("makes an unsaved skip again on the single copy as it is now, so a later change from an earlier build is kept", async () => {
+    const single = { ...threeBlocks(), skipped: ["a@10"] };
+    await keepSingle(single);
+    const page = new DayPlanSession(GUEST, DAY, "slot", () => true);
+    try {
+      const refusal = refuseWrites();
+      page.open(threeBlocks(), always.fits);
+      await settleDayPlanWorkForTests();
+      page.change(skip("b@10"), always.fits);
+      await settleDayPlanWorkForTests();
+      refusal.mockRestore();
+      await keepSingle({ ...single, skipped: ["a@10", "c@10"] });
+      expect(await page.retry(always.fits)).toBe(true);
+      expect(await stored()).toMatchObject({ skipped: ["a@10", "c@10", "b@10"] });
+      expect(await singleRaw()).toBeUndefined();
+    } finally { page.dispose(); }
+  });
+
+  it("keeps the day's copy another tab saved meanwhile, and leaves the single copy as it was", async () => {
+    const single = { ...threeBlocks(), skipped: ["a@10"] };
+    await keepSingle(single);
+    const page = new DayPlanSession(GUEST, DAY, "slot", () => true);
+    try {
+      const refusal = refuseWrites();
+      page.open(threeBlocks(GUEST, 30), always.fits);
+      await settleDayPlanWorkForTests();
+      refusal.mockRestore();
+      const daily = { ...threeBlocks(GUEST, 40), skipped: ["b@40"] };
+      await keep(daily);
+      expect(await page.retry(always.fits)).toBe(true);
+      expect(await stored()).toEqual(daily);
+      expect(await singleRaw()).toBe(JSON.stringify(single));
+    } finally { page.dispose(); }
+  });
+
+  it("never removes the single copy for a page that moved on", async () => {
+    const single = { ...threeBlocks(), skipped: ["a@10"] };
+    await keepSingle(single);
+    expect(await changeDayPlan({ base: threeBlocks(), changes: [] }, { ...always, current: () => false })).toBeNull();
+    expect(await singleRaw()).toBe(JSON.stringify(single));
+    expect(await storedRaw(GUEST)).toBeUndefined();
+  });
+
   it.each([
     ["a later day", { ...threeBlocks(), dayKey: "2026-12-10", skipped: ["c@10"] }, threeBlocks(GUEST, 20)],
     ["an earlier day", { ...earlier(), skipped: ["c@10"] }, threeBlocks(GUEST, 20)],

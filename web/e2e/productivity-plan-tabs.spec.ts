@@ -338,9 +338,28 @@ test("Plan for today keeps the copy an earlier build saved for another day, and 
   await page.reload({ waitUntil: "networkidle" });
   await expect(plan(page).getByRole("status").filter({ hasText: "This plan could not be saved on this device" })).toBeVisible();
   expect(await readPlans(earlierBuild)).toEqual({ [ownerKey]: forToday });
-  // Once saving works again, the plan is carried over and the copy removed with it.
+  // While it cannot be carried over, the page still shows the earlier build's plan, with its skip.
+  await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(2);
+  // Once saving works again, opening the day carries the plan over and removes the copy with it.
   await page.evaluate(flag => sessionStorage.removeItem(flag), FAIL_PLAN_SAVES);
   await page.reload({ waitUntil: "networkidle" });
+  await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
+  await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(2);
+  const reopened = await readPlans(earlierBuild);
+  expect(Object.keys(reopened)).toEqual([todayKey]);
+  expect(JSON.parse(reopened[todayKey]).skipped).toEqual([today.blocks[0].id]);
+
+  // The same again, now carried over by trying again on the same page, without opening the day again.
+  await writePlans(earlierBuild, { [ownerKey]: forToday }, [todayKey]);
+  await page.evaluate(flag => sessionStorage.setItem(flag, "yes"), FAIL_PLAN_SAVES);
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(plan(page).getByRole("status").filter({ hasText: "This plan could not be saved on this device" })).toBeVisible();
+  await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
+  expect(await readPlans(earlierBuild)).toEqual({ [ownerKey]: forToday });
+  await page.evaluate(flag => sessionStorage.removeItem(flag), FAIL_PLAN_SAVES);
+  await plan(page).getByRole("button", { name: "Try saving again" }).click();
+  await expect(plan(page).getByRole("button", { name: "Try saving again" })).toHaveCount(0);
   await expect(plan(page).getByRole("button", { name: /^Put back: / })).toHaveCount(1);
   await expect(plan(page).getByRole("button", { name: /^Skip for today: / })).toHaveCount(2);
   const after = await readPlans(earlierBuild);

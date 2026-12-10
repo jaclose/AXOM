@@ -114,7 +114,10 @@ fits, the day's plan comes from the single copy per owner an earlier build of th
 database kept, when it is that day's and fits, or else from local storage, where earlier
 versions kept it and which is never changed. That single copy is removed only in the
 transaction that saves its plan as its day's copy; one for another day, one that does not
-fit and one whose day already has a copy that fits are kept as they are. A page that has
+fit and one whose day already has a copy that fits are kept as they are. When that save
+fails, the page keeps showing the plan it was carrying over, and trying again or the next
+change reads the copy again and carries it over, with any change made meanwhile, in one
+transaction (`changeDayPlan`). A page that has
 moved on to another owner or day changes nothing, not even the removal of old days, also
 when it moves on while its opening lists the saved days; a plan it saved before that stays
 saved. When

@@ -186,7 +186,8 @@ function keepNewestDays(store: IDBObjectStore, owner: DayPlanOwner, openedKey: s
  * does not fit, and one whose day already has a copy that fits are kept as
  * they are. A page that moved on changes nothing, and is given null when it
  * would have saved. When the database cannot be used, the plan stays on this
- * page only (`saved` is false).
+ * page only (`saved` is false): the plan this opening had chosen, such as the
+ * one it was carrying over, or else the earlier local storage's or `start`.
  */
 export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: DayPlanSnapshot | null, check: DayPlanCheck): Promise<DayPlanOpening | null> {
   const startingPlan = (earlier: DayPlanSnapshot | null = null) => {
@@ -194,7 +195,8 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
     const local = readLocalDayPlan(dayKey, owner);
     return local && check.fits(local) ? local : start;
   };
-  const step = { moved: false };
+  // The plan this opening chose, kept for the page if the transaction then fails.
+  const step: { moved: boolean; chosen?: DayPlanSnapshot } = { moved: false };
   try {
     return await transact("readwrite", (store, transaction) => {
       const key = storedPlanKey(owner, dayKey);
@@ -205,6 +207,7 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
       request.onsuccess = () => {
         const latest = parseDayPlan(storedText(request.result), dayKey, owner);
         if (latest && check.fits(latest)) {
+          step.chosen = latest;
           opening = { plan: latest, saved: true, wrote: false };
           if (check.current()) keepNewestDays(store, owner, key, check.current);
           return;
@@ -221,6 +224,8 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
           transaction.abort();
           return;
         }
+        // If this write cannot be saved, the page keeps this plan, also one it was carrying over.
+        step.chosen = plan;
         opening = { plan, saved: false, wrote: false };
         if (!isReadableDayPlan(plan) || !put(store, transaction, plan, key)) return;
         // Removed with the write that carries its plan over, so one never happens without the other.
@@ -232,7 +237,7 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
     });
   } catch {
     if (step.moved || !check.current()) return null;
-    const plan = startingPlan();
+    const plan = step.chosen && check.fits(step.chosen) ? step.chosen : startingPlan();
     return { plan, saved: !plan, wrote: false };
   }
 }
@@ -242,11 +247,14 @@ export async function openDayPlan(dayKey: string, owner: DayPlanOwner, start: Da
  * the result, in one transaction, so a change another tab saved meanwhile is
  * kept and none of this page's is lost or written over. Only the draft's own
  * day is read and written. The newest copy is used when it fits this
- * workspace, otherwise the draft's own plan. Without changes it saves the draft's own plan unless a copy that
- * fits is there. Null when the changes change nothing and no saved copy
- * fits, or when the page moved on before it could save. When the database
- * cannot be used, `saved` is false; the plan is then made on the newest copy
- * if it could be read, otherwise on the draft's own plan.
+ * workspace, otherwise the day's plan from the one copy an earlier build kept,
+ * when it fits, as an opening that could not save it left it, otherwise the
+ * draft's own plan. That copy is removed only in the transaction that saves
+ * its plan as the day's copy. Without changes it saves the plan it used
+ * unless a copy of the day that fits is there. Null when the changes change
+ * nothing and no saved copy fits, or when the page moved on before it could
+ * save. When the database cannot be used, `saved` is false; the plan is then
+ * made on the newest copy if it could be read, otherwise on the draft's own plan.
  */
 export async function changeDayPlan(draft: DayPlanDraft, check: DayPlanCheck): Promise<DayPlanSaved | null> {
   const { dayKey, owner } = draft.base;
@@ -254,16 +262,20 @@ export async function changeDayPlan(draft: DayPlanDraft, check: DayPlanCheck): P
   try {
     return await transact("readwrite", (store, transaction) => {
       const key = storedPlanKey(owner, dayKey);
+      // An opening that could not save may have left the day's plan in the copy an earlier build kept: read it again here.
+      const single = store.get(dayPlanKey(owner));
       const request = store.get(key);
       request.onsuccess = () => {
         const latest = parseDayPlan(storedText(request.result), dayKey, owner);
-        const base = latest && check.fits(latest) ? latest : draft.base;
+        const earlier = parseDayPlan(storedText(single.result), dayKey, owner);
+        const admittedEarlier = earlier && check.fits(earlier) ? earlier : null;
+        const base = latest && check.fits(latest) ? latest : admittedEarlier ?? draft.base;
         const next = replayChanges(base, draft.changes);
         if (!next && base === latest) {
           step.made = { plan: latest, saved: true, base, wrote: false };
           return;
         }
-        const plan = next ?? (draft.changes.length ? null : base);
+        const plan = next ?? (draft.changes.length && base !== admittedEarlier ? null : base);
         if (!plan) return;
         if (!check.current()) {
           step.moved = true;
@@ -272,6 +284,8 @@ export async function changeDayPlan(draft: DayPlanDraft, check: DayPlanCheck): P
         }
         step.made = { plan, saved: false, base, wrote: false };
         if (!isReadableDayPlan(plan) || !put(store, transaction, plan, key)) return;
+        // Removed with the write that carries its plan over, so one never happens without the other.
+        if (base === admittedEarlier) store.delete(dayPlanKey(owner));
         step.made = { plan, saved: true, base, wrote: true };
       };
       return () => step.made;

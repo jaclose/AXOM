@@ -31,7 +31,8 @@ development and full verification of a 30k+ question study page.
   change is one transaction on the newest copy, so two tabs both keep their change. A
   day keeps at most 24 blocks (FORGE R570); unsaved changes stay on screen with "Try
   saving again"; waits stop after 20 s; a page that moved on changes nothing; earlier
-  copies are read, never changed. The course step stays in the course last worked in,
+  copies are read, never changed, and one that could not be carried over stays on screen
+  until trying again carries it over (MOTHERSHIP). The course step stays in the course last worked in,
   new questions claim it only when the catalog proves it, a course block finishes only
   on a pass on one of its own rows, and a practice block only once all its questions are
   answered (APEX). Only saved plans count among the newest seven days kept (FORGE R580).
@@ -40,7 +41,7 @@ development and full verification of a 30k+ question study page.
   Exports and complete backups hold no plan; local safety backups can hold one an earlier
   build left in local storage (keeping it out is for JD and the save lane). The AEGIS
   privacy finding, the rollback contract (FORGE R575) and the retention policy itself
-  (FORGE R580 to R583) stay open for JD. Typecheck, lint, 6,650 unit tests (37 skipped)
+  (FORGE R580 to R583) stay open for JD. Typecheck, lint, 6,656 unit tests (37 skipped)
   and the 11 plan browser cases pass.
 
 Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before

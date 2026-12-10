@@ -97,7 +97,8 @@ localStorage as it is, so they hold any plan an earlier version left there; rest
 snapshot puts back only the workspace. Plans that earlier
 versions kept in localStorage are read, never changed, and the single copy per owner an
 earlier build of the database kept is removed only in the transaction that carries it over
-to its own day; any other such copy is kept. A page that moved on changes nothing: inside
+to its own day, an opening's or, when that opening could not save, a later change's; any
+other such copy is kept. A page that moved on changes nothing: inside
 the transaction it checks that it is still current right before it places a write, and again
 once the saved days are listed, before it removes old ones. What it placed while current
 commits with the transaction; nothing is undone when it moves on later. See [Plan
