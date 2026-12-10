@@ -2,6 +2,7 @@
 // Invented markup only. No study page content is used here.
 import { describe, expect, it } from "vitest";
 import { decodeEntities, studyCellSpans, studyHtmlToBlocks, studyHtmlToPlainText, studyTableNoteMessage, type StudyTableNote } from "./studyBundleHtml";
+import { inspectRichText, type TableBlock } from "../question-content/blocks";
 import { STUDY_CELL_SPAN_CASES } from "./studyCellSpans.testing";
 
 describe("study page markup", () => {
@@ -72,7 +73,7 @@ describe("study page markup", () => {
   });
 
   it("reads markup as one plain line for labels and rationales", () => {
-    expect(studyHtmlToPlainText("<p>Na<sup>+</sup> &amp; K<sup>+</sup></p><table><tr><td>x</td><td>y</td></tr></table>")).toBe("Na+ & K+\nx | y");
+    expect(studyHtmlToPlainText("<p>Na<sup>+</sup> &amp; K<sup>+</sup></p><table><tr><td>x</td><td>y</td></tr></table>")).toBe("Na⁺ & K⁺\nx | y");
     expect(studyHtmlToPlainText(null)).toBe("");
   });
 });
@@ -322,5 +323,89 @@ describe("study page spans written as character references, and table markup a b
     const clean = new Set<StudyTableNote>();
     studyHtmlToBlocks("<table>\n  <tr>\n    <td>a</td>\n  </tr>\n</table>", clean);
     expect(clean.size).toBe(0);
+  });
+});
+
+// Maintenance STUDY-TABLE-EXPONENT-FIDELITY: sub- and superscripts keep their meaning. A table keeps them as
+// formatting; one line of text writes them as raised or lowered characters, or marks them where none exists.
+// Words written plainly, as a literal 103, stay exactly as written.
+describe("study page sub- and superscripts, in tables and in one line of text", () => {
+  const cell = (inner: string) => `<table><tr><td>${inner}</td></tr></table>`;
+
+  it("keeps a power of ten, a negative power, a charge and a chemical formula in a table cell as formatting", () => {
+    for (const [inner, html, plain] of [
+      ["10<sup>3</sup>/µL", "10<sup>3</sup>/µL", "10³/µL"],
+      ["10<sup>−3</sup> mol/L", "10<sup>−3</sup> mol/L", "10⁻³ mol/L"],
+      ["10<sup>-3</sup> mol/L", "10<sup>-3</sup> mol/L", "10⁻³ mol/L"],
+      ["H<sub>2</sub>O", "H<sub>2</sub>O", "H₂O"],
+      ["<strong>Ca<sup>2+</sup></strong>", "<b>Ca<sup>2+</sup></b>", "Ca²⁺"],
+    ]) {
+      const notes = new Set<StudyTableNote>();
+      expect(studyHtmlToBlocks(cell(inner), notes), inner).toEqual([{ type: "table", rows: [[html]], rich: true }]);
+      expect(studyHtmlToPlainText(cell(inner)), inner).toBe(plain);
+      expect(notes.size, inner).toBe(0);
+    }
+  });
+
+  it("keeps formatting in a merged cell and in headers, and its notation on every line the cell covers", () => {
+    const merged = "<table><tr><td rowspan=2>10<sup>3</sup></td><td>A</td></tr><tr><td>B</td></tr></table>";
+    expect(studyHtmlToBlocks(merged)).toEqual([{
+      type: "table", rows: [["10<sup>3</sup>", "A"], ["", "B"]], rich: true, merges: [{ row: 0, column: 0, rowSpan: 2, columnSpan: 1 }],
+    }]);
+    expect(studyHtmlToPlainText(merged)).toBe("10³ | A\n10³ | B");
+    const headed = "<table><tr><th>Test</th><th>Count (×10<sup>9</sup>/L)</th></tr><tr><td>WBC</td><td>7.2</td></tr></table>";
+    expect(studyHtmlToBlocks(headed)).toEqual([{ type: "table", headers: ["Test", "Count (×10<sup>9</sup>/L)"], rows: [["WBC", "7.2"]], rich: true }]);
+    expect(studyHtmlToPlainText(headed)).toBe("Test | Count (×10⁹/L)\nWBC | 7.2");
+  });
+
+  it("escapes the words around formatting, so a formatted table runs no markup and keeps every character", () => {
+    const html = "<table><tr><td>TSH &lt; 0.1 &amp; T<sub>4</sub></td><td>a <i>b</i> &gt; c</td><td>plain & 103</td></tr></table>";
+    const blocks = studyHtmlToBlocks(html);
+    expect(blocks).toEqual([{ type: "table", rows: [["TSH &lt; 0.1 &amp; T<sub>4</sub>", "a <i>b</i> &gt; c", "plain &amp; 103"]], rich: true }]);
+    for (const value of (blocks[0] as TableBlock).rows[0]) expect(inspectRichText(value), value).toEqual({ html: value, escaped: false });
+    expect(studyHtmlToPlainText(html)).toBe("TSH < 0.1 & T₄ | a b > c | plain & 103");
+  });
+
+  it("leaves numbers and notation written plainly as they are, in a plain table", () => {
+    for (const inner of ["103/µL", "10³/µL", "10^3/µL", "10⁻³ mol/L", "H₂O", "2nd", "Na+ and K+"]) {
+      expect(studyHtmlToBlocks(cell(inner)), inner).toEqual([{ type: "table", rows: [[inner]] }]);
+      expect(studyHtmlToPlainText(cell(inner)), inner).toBe(inner);
+    }
+    // Formatting with nothing inside it, or closed where its cell ends, carries nothing past it.
+    expect(studyHtmlToBlocks(cell("<b></b>103"))).toEqual([{ type: "table", rows: [["103"]] }]);
+    expect(studyHtmlToBlocks("<table><tr><td><sup> </sup></td><td>103</td></tr></table>")).toEqual([{ type: "table", rows: [["", "103"]] }]);
+    expect(studyHtmlToBlocks("<table><tr><td><b>x</td><td>y</b></td></tr></table>")).toEqual([{ type: "table", rows: [["<b>x</b>", "y"]], rich: true }]);
+  });
+
+  it("writes sub- and superscripts in one line of text as raised or lowered characters, or marks them", () => {
+    for (const [html, plain] of [
+      ["10<sup>3</sup>/µL", "10³/µL"], ["10<sup>−3</sup> mol/L", "10⁻³ mol/L"], ["Ca<sup>2+</sup> and HCO<sub>3</sub><sup>-</sup>", "Ca²⁺ and HCO₃⁻"],
+      ["H<sub>2</sub>O", "H₂O"], ["t<sub>1/2</sub>", "t₁/₂"], ["2<sup>n</sup> gametes", "2ⁿ gametes"], ["10<sup> 6 </sup>", "10⁶"],
+      // Where no raised or lowered character exists, the meaning is kept with ^( ) or _( ).
+      ["C = C<sub>0</sub>e<sup>-kt</sup>", "C = C₀e^(-kt)"], ["Glucose<sup>a</sup>", "Glucose^(a)"], ["10<sup>0.5</sup>", "10^(0.5)"], ["5<sub>2a</sub>", "5_(2a)"],
+      // Words that read the same either way stay as written.
+      ["the 2<sup>nd</sup> dose", "the 2nd dose"], ["Drug<sup>®</sup>", "Drug®"], ["V<sub>max</sub> and HbA<sub>1c</sub>", "Vmax and HbA1c"], ["103 and 10³", "103 and 10³"],
+    ]) expect(studyHtmlToPlainText(html), html).toBe(plain);
+  });
+
+  it("keeps a tag inside itself once, as a browser shows it, so repeated tags cannot grow what AXOM keeps", () => {
+    expect(studyHtmlToBlocks("<b>a<b>b</b>c</b> d")).toEqual([{ type: "rich_text", html: "<b>abc</b> d" }]);
+    expect(studyHtmlToBlocks(cell("<sup><sup>3</sup></sup>"))).toEqual([{ type: "table", rows: [["<sup>3</sup>"]], rich: true }]);
+    // Bold opened 5,000 times and never closed, then 5,000 paragraphs: each paragraph reopens one tag, not 5,000.
+    const repeated = studyHtmlToBlocks(`${"<b>".repeat(5000)}${"<p>x</p>".repeat(5000)}`);
+    expect(repeated).toHaveLength(5000);
+    expect(repeated.every(block => block.type === "rich_text" && block.html === "<b>x</b>")).toBe(true);
+    // Formatting nested deep with nothing inside it is dropped in one pass, in a paragraph and in a cell.
+    expect(studyHtmlToBlocks(`${"<i>".repeat(20000)}${"</i>".repeat(20000)}x`)).toEqual([{ type: "text", text: "x" }]);
+    expect(studyHtmlToBlocks(cell(`${"<u>".repeat(20000)}${"</u>".repeat(20000)}x`))).toEqual([{ type: "table", rows: [["x"]] }]);
+  });
+
+  it("keeps notation in a table's caption and in a table too large to lay out", () => {
+    expect(studyHtmlToBlocks("<table><caption>Per 10<sup>3</sup> cells</caption><tr><td>a</td></tr></table>")).toEqual([{ type: "table", caption: "Per 10³ cells", rows: [["a"]] }]);
+    const notes = new Set<StudyTableNote>();
+    const row = Array.from({ length: 60 }, (_, index) => `<td colspan="1000">v${index}</td>`).join("");
+    const blocks = studyHtmlToBlocks(`<table><tr>${row}</tr><tr><td>10<sup>3</sup>/µL</td></tr></table>`, notes);
+    expect(blocks.at(-1)).toEqual({ type: "text", text: "10³/µL" });
+    expect([...notes]).toEqual(["table-too-large"]);
   });
 });

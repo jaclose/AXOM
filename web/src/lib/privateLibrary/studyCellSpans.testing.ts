@@ -41,4 +41,12 @@ export const STUDY_CELL_SPAN_CASES: readonly StudyCellSpanCase[] = [
   reads("<td title\"x>y\" rowspan=2>", 1), reads("<td title=a'b>c' rowspan=2>", 1),
   // Another element's name, not a cell's.
   held("<td-x rowspan=2>"), held("<td\u00a0rowspan=2>"),
+  // APEX SENTINEL STUDY-SPAN-DOM-PARITY: plain values, and characters a browser does not count as spaces.
+  reads("<td>", 1), reads("<td RowSpan=3>", 3), reads("<td rowspan=\"\">", 1), reads("<td rowspan>", 1), reads("<td rowspan=0>", 0),
+  reads("<td colspan=0>", 1), reads("<td rowspan=-0>", 0), reads("<td rowspan=-2>", 1), reads("<td rowspan=+2>", 2), reads("<td rowspan=2px>", 2),
+  reads("<td rowspan=2.5>", 2), reads("<td rowspan=99999999>", 65534), reads("<td colspan=99999999>", 1, 1000), reads("<td rowspan=\" \t\n2 \">", 2),
+  reads("<td title=\"rowspan=2\">", 1), reads("<td title=\"&#114;owspan=2\">", 1), reads("<td title=\"&#50;\" rowspan=3>", 3),
+  reads("<td rowspan\u00a0=2>", 1), reads("<td rowspan=\u00a02>", 1), reads("<td rowspan=\"\u00a02\">", 1), reads("<td rowspan\ufeff=2>", 1),
+  reads("<td rowspan\u000b=2>", 1), reads("<td title=\"x\"\u00a0rowspan=2>", 1), reads("<td title=a\u00a0rowspan=2>", 1),
+  reads("<td rowspan=2\u00a0colspan=3>", 2), reads("<td title=a\u000crowspan=2>", 2), reads("<td rowspan=2\u000ccolspan=3>", 2, 3),
 ];

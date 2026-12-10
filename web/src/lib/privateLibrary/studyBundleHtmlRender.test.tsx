@@ -45,6 +45,16 @@ describe("a study page table on the question screen", () => {
     ]);
   });
 
+  it("draws sub- and superscripts in table cells as formatting, also in a merged cell, and a literal 103 as written", () => {
+    const { container } = render(<QuestionBlocks blocks={studyHtmlToBlocks("<table><tr><td rowspan=\"2\">10<sup>3</sup>/µL</td><td>H<sub>2</sub>O</td></tr><tr><td>103</td></tr></table>")} content={content} mode="question" />);
+    const cells = [...container.querySelectorAll("td")];
+    expect(cells.map(cell => [cell.textContent, cell.querySelector("sup")?.textContent, cell.querySelector("sub")?.textContent, cell.getAttribute("rowspan")])).toEqual([
+      ["103/µL", "3", undefined, "2"],
+      ["H2O", undefined, "2", null],
+      ["103", undefined, undefined, null],
+    ]);
+  });
+
   it("draws row headers that span rows as header cells", () => {
     expect(drawn("<table><tr><th>Group</th><th>Test</th><th>Value</th></tr><tr><th rowspan=\"2\">Serum</th><td>Na</td><td>130</td></tr><tr><td>K</td><td>5.8</td></tr></table>")).toEqual([
       ["th:Group", "th:Test", "th:Value"],

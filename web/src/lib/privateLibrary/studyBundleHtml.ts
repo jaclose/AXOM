@@ -4,9 +4,11 @@
 //
 // Pure text work: no DOM, no network, no script. Only a known tag is a tag;
 // "<140 mg/dL" and "TSH < 0.1" stay text. Formatting AXOM keeps (bold,
-// italics, sub- and superscript) survives in a rich text block; anything else
-// keeps its words and loses its markup. Tables become table blocks and list
-// items become numbered or bulleted lines, in the order the page shows them.
+// italics, sub- and superscript) survives in a rich text block and in a table's
+// cells; anything else keeps its words and loses its markup. One line of plain
+// text writes a sub- or superscript so its meaning stays: 10³, never 103. Tables
+// become table blocks and list items become numbered or bulleted lines, in the
+// order the page shows them.
 // A table is laid out the way a browser lays it out: a cell that spans rows or
 // columns stays one merged cell, and every value keeps its row and column.
 // Tags are split where a browser splits them. A table AXOM cannot be sure of
@@ -44,6 +46,135 @@ export function decodeEntities(value: string): string {
 }
 
 const escapeRich = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * The formatting open in some text, each tag at most once: a tag inside itself
+ * changes nothing a reader sees, so it only counts, and what is reopened after
+ * a block boundary stays a handful of tags however the page repeats them.
+ */
+class OpenFormatting {
+  private open: string[] = [];
+  private repeated = new Map<string, number>();
+
+  get names(): readonly string[] { return this.open; }
+
+  /** The markup that opens `name`, or nothing when it is already open. */
+  opening(name: string): string {
+    if (this.open.includes(name)) {
+      this.repeated.set(name, (this.repeated.get(name) ?? 0) + 1);
+      return "";
+    }
+    this.open.push(name);
+    return `<${name}>`;
+  }
+
+  /** The markup that closes `name` and, in order, what was opened after it, so the markup stays balanced. */
+  closing(name: string): string {
+    const repeated = this.repeated.get(name) ?? 0;
+    if (repeated) {
+      this.repeated.set(name, repeated - 1);
+      return "";
+    }
+    const at = this.open.lastIndexOf(name);
+    if (at === -1) return "";
+    const closed = this.open.splice(at).reverse();
+    for (const tag of closed) this.repeated.delete(tag);
+    return closed.map(tag => `</${tag}>`).join("");
+  }
+}
+
+/** Formatting that holds nothing carries nothing: removed in one pass, so <b><i></i></b> leaves nothing. */
+function dropEmptyFormatting(html: string): string {
+  const kept: string[] = [];
+  for (const part of html.split(/(<\/?(?:b|i|u|sub|sup)>)/)) {
+    if (!part) continue;
+    if (part.startsWith("</") && kept.at(-1) === part.replace("/", "")) kept.pop();
+    else kept.push(part);
+  }
+  return kept.join("");
+}
+
+/** Raised and lowered characters fonts draw. A sub- or superscript made only of these is written with them. */
+const RAISED = new Map(Object.entries({
+  0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹", "+": "⁺", "-": "⁻", "−": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "/": "/", n: "ⁿ", i: "ⁱ",
+}));
+const LOWERED = new Map(Object.entries({
+  0: "₀", 1: "₁", 2: "₂", 3: "₃", 4: "₄", 5: "₅", 6: "₆", 7: "₇", 8: "₈", 9: "₉", "+": "₊", "-": "₋", "−": "₋", "=": "₌", "(": "₍", ")": "₎", "/": "/",
+}));
+
+/**
+ * A sub- or superscript in one line of plain text, where formatting cannot go,
+ * written so its meaning stays. Digits, signs and brackets become raised or
+ * lowered characters: 10<sup>3</sup> is 10³ and H<sub>2</sub>O is H₂O, never 103
+ * or H2O. A superscript with other characters is marked, as e^(-kt). What reads
+ * the same either way stays as written: an ordinal after a number (2nd), a mark
+ * such as ®, and a subscript of letters (Vmax), unless it would run a digit
+ * into the number before it, as 5_(2a).
+ */
+function shiftedText(value: string, tag: "sub" | "sup", before: string): string {
+  const words = value.replace(/\s+/g, " ").trim();
+  if (!words) return "";
+  const shifted = tag === "sup" ? RAISED : LOWERED;
+  if ([...words].every(character => shifted.has(character))) return [...words].map(character => shifted.get(character)).join("");
+  const afterDigit = /\d$/.test(before);
+  if (tag === "sub") return afterDigit && /^[\d+\-−=]/.test(words) ? `_(${words})` : words;
+  if (!/[\p{L}\p{N}]/u.test(words) || (afterDigit && /^(?:st|nd|rd|th)$/i.test(words))) return words;
+  return `^(${words})`;
+}
+
+/** Rich text as plain text: formatting dropped, sub- and superscripts as `shiftedText` writes them, a line break as a new line. */
+function richTextAsPlain(html: string): string {
+  let plain = "";
+  let shifted: { tag: "sub" | "sup"; depth: number; words: string } | undefined;
+  for (const part of html.split(/(<\/?(?:b|i|u|sub|sup)>|<br>)/)) {
+    const tag = /^<(\/?)(b|i|u|sub|sup|br)>$/.exec(part);
+    if (!tag) {
+      const words = decodeEntities(part);
+      if (shifted) shifted.words += words;
+      else plain += words;
+      continue;
+    }
+    const [, closing, name] = tag;
+    if (name === "br") {
+      if (shifted) shifted.words += " ";
+      else plain += "\n";
+    } else if ((name === "sub" || name === "sup") && (!shifted || shifted.tag === name)) {
+      if (!shifted) {
+        if (!closing) shifted = { tag: name, depth: 1, words: "" };
+      } else if ((shifted.depth += closing ? -1 : 1) === 0) {
+        plain += shiftedText(shifted.words, shifted.tag, plain);
+        shifted = undefined;
+      }
+    }
+  }
+  return shifted ? plain + shiftedText(shifted.words, shifted.tag, plain) : plain;
+}
+
+/** The words of a table cell or caption, plain and as rich text that keeps the formatting AXOM keeps, balanced. */
+class RichRun {
+  private plain = "";
+  private html = "";
+  private readonly formatting = new OpenFormatting();
+
+  add(words: string): void {
+    this.plain += words;
+    this.html += escapeRich(words);
+  }
+
+  inline(name: string, closing: boolean): void {
+    this.html += closing ? this.formatting.closing(name) : this.formatting.opening(name);
+  }
+
+  /** The words with tidy spaces, written as one line of plain text would, and the rich text when it keeps any formatting. */
+  finish(): { text: string; html?: string } {
+    if (!this.plain.trim()) return { text: "" };
+    // A browser closes formatting where its cell ends.
+    const open = [...this.formatting.names].reverse().map(tag => `</${tag}>`).join("");
+    const html = dropEmptyFormatting(`${this.html}${open}`.replace(/ {2,}/g, " ").trim());
+    if (!/<(?:b|i|u|sub|sup)>/.test(html)) return { text: this.plain.replace(/ {2,}/g, " ").trim() };
+    return { text: richTextAsPlain(html).replace(/ {2,}/g, " ").trim(), html };
+  }
+}
 
 interface Token { kind: "text"; text: string }
 /** Only a table cell keeps its attributes: its spans are the only ones AXOM reads. */
@@ -132,7 +263,7 @@ interface Paragraph { html: string; plain: string; formatted: boolean }
 class BlockWriter {
   readonly blocks: QuestionBlock[] = [];
   private paragraph: Paragraph = { html: "", plain: "", formatted: false };
-  private open: string[] = [];
+  private readonly formatting = new OpenFormatting();
 
   text(value: string): void {
     let decoded = decodeEntities(value).replace(/\s+/g, " ");
@@ -145,14 +276,10 @@ class BlockWriter {
 
   inline(name: string, closing: boolean): void {
     if (closing) {
-      const at = this.open.lastIndexOf(name);
-      if (at === -1) return;
-      // Close what was opened after it, in order, so the markup stays balanced.
-      for (const tag of this.open.splice(at).reverse()) this.paragraph.html += `</${tag}>`;
+      this.paragraph.html += this.formatting.closing(name);
       return;
     }
-    this.open.push(name);
-    this.paragraph.html += `<${name}>`;
+    this.paragraph.html += this.formatting.opening(name);
     this.paragraph.formatted = true;
   }
 
@@ -169,22 +296,18 @@ class BlockWriter {
   }
 
   flush(): void {
-    for (const tag of [...this.open].reverse()) this.paragraph.html += `</${tag}>`;
+    const open = this.formatting.names;
+    this.paragraph.html += [...open].reverse().map(tag => `</${tag}>`).join("");
     const plain = this.paragraph.plain.replace(/[ \n]+$/g, "").replace(/^ +/, "");
     if (plain.trim()) {
-      let html = this.paragraph.html.replace(/^(?: |<br>)+/, "").replace(/(?: |<br>)+((?:<\/[a-z]+>)*)$/, "$1");
       // A formatting tag left with nothing inside it carries nothing.
-      for (let previous = ""; previous !== html;) { previous = html; html = html.replace(/<(b|i|u|sub|sup)><\/\1>/g, ""); }
+      const html = dropEmptyFormatting(this.paragraph.html.replace(/^(?: |<br>)+/, "").replace(/(?: |<br>)+((?:<\/[a-z]+>)*)$/, "$1"));
       this.blocks.push(this.paragraph.formatted && /<(?:b|strong|i|em|u|sub|sup|br)>/.test(html)
         ? { type: "rich_text", html }
         : { type: "text", text: plain });
     }
-    this.paragraph = { html: "", plain: "", formatted: false };
     // Formatting does not leak across a block boundary; the next paragraph reopens it.
-    const reopened = this.open;
-    this.open = [];
-    for (const tag of reopened) this.inline(tag, false);
-    if (!reopened.length) this.paragraph.formatted = false;
+    this.paragraph = { html: open.map(tag => `<${tag}>`).join(""), plain: "", formatted: open.length > 0 };
   }
 
   push(block: QuestionBlock): void {
@@ -237,26 +360,27 @@ function spanNumber(value: string | undefined): number | undefined {
 
 type Section = "head" | "body" | "foot";
 /** `rowSpan` 0 runs to the end of the cell's row group, as on a page. */
-interface CellDraft { text: string; header: boolean; columnSpan: number; rowSpan: number }
+interface CellShape { header: boolean; columnSpan: number; rowSpan: number }
+/** A cell as read: its words, and the same words as rich text when the page formats them. */
+interface CellRead extends CellShape { text: string; html?: string }
 /** Rows in one thead, tbody or tfoot, or written straight in the table, share a group: no span runs past it. */
-interface RowDraft { cells: CellDraft[]; group: number; section: Section }
+interface RowDraft { cells: CellRead[]; group: number; section: Section }
 interface TableDraft {
   rows: RowDraft[];
   section?: Section;
   group: number;
   rowOpen: boolean;
-  caption: string;
+  caption: RichRun;
   captionOpen: boolean;
-  cell?: CellDraft;
+  cell?: CellShape & { run: RichRun };
   /** Words written between the cells, which a browser moves to just above the table. */
   outside: string;
 }
 
-function cellDraft(name: string, attributes: ReadonlyMap<string, string> | undefined, section: Section | undefined): CellDraft {
+function cellShape(name: string, attributes: ReadonlyMap<string, string> | undefined, section: Section | undefined): CellShape {
   const columns = spanNumber(attributes?.get("colspan"));
   const rows = spanNumber(attributes?.get("rowspan"));
   return {
-    text: "",
     header: name === "th" || section === "head",
     columnSpan: Math.min(MAX_COLUMN_SPAN, columns || 1),
     rowSpan: rows === undefined ? 1 : Math.min(MAX_ROW_SPAN, rows),
@@ -275,7 +399,7 @@ function renderOrder(rows: RowDraft[]): RowDraft[] {
   ];
 }
 
-interface PlacedCell { row: number; column: number; rowSpan: number; columnSpan: number; text: string; header: boolean }
+interface PlacedCell { row: number; column: number; rowSpan: number; columnSpan: number; text: string; html?: string; header: boolean }
 
 /**
  * Lay the cells out on a grid as a browser does. A cell starts in the first
@@ -320,7 +444,7 @@ function placeCells(rows: readonly RowDraft[]): { cells: PlacedCell[]; overlappe
       const stop = run && run[0] < end ? run[0] : end;
       if (stop < end) overlapped = true;
       const last = cell.rowSpan === 0 ? groupEnd[rowIndex] : Math.min(groupEnd[rowIndex], rowIndex + cell.rowSpan - 1);
-      cells.push({ row: rowIndex, column, rowSpan: last - rowIndex + 1, columnSpan: stop - column, text: cell.text, header: cell.header });
+      cells.push({ row: rowIndex, column, rowSpan: last - rowIndex + 1, columnSpan: stop - column, text: cell.text, html: cell.html, header: cell.header });
       if (last > rowIndex) started.push({ start: column, end, last });
       column = end;
     }
@@ -330,7 +454,7 @@ function placeCells(rows: readonly RowDraft[]): { cells: PlacedCell[]; overlappe
 }
 
 function finishTable(table: TableDraft, notes?: Set<StudyTableNote>): QuestionBlock[] {
-  const caption = table.caption.trim();
+  const caption = table.caption.finish().text;
   const placed = placeCells(renderOrder(table.rows));
   if (placed.overlapped) notes?.add("overlapping-cells");
   // A row with no words is left out, and a span through it is one row shorter.
@@ -357,12 +481,14 @@ function finishTable(table: TableDraft, notes?: Set<StudyTableNote>): QuestionBl
     return lines;
   }
 
+  // A table with any formatted cell keeps every cell as rich text, so a superscript stays raised and 10³ never reads 103.
+  const rich = cells.some(cell => cell.html !== undefined);
   const grid = Array.from({ length: height }, () => Array.from({ length: width }, () => ""));
   const firstColumn: Array<PlacedCell | undefined> = [];
   const merges: TableMerge[] = [];
   for (const cell of cells) {
     const columnSpan = Math.min(cell.columnSpan, width - cell.column);
-    grid[cell.row][cell.column] = cell.text;
+    grid[cell.row][cell.column] = rich ? cell.html ?? escapeRich(cell.text) : cell.text;
     if (cell.column === 0) for (let row = cell.row; row < cell.row + cell.rowSpan; row += 1) firstColumn[row] = cell;
     if (cell.rowSpan > 1 || columnSpan > 1) merges.push({ row: cell.row, column: cell.column, rowSpan: cell.rowSpan, columnSpan });
   }
@@ -379,6 +505,7 @@ function finishTable(table: TableDraft, notes?: Set<StudyTableNote>): QuestionBl
     rows: headed ? grid.slice(1) : grid,
     ...(caption ? { caption } : {}),
     ...(rowHeaders ? { rowHeaders: true } : {}),
+    ...(rich ? { rich: true } : {}),
     ...(merges.length ? { merges } : {}),
   }];
 }
@@ -405,7 +532,7 @@ export function studyTableNoteMessage(note: StudyTableNote, place: string): stri
 export function studyCellSpans(startTag: string): { rowSpan: number; columnSpan: number } | undefined {
   const cell = tokenize(startTag).find((piece): piece is TagToken => piece.kind === "tag" && !piece.closing && (piece.name === "td" || piece.name === "th"));
   if (!cell) return undefined;
-  const { rowSpan, columnSpan } = cellDraft(cell.name, cell.attributes, undefined);
+  const { rowSpan, columnSpan } = cellShape(cell.name, cell.attributes, undefined);
   return { rowSpan, columnSpan };
 }
 
@@ -426,14 +553,16 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
   let ignoredDepth = 0;
 
   const cellText = (value: string) => decodeEntities(value).replace(/\s+/g, " ");
-  const cleanCell = (value: string) => value.replace(/ {2,}/g, " ").trim();
   const closeCell = (draft: TableDraft) => {
-    if (draft.cell) draft.rows.at(-1)?.cells.push({ ...draft.cell, text: cleanCell(draft.cell.text) });
+    if (draft.cell) {
+      const { run, ...shape } = draft.cell;
+      draft.rows.at(-1)?.cells.push({ ...shape, ...run.finish() });
+    }
     draft.cell = undefined;
   };
   const finish = (draft: TableDraft) => {
     closeCell(draft);
-    const outside = cleanCell(draft.outside);
+    const outside = draft.outside.replace(/ {2,}/g, " ").trim();
     if (outside) {
       // After a tag AXOM could not read, words it finds outside the cells may sit inside one on the page.
       if (!notes?.has("unread-table-tag")) notes?.add("words-outside-cells");
@@ -447,8 +576,8 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
       const stray = STRAY_TABLE_TAG.test(piece.text);
       if (stray) notes?.add("unread-table-tag");
       if (table) {
-        if (table.cell) table.cell.text += cellText(piece.text);
-        else if (table.captionOpen) table.caption += cellText(piece.text);
+        if (table.cell) table.cell.run.add(cellText(piece.text));
+        else if (table.captionOpen) table.caption.add(cellText(piece.text));
         else if (!stray) table.outside += cellText(piece.text);
         continue;
       }
@@ -467,7 +596,7 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
         tableDepth += 1;
         if (tableDepth === 1) {
           writer.flush();
-          table = { rows: [], group: 0, rowOpen: false, caption: "", captionOpen: false, outside: "" };
+          table = { rows: [], group: 0, rowOpen: false, caption: new RichRun(), captionOpen: false, outside: "" };
         }
       } else if (tableDepth > 0) {
         tableDepth -= 1;
@@ -479,6 +608,13 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
       continue;
     }
     if (table) {
+      // Formatting stays with the cell or caption it is in, a nested table's too.
+      if (KEPT_INLINE.has(name)) {
+        const tag = name === "strong" ? "b" : name === "em" ? "i" : name;
+        if (table.cell) table.cell.run.inline(tag, closing);
+        else if (table.captionOpen) table.caption.inline(tag, closing);
+        continue;
+      }
       // A nested table's words join the cell they sit in.
       if (tableDepth > 1) continue;
       if (name === "thead" || name === "tbody" || name === "tfoot") {
@@ -500,10 +636,10 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
             table.rows.push({ cells: [], group: table.group, section: table.section ?? "body" });
             table.rowOpen = true;
           }
-          table.cell = cellDraft(name, piece.attributes, table.section);
+          table.cell = { ...cellShape(name, piece.attributes, table.section), run: new RichRun() };
         }
       } else if (name === "br" && table.cell) {
-        table.cell.text += " ";
+        table.cell.run.add(" ");
       }
       continue;
     }
@@ -537,7 +673,7 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
 
 /** A table as lines of text. A merged cell's words stand in every place it covers, so each line keeps its own values. */
 function tablePlainText(block: TableBlock): string {
-  const drawn = [...(block.headers ? [block.headers] : []), ...block.rows].map(row => [...row]);
+  const drawn = [...(block.headers ? [block.headers] : []), ...block.rows].map(row => row.map(cell => block.rich ? richTextAsPlain(cell) : cell));
   for (const merge of block.merges ?? []) {
     const value = drawn[merge.row]?.[merge.column] ?? "";
     for (let row = merge.row; row < Math.min(drawn.length, merge.row + merge.rowSpan); row += 1) {
@@ -552,7 +688,7 @@ export function studyHtmlToPlainText(html: unknown, notes?: Set<StudyTableNote>)
   if (typeof html !== "string") return "";
   return studyHtmlToBlocks(html, notes).map(block => {
     if (block.type === "text") return block.text;
-    if (block.type === "rich_text") return decodeEntities(block.html.replace(/<br>/g, "\n").replace(/<\/?[a-z]+>/g, ""));
+    if (block.type === "rich_text") return richTextAsPlain(block.html);
     if (block.type === "table") return tablePlainText(block);
     return "";
   }).filter(Boolean).join("\n").trim();

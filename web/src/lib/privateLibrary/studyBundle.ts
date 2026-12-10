@@ -37,8 +37,10 @@ export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payl
  * Bumped when the conversion below changes what a learner would see. Version 2
  * lays out merged table cells as the page shows them. Version 3 reads spans
  * written as character references and splits tags where a browser does.
+ * Version 4 keeps sub- and superscripts: as formatting in a table's cells, and
+ * as raised or lowered characters in one line of text, so 10³ never reads 103.
  */
-export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@3";
+export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@4";
 /**
  * The largest study page read in one piece. A page with 30,000 questions is
  * about 240 MiB. The page is decoded to one string and browsers cap a string

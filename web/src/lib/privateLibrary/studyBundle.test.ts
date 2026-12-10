@@ -8,6 +8,7 @@ import { readImageInfo } from "../question-content/assets";
 import { assessBank } from "../question-content/assessBank";
 import { questionReadiness } from "../question-content/readiness";
 import type { PackageQuestion } from "../question-content/package";
+import type { TableBlock } from "../question-content/blocks";
 import { resetLocalBackupRuntimeForTests } from "../localBackup";
 import { planPublication, readPublicationInventory } from "../academicLibrary/publication";
 import { installPrivateLibrary, readCatalog, readPreparedBank } from "./install";
@@ -97,9 +98,9 @@ function payload() {
 }
 
 /**
- * The invented page with five more questions whose tables merge cells: two
- * AXOM lays out exactly, one of them with its spans written as character
- * references, and three it cannot show exactly as the page does.
+ * The invented page with six more questions whose tables merge cells or hold
+ * sub- and superscripts: three AXOM lays out exactly, one of them with its spans
+ * written as character references, and three it cannot show exactly as the page does.
  */
 function tabled() {
   const data = payload();
@@ -109,6 +110,7 @@ function tabled() {
   const OVERLAPPING = "<table><tr><td>a</td><td rowspan=\"2\">b</td><td>c</td></tr><tr><td colspan=\"3\">d</td><td>e</td></tr></table>";
   const WIDE = `<table><tr>${Array.from({ length: 60 }, (_, index) => `<td colspan="1000">v${index}</td>`).join("")}</tr></table>`;
   const ENCODED = `<table>${PATIENTS}<tr><td rowspan="&#50;">C</td><td>Na</td><td>141</td></tr><tr><td>K</td><td>3.1</td></tr></table>`;
+  const POWERS = "<table><tr><th>Test</th><th>Value</th></tr><tr><td>Platelets</td><td>150 ×10<sup>3</sup>/µL</td></tr><tr><td>Water</td><td>H<sub>2</sub>O</td></tr></table>";
   const archive = "Options and key from the structured ESOFT archive correct-choice flag.";
   (data.questions.questions as Array<Record<string, unknown>>).push(
     {
@@ -140,6 +142,14 @@ function tabled() {
       id: "tab-5", bank: "t2-invented-quiz", number: 9, sourceId: "src-1", sourcePage: 12,
       stem: "Which invented value is in the table?", choices: choices("<table><tr><td title=a<b>One</td></tr></table>", "Two"),
       correct: "A", answerProvenance: archive,
+    },
+    {
+      id: "tab-6", bank: "t2-invented-quiz", number: 10, sourceId: "src-1", sourcePage: 13,
+      stem: `<p>Which invented count is a thousand?</p>${POWERS}`,
+      choices: choices("<table><tr><td rowspan=\"2\">10<sup>3</sup></td><td>A</td></tr><tr><td>B</td></tr></table>", "103"),
+      correct: "A", answerProvenance: archive,
+      explanation: { reasoning: "<p>Invented reasoning.</p><table><tr><td>10<sup>−3</sup> mol/L</td></tr></table>" },
+      choiceExplanations: { A: "Invented reason: 10<sup>3</sup> is a thousand.", B: "Invented reason: 103 is a hundred and three." },
     },
   );
   return data;
@@ -324,7 +334,7 @@ describe("a study page as a prepared library", () => {
     expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
     expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
     expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
-    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@3", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@4", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
 
     const missing = question(quiz, "inv-2");
     expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });
@@ -428,9 +438,25 @@ describe("a study page as a prepared library", () => {
     expect(unread.flags).toEqual([{ type: "table_parse_uncertain", message: expect.stringMatching(/^AXOM could not read a table tag in the choice A the way a browser does/) }]);
     expect(verdicts.get("tab-5")?.readiness).toBe("needs-review");
 
+    // Sub- and superscripts stay formatting in tables on every path, and raised characters in a choice's reason.
+    const powers = question(quiz, "tab-6");
+    expect(powers.stem).toEqual([
+      { type: "text", text: "Which invented count is a thousand?" },
+      { type: "table", headers: ["Test", "Value"], rows: [["Platelets", "150 ×10<sup>3</sup>/µL"], ["Water", "H<sub>2</sub>O"]], rich: true },
+    ]);
+    expect(powers.choices.map(choice => choice.blocks)).toEqual([
+      [{ type: "table", rows: [["10<sup>3</sup>", "A"], ["", "B"]], rich: true, merges: [{ row: 0, column: 0, rowSpan: 2, columnSpan: 1 }] }],
+      [{ type: "text", text: "103" }],
+    ]);
+    expect(powers.explanation).toContainEqual({ type: "table", rows: [["10<sup>−3</sup> mol/L"]], rich: true });
+    expect(JSON.stringify(powers.explanation)).toContain("Invented reason: 10³ is a thousand.");
+    expect(JSON.stringify(powers.explanation)).toContain("Invented reason: 103 is a hundred and three.");
+    expect(powers.flags ?? []).toEqual([]);
+    expect(verdicts.get("tab-6")?.readiness).toBe("ready");
+
     // Only the tables AXOM shows exactly can reach a published course as ready.
     const plan = planPublication(await readPublicationInventory(library.read));
-    expect(plan.courses.map(course => [course.term, course.module, course.ready, course.review])).toEqual([["Term 2", "Invented Module", 4, 6]]);
+    expect(plan.courses.map(course => [course.term, course.module, course.ready, course.review])).toEqual([["Term 2", "Invented Module", 5, 6]]);
   });
 
   it("refuses several study pages at once and a page without question data", async () => {
@@ -490,7 +516,7 @@ describe("installing a study page", () => {
     const result = await installPrivateLibrary(await resolveLibraryReader(entries, read));
     expect(result.status).toBe("complete");
     const state = useStore.getState();
-    expect(state.questions.map(entry => entry.content?.id).sort()).toEqual(["cum-1", "inv-1", "pred-1", "tab-1", "tab-4"]);
+    expect(state.questions.map(entry => entry.content?.id).sort()).toEqual(["cum-1", "inv-1", "pred-1", "tab-1", "tab-4", "tab-6"]);
     const saved = state.questions.find(entry => entry.content?.id === "tab-1")!;
     expect(saved.content?.stem[1]).toEqual(
       { type: "table", headers: ["Patient", "Test", "Value"], rows: [["A", "Na", "130"], ["", "K", "5.8"]], merges: [{ row: 1, column: 0, rowSpan: 2, columnSpan: 1 }] },
@@ -500,25 +526,30 @@ describe("installing a study page", () => {
     expect(review.find(entry => entry.id === "tab-2")?.flags).toEqual([expect.objectContaining({ type: "table_parse_uncertain" })]);
     expect(review.find(entry => entry.id === "tab-3")?.flags).toEqual([expect.objectContaining({ type: "table_parse_uncertain" })]);
     expect(review.find(entry => entry.id === "tab-5")?.flags).toEqual([expect.objectContaining({ type: "table_parse_uncertain" })]);
+    expect(state.questions.find(entry => entry.content?.id === "tab-6")!.content?.stem[1]).toEqual(
+      { type: "table", headers: ["Test", "Value"], rows: [["Platelets", "150 ×10<sup>3</sup>/µL"], ["Water", "H<sub>2</sub>O"]], rich: true },
+    );
   });
 
-  it("leaves an earlier build's install exactly as it was when a newer reading would change a saved table, and says so", async () => {
+  /**
+   * Install the page, put `earlier` back as the saved stem table of question `id`, as an earlier build saved
+   * it, answer and mark it, then install the page again: nothing saved may change.
+   */
+  async function reinstallOverEarlierTable(id: string, earlier: TableBlock, tool: string) {
     const first = selection({ data: tabled() });
     expect((await installPrivateLibrary(await resolveLibraryReader(first.entries, first.read))).status).toBe("complete");
     const store = () => useStore.getState();
-    // What a build before merged cells (axom-study-bundle@1) saved: patient A's second row shifted left, nothing merged.
-    const earlier = { type: "table" as const, headers: ["Patient", "Test", "Value"], rows: [["A", "Na", "130"], ["K", "5.8", ""]] };
-    const review = store().documents.find(document => document.fileType === PRIVATE_REVIEW_DOCUMENT && document.rawText.includes("\"tab-1\""))!;
+    const review = store().documents.find(document => document.fileType === PRIVATE_REVIEW_DOCUMENT && document.rawText.includes(`"${id}"`))!;
     const reviewed = JSON.parse(review.rawText) as PreparedBank;
-    reviewed.pkg.questions = reviewed.pkg.questions.map(entry => entry.id !== "tab-1" ? entry
-      : { ...entry, stem: [entry.stem[0], earlier], provenance: { ...entry.provenance, tool: "axom-study-bundle@1" } });
+    reviewed.pkg.questions = reviewed.pkg.questions.map(entry => entry.id !== id ? entry
+      : { ...entry, stem: [entry.stem[0], earlier], provenance: { ...entry.provenance, tool } });
     const earlierReview = JSON.stringify(reviewed);
     store().updateDocument(review.id, { rawText: earlierReview, sizeBytes: earlierReview.length });
     // The learner then answered it, marked it up and wrote a note.
-    const saved = store().questions.find(entry => entry.content?.id === "tab-1")!;
+    const saved = store().questions.find(entry => entry.content?.id === id)!;
     const at = "2026-12-01T10:00:00.000Z";
     store().updateQuestion(saved.id, {
-      content: { ...saved.content!, stem: [saved.content!.stem[0], earlier], provenance: { ...saved.content!.provenance, tool: "axom-study-bundle@1" } },
+      content: { ...saved.content!, stem: [saved.content!.stem[0], earlier], provenance: { ...saved.content!.provenance, tool } },
       status: "incorrect", userAnswerKey: "B", attemptedAt: at, attempts: [{ at, answerKey: "B", status: "incorrect", timeSpentSeconds: 42 }],
       notes: "Invented note", annotations: [{
         id: "invented-mark", target: "stem", startOffset: 0, endOffset: 5, exactText: "Which", prefix: "", suffix: " invented",
@@ -529,12 +560,22 @@ describe("installing a study page", () => {
 
     const again = selection({ data: tabled() });
     const result = await installPrivateLibrary(await resolveLibraryReader(again.entries, again.read));
-    // The newer reading would put merged cells on the earlier rows, so the bank is not reinstalled over them.
+    // The newer reading would change the earlier table, so the bank is not reinstalled over it.
     expect(result.status).toBe("partial");
-    expect(result.warnings.join(" ")).toMatch(/changed the structure of tab-1 stem\. Keep both copies and reconcile it before reinstalling/);
+    expect(result.warnings.join(" ")).toContain(`changed the structure of ${id} stem. Keep both copies and reconcile it before reinstalling`);
     // Nothing saved is rewritten, duplicated or given another identity: the questions with their bank, answers,
     // marks and notes, and the review the earlier build left, are exactly as they were.
     expect(store().questions).toEqual(before.questions);
     expect(store().documents.find(document => document.id === review.id)!.rawText).toBe(before.review);
+  }
+
+  it("leaves an earlier build's install exactly as it was when a newer reading would change a saved table, and says so", async () => {
+    // What a build before merged cells (axom-study-bundle@1) saved: patient A's second row shifted left, nothing merged.
+    await reinstallOverEarlierTable("tab-1", { type: "table", headers: ["Patient", "Test", "Value"], rows: [["A", "Na", "130"], ["K", "5.8", ""]] }, "axom-study-bundle@1");
+  });
+
+  it("leaves an earlier build's install exactly as it was when a newer reading would keep formatting in a saved table", async () => {
+    // What a build before formatted cells (axom-study-bundle@3) saved: 10 to the third read as 103, the formula as H2O.
+    await reinstallOverEarlierTable("tab-6", { type: "table", headers: ["Test", "Value"], rows: [["Platelets", "150 ×103/µL"], ["Water", "H2O"]] }, "axom-study-bundle@3");
   });
 });
