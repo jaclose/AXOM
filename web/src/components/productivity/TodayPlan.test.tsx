@@ -8,7 +8,7 @@ import { localDateKey } from "../../lib/dailyRollover";
 import { DAY_BUDGET_KEY, DAY_PLAN_PREFIX } from "../../lib/dayPlan";
 import { DAY_PLAN_CHANNEL, DAY_PLAN_DB, DAY_PLAN_STORE, setDayPlanStallForTests, settleDayPlanWorkForTests, storedPlanKey } from "../../lib/dayPlanStore";
 import { STORAGE_KEYS } from "../../lib/brand";
-import { activeQuizOwnerKey, quizRecoveryOwner, type QuizRecoveryOwner } from "../../lib/quizRecovery";
+import { ACTIVE_QUIZ_RUN_ID_KEY, activeQuizOwnerKey, activeQuizRunKey, quizRecoveryOwner, quizRecoveryOwnerSuffix, readActiveQuiz, type QuizRecoveryOwner } from "../../lib/quizRecovery";
 import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
 import { recordWorkspaceHydration, resetWorkspaceHydrationReceiptForTests } from "../../lib/workspaceHydrationReceipt";
 import { takeRecommendedPractice } from "../../lib/exam/practiceLaunch";
@@ -732,6 +732,77 @@ describe("whose plan it is", () => {
     expect(heading()).toMatch(/^1 of /);
     // Reading the run never changed the saved plan.
     expect(await savedRaw()).toBe(planBefore);
+  });
+
+  // The two cases below describe the plan as it reads saved runs now (FORGE R592), not a decided rule.
+  describe("as the saved run is read now", () => {
+    const RESUME = "Finish the block you started";
+    const resume = () => within(blocks()[0]).queryByRole("button", { name: `Resume: ${RESUME}` });
+    const heading = () => screen.getByRole("region", { name: "Plan for today" }).querySelector(".today-plan-head p")?.textContent ?? "";
+    const reopen = async () => { cleanup(); render(<TodayPlan />); await settle(); };
+    const runCopy = (owner: QuizRecoveryOwner, runId: string, size: number) => JSON.stringify({
+      mode: "tutor", poolIds: Array.from({ length: size }, (_, index) => `${runId}-q${index + 1}`), index: 0, answers: [], revealed: false,
+      startedAt: NOW.toISOString(), timed: false, filters: {}, runId, recoveryOwner: owner,
+    });
+
+    it("holds the block back on a damaged copy this tab points to, while Question Bank still resumes this owner's own copy", async () => {
+      seedRecord();
+      const owner = localOwner();
+      const ownCopy = runCopy(owner, "invented-run", 3);
+      localStorage.setItem(activeQuizOwnerKey(owner), ownCopy);
+      render(<TodayPlan />);
+      await settle();
+      expect(resume()).not.toBeNull();
+      const planBefore = await savedRaw();
+
+      const pointed = activeQuizRunKey("invented-run", owner);
+      sessionStorage.setItem(`${ACTIVE_QUIZ_RUN_ID_KEY}:${quizRecoveryOwnerSuffix(owner)}`, "invented-run");
+      localStorage.setItem(pointed, "{damaged");
+      await reopen();
+      expect(blocks()[0].textContent).toContain("Not marked done · the block saved on this device cannot be read right now");
+      expect(resume()).toBeNull();
+      expect(heading()).toMatch(/^0 of /);
+      // Question Bank's own reader passes over the damaged copy and resumes the intact one.
+      expect(readActiveQuiz(owner)).toEqual(expect.objectContaining({ runId: "invented-run", poolIds: ["invented-run-q1", "invented-run-q2", "invented-run-q3"] }));
+      expect(localStorage.getItem(pointed)).toBe("{damaged");
+      expect(localStorage.getItem(activeQuizOwnerKey(owner))).toBe(ownCopy);
+
+      // Once the damaged copy is gone the block can be resumed again.
+      localStorage.removeItem(pointed);
+      await reopen();
+      expect(resume()).not.toBeNull();
+      expect(await savedRaw()).toBe(planBefore);
+    });
+
+    it("names no run: a run started after the first one finished opens the same block again until it is gone too", async () => {
+      seedRecord();
+      const owner = localOwner();
+      localStorage.setItem(activeQuizOwnerKey(owner), runCopy(owner, "run-a", 3));
+      render(<TodayPlan />);
+      await settle();
+      expect(blocks()[0].querySelector("h3")?.textContent).toBe(RESUME);
+      expect(blocks()[0].textContent).toContain("About 5 min");
+      const planBefore = await savedRaw();
+
+      localStorage.removeItem(activeQuizOwnerKey(owner));
+      await reopen();
+      expect(blocks()[0].textContent).toContain("Done · no unfinished block is saved");
+      expect(heading()).toMatch(/^1 of /);
+
+      // Run B, larger than A: the block A was planned for is open again, with A's estimate, and no second block is added.
+      localStorage.setItem(activeQuizOwnerKey(owner), runCopy(owner, "run-b", 5));
+      await reopen();
+      expect(resume()).not.toBeNull();
+      expect(blocks()[0].textContent).toContain("About 5 min");
+      expect(heading()).toMatch(/^0 of /);
+      expect(blocks().filter(entry => entry.querySelector("h3")?.textContent === RESUME)).toHaveLength(1);
+
+      localStorage.removeItem(activeQuizOwnerKey(owner));
+      await reopen();
+      expect(blocks()[0].textContent).toContain("Done · no unfinished block is saved");
+      expect(heading()).toMatch(/^1 of /);
+      expect(await savedRaw()).toBe(planBefore);
+    });
   });
 });
 

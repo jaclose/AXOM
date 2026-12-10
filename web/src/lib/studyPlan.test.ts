@@ -7,7 +7,7 @@ import type { QuestionAttempt, QuestionRecord } from "./questions";
 import type { QuestionSet } from "./library";
 import { buildStudyPlan, observedDay, readSavedRun, type SavedRun } from "./studyPlan";
 import { STORAGE_KEYS } from "./brand";
-import { ACTIVE_QUIZ_RUN_ID_KEY, activeQuizOwnerKey, activeQuizRunKey, quizRecoveryOwner, quizRecoveryOwnerSuffix, type QuizRecoveryOwner } from "./quizRecovery";
+import { ACTIVE_QUIZ_RUN_ID_KEY, activeQuizOwnerKey, activeQuizRunKey, quizRecoveryOwner, quizRecoveryOwnerSuffix, readActiveQuiz, type QuizRecoveryOwner } from "./quizRecovery";
 import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "./questionAttachmentScope";
 import { buildModuleWeeks } from "./course-engine/weekView";
 import { questionsWithUnambiguousCourse } from "../components/tracker/legacyCourseQuestionScope";
@@ -526,6 +526,12 @@ describe("the unfinished run, read without taking an unreadable copy as finished
       local.values.set(activeQuizRunKey("invented-run", OWNER), "{damaged");
       return OWNER;
     }, UNREADABLE],
+    ["a damaged run copy this tab points to, while this owner's own copy reads", () => {
+      session.values.set(POINTER, "invented-run");
+      local.values.set(activeQuizRunKey("invented-run", OWNER), "{damaged");
+      local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER, "owner-run"));
+      return OWNER;
+    }, UNREADABLE],
     ["a refused read of this owner's copy", () => {
       local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER));
       refusedLocal.add(activeQuizOwnerKey(OWNER));
@@ -576,5 +582,17 @@ describe("the unfinished run, read without taking an unreadable copy as finished
     expect(readSavedRun(OWNER)).toEqual(ACTIVE);
     local.values.delete(activeQuizOwnerKey(OWNER));
     expect(readSavedRun(OWNER)).toEqual(NONE);
+  });
+
+  // The shared reader as it stands (FORGE R592): the plan holds back where Question Bank still resumes.
+  it("reads a damaged copy this tab points to as unreadable, while Question Bank resumes this owner's own copy", () => {
+    session.values.set(POINTER, "invented-run");
+    local.values.set(activeQuizRunKey("invented-run", OWNER), "{damaged");
+    local.values.set(activeQuizOwnerKey(OWNER), copy(OWNER, "owner-run"));
+    expect(readSavedRun(OWNER)).toEqual(UNREADABLE);
+    expect(readActiveQuiz(OWNER)).toEqual(expect.objectContaining({ runId: "owner-run" }));
+    expect(local.values.get(activeQuizRunKey("invented-run", OWNER))).toBe("{damaged");
+    expect(local.setItem).not.toHaveBeenCalled();
+    expect(local.removeItem).not.toHaveBeenCalled();
   });
 });
