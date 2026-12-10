@@ -3,7 +3,9 @@ export interface LibraryInputEntry { path: string; byteSize: number; }
 export type LibraryInputRoot =
   | { kind: "catalog"; prefix: string; catalogPath: string }
   | { kind: "native-packages"; manifestPaths: string[] }
-  | { kind: "question-export"; questionsPath: string };
+  | { kind: "question-export"; questionsPath: string }
+  /** An offline study page (.html) with its question data inside, and the folder of its pictures. */
+  | { kind: "study-bundle"; pagePaths: string[] };
 export const INPUT_MAX_FILES = 30_000;
 export const INPUT_MAX_FILE_BYTES = 128 * 1024 * 1024;
 /** Large originals can be retained and inspected one page at a time. Text extraction has its own page bounds. */
@@ -52,8 +54,36 @@ export function validateLibraryInputEntries(entries: readonly LibraryInputEntry[
   return paths;
 }
 
+/**
+ * A study page's folder also holds its original PDFs and every rendered page,
+ * often more files and bytes than a collection may have. Only the page and the
+ * pictures its questions use are read, and each is bounded when it is read.
+ */
+export const STUDY_INPUT_MAX_FILES = 250_000;
+const PACKAGE_FILES = new Set(["catalog.json", "manifest.json", "questions.json"]);
+
+/**
+ * A selection with a study page and no AXOM package or catalog. Any package
+ * file keeps the selection on the package path unchanged.
+ */
+function studyBundleRoot(entries: readonly LibraryInputEntry[]): LibraryInputRoot | undefined {
+  if (!entries.length || entries.length > STUDY_INPUT_MAX_FILES) return undefined;
+  const pagePaths: string[] = [];
+  for (const entry of entries) {
+    const path = typeof entry?.path === "string" ? entry.path : "";
+    if (isPackagingMetadata(path)) continue;
+    const name = path.split("/").pop() ?? "";
+    if (PACKAGE_FILES.has(name)) return undefined;
+    if (!/\.html?$/i.test(name)) continue;
+    try { pagePaths.push(safeInputPath(path)); } catch { /* an unreadable name is not the page */ }
+  }
+  return pagePaths.length ? { kind: "study-bundle", pagePaths: pagePaths.sort() } : undefined;
+}
+
 /** A single wrapping folder is harmless; multiple catalogs are not guessed. */
 export function resolveLibraryInputRoot(entries: readonly LibraryInputEntry[], limits: LibraryInputLimits = INPUT_LIMITS): LibraryInputRoot {
+  const study = studyBundleRoot(entries);
+  if (study) return study;
   const paths = validateLibraryInputEntries(entries, limits);
   const catalogs = paths.filter(path => path.split("/").pop() === "catalog.json");
   if (catalogs.length > 1) throw new Error("Several prepared libraries were selected. Choose one collection folder or ZIP at a time.");
@@ -70,5 +100,5 @@ export function resolveLibraryInputRoot(entries: readonly LibraryInputEntry[], l
   const questionPaths = paths.filter(path => path.split("/").pop() === "questions.json");
   if (questionPaths.length > 1) throw new Error("Several question exports were selected. Import each complete export separately.");
   if (questionPaths.length === 1) return { kind: "question-export", questionsPath: questionPaths[0] };
-  throw new Error("No prepared collection or AXOM question package was found. For PDFs, Word files or question text, use Question Bank > Import files. You do not need to create a catalog.json file.");
+  throw new Error("No prepared collection, AXOM question package or study page was found. For PDFs, Word files or question text, use Question Bank > Import files. You do not need to create a catalog.json file.");
 }

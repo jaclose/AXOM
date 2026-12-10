@@ -83,6 +83,18 @@ export function activeQuizPresence(owner: QuizRecoveryOwner | undefined): "none"
   }
   return pointerUnavailable ? "corrupt" : "none";
 }
+/**
+ * The bytes this page stored and read back, per key and storage object. A late
+ * save can only cover state this page held, so it may retire only these bytes,
+ * never a copy another tab wrote.
+ */
+const writtenHere = new WeakMap<Storage, Map<string, string>>();
+function rememberWrite(key: string, raw: string): void {
+  let byKey = writtenHere.get(localStorage);
+  if (!byKey) writtenHere.set(localStorage, byKey = new Map());
+  byKey.set(key, raw);
+}
+function forgetWrite(key: string): void { writtenHere.get(localStorage)?.delete(key); }
 function sameUnidentifiedRun(previous: ActiveQuizSnapshot, next: ActiveQuizSnapshot): boolean {
   return previous.runId === undefined && previous.mode === next.mode && previous.startedAt === next.startedAt
     && previous.poolIds.length === next.poolIds.length && previous.poolIds.every((id, index) => id === next.poolIds[index]);
@@ -97,6 +109,7 @@ export function writeActiveQuiz(snapshot: ActiveQuizSnapshot, owner: QuizRecover
     if (raw === null || (prior && (prior.runId === snapshot.runId || sameUnidentifiedRun(prior, snapshot)))) {
       localStorage.setItem(activeQuizOwnerKey(owner), serialized);
       ownerSaved = localStorage.getItem(activeQuizOwnerKey(owner)) === serialized;
+      if (ownerSaved) rememberWrite(activeQuizOwnerKey(owner), serialized);
     }
   } catch { /* Try the separate run mirror. */ }
   if (snapshot.runId) {
@@ -107,6 +120,7 @@ export function writeActiveQuiz(snapshot: ActiveQuizSnapshot, owner: QuizRecover
       if (raw === null || (previous && (previous.runId === snapshot.runId || sameUnidentifiedRun(previous, snapshot)))) {
         localStorage.setItem(key, serialized);
         runSaved = localStorage.getItem(key) === serialized;
+        if (runSaved) rememberWrite(key, serialized);
       }
     } catch { /* Keep any preceding copy. */ }
     try { sessionStorage.setItem(pointerKey(owner), snapshot.runId); pointerSaved = sessionStorage.getItem(pointerKey(owner)) === snapshot.runId; } catch { /* The owner mirror may suffice. */ }
@@ -117,6 +131,7 @@ export function writeActiveQuiz(snapshot: ActiveQuizSnapshot, owner: QuizRecover
     if (raw === null || (previous && (previous.runId === snapshot.runId || sameUnidentifiedRun(previous, snapshot)))) {
       localStorage.setItem(STORAGE_KEYS.quizActiveSession, serialized);
       legacySaved = localStorage.getItem(STORAGE_KEYS.quizActiveSession) === serialized;
+      if (legacySaved) rememberWrite(STORAGE_KEYS.quizActiveSession, serialized);
     }
   } catch { /* Never replace a foreign, unknown, or unreadable legacy copy. */ }
   // A retained lower-priority mirror is not recoverable through the normal
@@ -125,20 +140,39 @@ export function writeActiveQuiz(snapshot: ActiveQuizSnapshot, owner: QuizRecover
   return (ownerSaved || legacySaved || (runSaved && pointerSaved))
     && JSON.stringify(readActiveQuiz(owner)) === serialized;
 }
-export function readActiveQuizRun(runId: string, owner: QuizRecoveryOwner | undefined): string | null {
-  if (!owner) return null;
-  try { return localStorage.getItem(activeQuizRunKey(runId, owner)); } catch { return null; }
+/** The copies a save request covers: raw bytes, read together, of each copy
+ * that this page wrote itself. */
+export type ActiveQuizRecoveryCopies = Readonly<Record<string, string>>;
+function retirableKeys(runId: string, owner: QuizRecoveryOwner): string[] {
+  return [activeQuizRunKey(runId, owner), `${ACTIVE_QUIZ_RUN_PREFIX}${runId}`, activeQuizOwnerKey(owner), STORAGE_KEYS.quizActiveSession];
 }
-export function clearActiveQuiz(runId: string, owner: QuizRecoveryOwner | undefined): void {
+/** Read when a save request fixes the run's state. A copy another tab wrote is
+ * left out, and a refused read returns nothing, so that save never retires them. */
+export function readActiveQuizRecoveryCopies(runId: string, owner: QuizRecoveryOwner | undefined): ActiveQuizRecoveryCopies | undefined {
+  if (!owner) return undefined;
+  try {
+    const byKey = writtenHere.get(localStorage);
+    return Object.fromEntries(retirableKeys(runId, owner).flatMap((key): Array<[string, string]> => {
+      const raw = localStorage.getItem(key);
+      return raw !== null && byKey?.get(key) === raw ? [[key, raw]] : [];
+    }));
+  } catch { return undefined; }
+}
+/** Remove or replace this owner's copies of one run that `mayRetire` allows.
+ * A run copy that stays keeps its session pointer. */
+function retireRun(runId: string, owner: QuizRecoveryOwner | undefined, mayRetire: (key: string, raw: string) => boolean): void {
   if (!owner || owner.accountOwner !== getQuestionAttachmentScope().owner) return;
   const runKey = activeQuizRunKey(runId, owner);
   try {
+    let runCopyKept = false;
     for (const key of [runKey, `${ACTIVE_QUIZ_RUN_PREFIX}${runId}`]) {
-      const current = owned(localStorage.getItem(key), owner);
-      if (current?.runId === runId) localStorage.removeItem(key);
+      const raw = localStorage.getItem(key);
+      if (raw === null || owned(raw, owner)?.runId !== runId) continue;
+      if (mayRetire(key, raw)) { localStorage.removeItem(key); forgetWrite(key); }
+      else if (key === runKey) runCopyKept = true;
     }
     try {
-      if (sessionPointer(pointerKey(owner)) === runId) sessionStorage.removeItem(pointerKey(owner));
+      if (!runCopyKept && sessionPointer(pointerKey(owner)) === runId) sessionStorage.removeItem(pointerKey(owner));
     } catch { /* An optional pointer cannot prevent retiring confirmed owner mirrors. */ }
     let replacement: ActiveQuizSnapshot | undefined;
     for (let index = 0; index < localStorage.length; index += 1) {
@@ -148,15 +182,28 @@ export function clearActiveQuiz(runId: string, owner: QuizRecoveryOwner | undefi
       if (candidate?.runId !== runId && candidate) { replacement = candidate; break; }
     }
     for (const key of [activeQuizOwnerKey(owner), STORAGE_KEYS.quizActiveSession]) {
-      const current = owned(localStorage.getItem(key), owner);
-      if (current?.runId !== runId) continue;
+      const raw = localStorage.getItem(key);
+      if (raw === null || owned(raw, owner)?.runId !== runId || !mayRetire(key, raw)) continue;
       if (replacement) localStorage.setItem(key, JSON.stringify(replacement));
       else localStorage.removeItem(key);
+      // A replacement copies another run's bytes; this page did not write them.
+      forgetWrite(key);
     }
   } catch { /* Keep recovery bytes whenever ownership or storage is uncertain. */ }
 }
-export function clearActiveQuizIfUnchanged(runId: string, expected: string | null, owner: QuizRecoveryOwner | undefined): void {
-  if (readActiveQuizRun(runId, owner) === expected) clearActiveQuiz(runId, owner);
+export function clearActiveQuiz(runId: string, owner: QuizRecoveryOwner | undefined): void {
+  retireRun(runId, owner, () => true);
+}
+/**
+ * A save that lands after an unconfirmed exit covers only the state this page
+ * held when it was requested. Retire just the copies this page wrote itself
+ * whose bytes are exactly those read at that request. Another tab's copy, a copy
+ * rewritten since the request (a resumed block), a copy that cannot be read, and
+ * a run that had no copy at the request all stay.
+ */
+export function clearActiveQuizIfUnchanged(runId: string, expected: ActiveQuizRecoveryCopies | undefined, owner: QuizRecoveryOwner | undefined): void {
+  if (!owner || !expected || !Object.values(expected).some(raw => owned(raw, owner)?.runId === runId)) return;
+  retireRun(runId, owner, (key, raw) => expected[key] === raw);
 }
 
 /** Upgrade copies have no proven owner. Offer their bytes for explicit recovery,

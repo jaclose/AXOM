@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CURRENT_DASHBOARD_WIDGET_IDS,
+  DASHBOARD_DEFAULTS_REVISION,
   DASHBOARD_LAYOUT_PRESETS,
   DASHBOARD_WIDGET_CATALOG,
   adaptLegacyDashboardLayout,
@@ -189,8 +190,22 @@ describe("dashboard defaults revision 2: check-in, timer, soundscapes", () => {
     expect(gridOrder(upgraded).slice(0, 3)).toEqual(["winDay", "pomodoro", "soundscapes"]);
     expect(gridOrder(upgraded)).toContain("tasks");
     expect(upgraded.widgets.tasks.size).toBe("large");
-    expect(upgraded.defaultsRevision).toBe(2);
+    expect(upgraded.defaultsRevision).toBe(DASHBOARD_DEFAULTS_REVISION);
     expect(upgradeDashboardLayout(upgraded)).toBe(upgraded);
+  });
+
+  it("offers the new Question Bank figures once, keeping every field the learner switched off", () => {
+    const saved = normalizeDashboardLayoutPreferences({
+      version: 1, preset: "custom", order: ["questionBank", "pomodoro", "soundscapes"], hiddenWidgetIds: [],
+      widgets: { questionBank: { size: "large", enabledFields: ["due"] } }, defaultsRevision: 2,
+    })!;
+    const upgraded = upgradeDashboardLayout(saved);
+    expect(upgraded.widgets.questionBank).toMatchObject({ size: "large", enabledFields: ["due", "coverage", "nextBlock"] });
+    expect(upgraded.order).toEqual(saved.order);
+    expect(upgraded.defaultsRevision).toBe(DASHBOARD_DEFAULTS_REVISION);
+    expect(upgradeDashboardLayout(upgraded)).toBe(upgraded);
+    const turnedOff = { ...upgraded, widgets: { ...upgraded.widgets, questionBank: { ...upgraded.widgets.questionBank, enabledFields: ["due"] } } };
+    expect(upgradeDashboardLayout(turnedOff).widgets.questionBank.enabledFields).toEqual(["due"]);
   });
 
   it("keeps a custom order and slots soundscapes in right after the timer", () => {

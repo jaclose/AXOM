@@ -86,6 +86,24 @@ identities survive a lost acknowledgement. The reference itself is device-only, 
 canonical quiz history keeps its existing backup and account behavior. See
 [daily challenges](../features/academic-library.md#verified-daily-challenges).
 
+Plan for today is device-only and outside the workspace schema. It lives in its own
+`axom-day-plan` database, one copy per workspace owner and study day (plans for the newest
+seven days that have one are kept, and the day being opened even when it is older; only an
+opening removes plans, and a day with nothing saved takes no place), and each opening or change is one readwrite transaction on the newest copy
+of its own day. A page stops waiting after 20 seconds: a transaction it can still end
+writes nothing, and one already committing is waited for. Portable exports and complete
+backups never hold it. Safety snapshots never copy its database, but they copy this device's
+localStorage as it is, so they hold any plan an earlier version left there; restoring a
+snapshot puts back only the workspace. Plans that earlier
+versions kept in localStorage are read, never changed, and the single copy per owner an
+earlier build of the database kept is removed only in the transaction that carries it over
+to its own day, an opening's or, when that opening could not save, a later change's; any
+other such copy is kept. A page that moved on changes nothing: inside
+the transaction it checks that it is still current right before it places a write, and again
+once the saved days are listed, before it removes old ones. What it placed while current
+commits with the transaction; nothing is undone when it moves on later. See [Plan
+for today](../features/questions.md).
+
 A later failed fallback save preserves the marker for the last successful fallback;
 otherwise a reload could prefer an older vault record. Reviewed imports wait for both
 image bytes and the workspace's image associations before counting an image as attached.
@@ -115,7 +133,11 @@ signed-in profile rename keeps the same owner. Additive owner/run keys preserve
 existing Noctyrium identifiers and legacy bytes. Write success requires the normal
 reader to select the exact new snapshot, even when one browser storage tier fails.
 Foreign, corrupt and unassigned records are never overwritten to claim success.
-Legacy records without verified ownership, and earlier local-profile copies, have
+A save that lands after the learner left without a confirmed save retires only
+copies that this page wrote itself and that are unchanged since that save was
+requested. Another tab's copy, a copy rewritten since the request, one that cannot
+be read, and one that did not exist at the request all stay. Each copy is checked
+and removed in separate storage steps, not in one cross-tab transaction. Legacy records without verified ownership, and earlier local-profile copies, have
 an explicit raw download path; this release does not automatically adopt or import
 them. A mounted simulator also guards its direct flag, note and annotation writes,
 pauses timing after replacement, and keeps the original question text for recovery.

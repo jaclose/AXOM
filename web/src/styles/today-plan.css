@@ -1,0 +1,45 @@
+/* Plan for today (Productivity). One clear next step, the rest in order. Tokens only. */
+.today-plan { display: grid; gap: 12px; margin-top: 10px; }
+.today-plan-quiet { display: grid; gap: 8px; margin: 10px 4px 0; }
+.today-plan-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; }
+.today-plan-head h2 { margin: 0; color: var(--text); font-family: var(--font-display); font-size: var(--fs-lg); }
+.today-plan-head p { margin: 2px 0 0; color: var(--text-65); font-size: var(--fs-sm); line-height: var(--leading-normal); }
+.today-plan-tools { display: flex; align-items: center; gap: 8px; }
+.today-plan-meter { display: block; height: 4px; overflow: hidden; border-radius: var(--radius-pill); background: var(--surface-2); }
+.today-plan-meter i { display: block; height: 100%; border-radius: inherit; background: rgb(var(--accent-rgb)); transition: width .4s ease; }
+
+.today-plan-blocks { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.today-block { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px 14px; align-items: center; padding: 12px 14px; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--surface-1); }
+.today-block.now { border-color: var(--gold-line); background: color-mix(in srgb, var(--gold-soft) 70%, var(--surface-1)); }
+.today-block.done, .today-block.skipped { background: transparent; }
+.today-block.done h3, .today-block.skipped h3 { color: var(--text-60); }
+.today-block-mark { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--gold-line); border-radius: var(--radius-pill); color: var(--gold); font-size: var(--fs-tiny); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.today-block.done .today-block-mark { border-color: color-mix(in srgb, var(--green) 55%, transparent); color: var(--green); }
+.today-block.skipped .today-block-mark { border-color: var(--hairline); color: var(--text-50); }
+.today-block-text { display: grid; gap: 2px; min-width: 0; }
+.today-block-now { color: var(--gold); font-size: var(--fs-micro); font-weight: var(--fw-bold); letter-spacing: var(--tracking-wider); text-transform: uppercase; }
+.today-block-text h3 { margin: 0; color: var(--text); font-family: var(--font-display); font-size: var(--fs-md); overflow-wrap: anywhere; }
+.today-block-text p { margin: 0; color: var(--text-70); font-size: var(--fs-sm); line-height: var(--leading-normal); }
+.today-block-text small { color: var(--text-55); font-size: var(--fs-xs); }
+.today-block-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+
+.today-plan-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 14px; border: 1px dashed var(--hairline); border-radius: var(--radius-md); }
+.today-plan-more p { margin: 0; color: var(--text-70); font-size: var(--fs-sm); }
+.today-plan-note { margin: 0; color: var(--text-60); font-size: var(--fs-xs); line-height: var(--leading-normal); }
+.today-plan-note a { color: var(--gold); }
+.today-plan-error { margin: 0; color: var(--red); font-size: var(--fs-sm); }
+.today-plan-observed { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; color: var(--text-70); font-size: var(--fs-xs); }
+.today-plan-observed div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.today-plan-observed dt { display: inline-flex; align-items: center; gap: 5px; color: var(--text-55); font-size: var(--fs-micro); letter-spacing: var(--tracking-wider); text-transform: uppercase; }
+.today-plan-observed dd { margin: 0; }
+
+@media (max-width: 560px) {
+  .today-plan-tools { width: 100%; justify-content: space-between; }
+  .today-plan-tools .report-range { flex: 1; }
+  .today-plan-tools .report-range button { flex: 1 1 auto; padding: 0 6px; white-space: nowrap; }
+  .today-block { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .today-block-actions { grid-column: 2; justify-content: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .today-plan-meter i { transition: none; }
+}

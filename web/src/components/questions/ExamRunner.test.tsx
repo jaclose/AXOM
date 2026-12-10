@@ -9,7 +9,7 @@ import { ExamRunner } from "./ExamRunner";
 import { createTextAnnotation } from "../../lib/questionAnnotations";
 import { STORAGE_KEYS } from "../../lib/brand";
 import { QuestionImageViewer } from "./QuestionImageViewer";
-import { quizRecoveryOwner } from "../../lib/quizRecovery";
+import { quizRecoveryOwner, readActiveQuiz } from "../../lib/quizRecovery";
 import { resetQuestionAttachmentScopeForTests, setQuestionAttachmentAccount } from "../../lib/questionAttachmentScope";
 import { recordWorkspaceHydration, carryWorkspaceHydrationForJournalEdit } from "../../lib/workspaceHydrationReceipt";
 
@@ -1357,6 +1357,55 @@ describe("ExamRunner durable finalization", () => {
     await act(async () => { land(); });
     await waitFor(() => expect(runKeys()).toHaveLength(0));
     expect(localStorage.getItem(STORAGE_KEYS.quizActiveSession)).toBeNull();
+    confirm.mockRestore();
+  });
+
+  // DIRECT and FORGE R539/R540 on #1065: after Exit anyway, the block is
+  // resumed and changed before the older save lands. A full device refuses the
+  // run copy, so only the owner and legacy copies carry the newer answer.
+  it.each([
+    ["after", true],
+    ["before", false],
+  ] as const)("keeps the newer answer when an exit save lands %s the resumed block changes it", async (_order, landAfterChange) => {
+    setStore();
+    let land!: () => void;
+    mocked.vaultFlush.mockReturnValue(new Promise<void>((resolve) => { land = resolve; }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const first = render(<ExamRunner mode="exam" retakeIds={[question.id]} onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "B. Beta" }));
+    await user.click(screen.getByRole("button", { name: "Exit block" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await user.click(within(screen.getByRole("dialog", { name: /not saved yet/i })).getByRole("button", { name: "Exit anyway" }));
+    first.unmount();
+    const exitSession = mocked.commitQuizRun.mock.calls[0][0].session;
+    expect(exitSession.answers.map((answer: { answerKey?: string }) => answer.answerKey)).toEqual(["B"]);
+
+    const runPrefix = `${STORAGE_KEYS.quizActiveSession}:run:`;
+    const write = vi.spyOn(memoryLocalStorage, "setItem").mockImplementation((key: string, value: string) => {
+      if (key.startsWith(runPrefix)) throw Object.assign(new Error("Storage is full"), { name: "QuotaExceededError" });
+      localValues.set(key, String(value));
+    });
+    render(<ExamRunner mode="exam" onClose={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "B. Beta" }).getAttribute("aria-pressed")).toBe("true");
+    if (!landAfterChange) await act(async () => { land(); });
+    await user.click(screen.getByRole("button", { name: "A. Alpha" }));
+    if (landAfterChange) await act(async () => { land(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    const owner = quizRecoveryOwner("quiz-profile");
+    expect(readActiveQuiz(owner)).toMatchObject({ runId: exitSession.id, picked: "A" });
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEYS.quizActiveSession)!)).toMatchObject({ runId: exitSession.id, picked: "A" });
+
+    write.mockRestore();
+    await user.click(screen.getByRole("button", { name: "Submit & finish" }));
+    await waitFor(() => expect(screen.getByText("Block results")).toBeTruthy());
+    const finished = mocked.commitQuizRun.mock.calls.at(-1)![0];
+    expect(finished.session.id).toBe(exitSession.id);
+    expect(finished.attempts).toEqual([expect.objectContaining({ questionId: question.id, attempt: expect.objectContaining({ answerKey: "A" }) })]);
+    expect(readActiveQuiz(owner)).toBeUndefined();
     confirm.mockRestore();
   });
 

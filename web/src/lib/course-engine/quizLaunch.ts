@@ -44,17 +44,23 @@ export function launchCourseQuiz(selection: CourseQuizLaunch): void {
     || selection.setIds.some(id => typeof id !== "string" || !id.trim())) {
     throw new Error("The course practice selection is invalid or exceeds its supported question limit.");
   }
-  let presence: ReturnType<typeof activeQuizPresence>;
-  try { presence = activeQuizPresence(quizRecoveryOwner(useStore.getState().profile.userId)); }
-  catch { throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz."); }
-  if (presence === "corrupt") throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz.");
-  if (presence === "active") throw new Error("Resume or finish your current quiz in Question Bank before starting another.");
+  assertQuizLaunchAvailable();
   sessionStorage.setItem(COURSE_QUIZ_LAUNCH_KEY, JSON.stringify(selection));
   const alreadyInQuestionBank = location.hash === "#questions";
   location.hash = "questions";
   // A same-route launch does not emit hashchange, so the mounted page needs a
   // fresh read of the exact handoff stored above.
   if (alreadyInQuestionBank) window.dispatchEvent(new Event(COURSE_QUIZ_LAUNCH_EVENT));
+}
+
+/** Shared preflight preserves every saved run, owned by this account or device,
+ * before any new practice entry, from a course or a visitor copy alike. */
+export function assertQuizLaunchAvailable(): void {
+  let presence: ReturnType<typeof activeQuizPresence>;
+  try { presence = activeQuizPresence(quizRecoveryOwner(useStore.getState().profile.userId)); }
+  catch { throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz."); }
+  if (presence === "corrupt") throw new Error("Your saved Question Bank session cannot be read. Open Question Bank to recover it before starting a new quiz.");
+  if (presence === "active") throw new Error("Resume or finish your current quiz in Question Bank before starting another.");
 }
 
 /** Reading is pure so React's repeated initializers cannot consume the request. */

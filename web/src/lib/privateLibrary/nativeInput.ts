@@ -6,6 +6,7 @@ import type { PackageIssue } from "../question-content/package";
 import type { PreparedBank, PrivateLibraryCatalog } from "./types";
 import { INPUT_LIMITS, isPackagingMetadata, resolveLibraryInputRoot, safeInputPath, type LibraryInputEntry, type LibraryInputLimits } from "./inputRoot";
 import { resolveQuestionExport } from "./questionExport";
+import { resolveStudyBundle } from "./studyBundle";
 
 type Reader = (path: string) => Promise<Uint8Array>;
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
@@ -29,6 +30,8 @@ function object(value: unknown): Record<string, unknown> {
  */
 export async function resolveLibraryReader(entries: readonly LibraryInputEntry[], read: Reader, limits: LibraryInputLimits = INPUT_LIMITS): Promise<Reader> {
   const root = resolveLibraryInputRoot(entries, limits);
+  // A study page's folder is read selectively and bounds each file it reads.
+  if (root.kind === "study-bundle") return (await resolveStudyBundle(root.pagePaths, entries, read)).read;
   const byPath = new Map(entries.map(entry => [safeInputPath(entry.path), entry]));
   const readSelected: Reader = async path => {
     const key = safeInputPath(path), entry = byPath.get(key);

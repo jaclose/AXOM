@@ -70,7 +70,9 @@ stored history. Question Bank runs use their stable session-linked activity ID;
 unlinked finished runs from today and duplicate identities prompt review in Activity. Card
 reviews and tracker pass events are shown as separate evidence, resolving each
 identity to its latest valid timestamp before selecting the local date, without
-inferring minutes or mastery. Period boundaries and activity shortcuts use the
+inferring minutes or mastery. Question Bank answers (checked correct, incorrect or
+guessed attempts) are a third separate record for the viewed day, and the week's
+Questions figure shows how many were correct; they never add study minutes. Period boundaries and activity shortcuts use the
 same canonical study logs as the totals. Historical views are read-only and
 current target settings apply to their target display. Trends require three
 recorded dates; future calendar dates are unavailable and quiet dates are not

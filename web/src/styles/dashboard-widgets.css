@@ -302,6 +302,9 @@
   line-height: var(--leading-normal);
 }
 
+.question-bank-widget .dashboard-widget-note b { color: var(--text-80); }
+.dashboard-widget-next { display: grid; gap: 8px; justify-items: start; }
+
 .dashboard-widget-empty {
   min-height: 108px;
   display: grid;
