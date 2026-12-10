@@ -26,15 +26,15 @@ import {
 } from "../question-content/package";
 import { MAX_QUESTION_ATTACHMENT_BYTES, MAX_QUESTION_ATTACHMENTS, MAX_QUESTION_ATTACHMENT_TOTAL_BYTES } from "../questionAttachmentLimits";
 import { isPackagingMetadata, safeInputPath, type LibraryInputEntry } from "./inputRoot";
-import { studyHtmlToBlocks, studyHtmlToPlainText } from "./studyBundleHtml";
+import { studyHtmlToBlocks, studyHtmlToPlainText, studyTableNoteMessage, type StudyTableNote } from "./studyBundleHtml";
 import type { PreparedBank, PrivateLibraryCatalog } from "./types";
 
 type Reader = (path: string) => Promise<Uint8Array>;
 
 /** Script ids a study page may use for its embedded question data. */
 export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payload"] as const;
-/** Bumped when the conversion below changes what a learner would see. */
-export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@1";
+/** Bumped when the conversion below changes what a learner would see. Version 2 lays out merged table cells as the page shows them. */
+export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@2";
 /**
  * The largest study page read in one piece. A page with 30,000 questions is
  * about 240 MiB. The page is decoded to one string and browsers cap a string
@@ -278,10 +278,10 @@ function texts(value: unknown, depth = 0): string[] {
   return [];
 }
 
-function choiceNotes(question: Record<string, unknown>, labels: readonly string[]): Map<string, string> {
+function choiceNotes(question: Record<string, unknown>, labels: readonly string[], tables?: Set<StudyTableNote>): Map<string, string> {
   const notes = new Map<string, string>();
   const add = (label: string, text: unknown) => {
-    const plain = studyHtmlToPlainText(typeof text === "string" ? text : "").replace(/\s+/g, " ").trim();
+    const plain = studyHtmlToPlainText(typeof text === "string" ? text : "", tables).replace(/\s+/g, " ").trim();
     if (labels.includes(label) && plain && !notes.has(label)) notes.set(label, plain);
   };
   const explanations = question.choiceExplanations;
@@ -299,8 +299,11 @@ function choiceNotes(question: Record<string, unknown>, labels: readonly string[
 
 const heading = (label: string): QuestionBlock => ({ type: "rich_text", html: `<b>${escapeRichText(label)}</b>` });
 
-/** Reasoning, mechanism, clues and choice-by-choice teaching, in the page's order. */
-export function studyExplanationBlocks(question: Record<string, unknown>, labels: readonly string[], correct?: string): QuestionBlock[] {
+/**
+ * Reasoning, mechanism, clues and choice-by-choice teaching, in the page's
+ * order. A table it cannot show exactly as the page does adds to `tables`.
+ */
+export function studyExplanationBlocks(question: Record<string, unknown>, labels: readonly string[], correct?: string, tables?: Set<StudyTableNote>): QuestionBlock[] {
   const blocks: QuestionBlock[] = [];
   const seen = new Set<string>();
   const section = (label: string | undefined, value: unknown) => {
@@ -309,21 +312,21 @@ export function studyExplanationBlocks(question: Record<string, unknown>, labels
       const plain = studyHtmlToPlainText(part).replace(/\s+/g, " ").trim();
       if (!plain || seen.has(plain)) continue;
       seen.add(plain);
-      body.push(...studyHtmlToBlocks(part));
+      body.push(...studyHtmlToBlocks(part, tables));
     }
     if (!body.length) return;
     if (label) blocks.push(heading(label));
     blocks.push(...body);
   };
   const explanation = question.explanation;
-  const notes = choiceNotes(question, labels);
+  const notes = choiceNotes(question, labels, tables);
   if (typeof explanation === "string") section(undefined, explanation);
   else if (isRecord(explanation)) {
     section(undefined, explanation.reasoning);
     section("Mechanism", explanation.mechanism);
     section("Clues in the stem", explanation.clues);
     if (!notes.size) section("Why the other choices fail", explanation.distractors);
-    const highYield = texts(explanation.highYield).map(text => studyHtmlToPlainText(text)).filter(Boolean).join(" ");
+    const highYield = texts(explanation.highYield).map(text => studyHtmlToPlainText(text, tables)).filter(Boolean).join(" ");
     if (highYield && !seen.has(highYield)) { seen.add(highYield); blocks.push({ type: "callout", tone: "note", text: `High yield: ${highYield}` }); }
   }
   if (!blocks.length) section(undefined, question.answerText);
@@ -336,7 +339,7 @@ export function studyExplanationBlocks(question: Record<string, unknown>, labels
       blocks.push({ type: "rich_text", html: `<b>${escapeRichText(`${label}${mark}.`)}</b> ${escapeRichText(note)}` });
     }
   }
-  const sourceNote = isRecord(explanation) ? texts(explanation.sourceNote).map(text => studyHtmlToPlainText(text)).filter(Boolean).join(" ") : "";
+  const sourceNote = isRecord(explanation) ? texts(explanation.sourceNote).map(text => studyHtmlToPlainText(text, tables)).filter(Boolean).join(" ") : "";
   if (sourceNote) blocks.push({ type: "callout", tone: "note", text: `Source note: ${sourceNote}` });
   return blocks;
 }
@@ -546,10 +549,17 @@ function convertQuestion(
   images: Map<string, ImageFacts | string>, assetIds: Set<string>,
 ): { question: PackageQuestion; attached: number; missing: number; missingExhibit: boolean; aliases: Array<[string, string]> } {
   const id = str(question.id);
+  // Tables AXOM cannot show exactly as the page does, by where they are: each holds the question.
+  const tables = new Map<string, Set<StudyTableNote>>([["stem", new Set()]]);
+  const tablesIn = (place: string) => {
+    const found = tables.get(place) ?? new Set<StudyTableNote>();
+    tables.set(place, found);
+    return found;
+  };
   const choices = list(question.choices).flatMap((choice, index) => {
     if (!isRecord(choice)) return [];
     const label = str(choice.letter) || String.fromCharCode(65 + index);
-    const blocks = studyHtmlToBlocks(choice.text);
+    const blocks = studyHtmlToBlocks(choice.text, tablesIn(`choice ${label}`));
     const fallback = studyHtmlToPlainText(choice.text);
     return [{ id: slug(label) || `choice-${index + 1}`, label, blocks: blocks.length ? blocks : fallback ? [{ type: "text" as const, text: fallback }] : [] }];
   });
@@ -561,8 +571,9 @@ function convertQuestion(
   if (decision.hold) flags.push({ type: "answer_needs_review", message: decision.hold });
   if (decision.authored) flags.push({ type: "student_source", message: "Written for this study set by its author. It is not a faculty exam question." });
 
-  const stem = studyHtmlToBlocks(question.stem);
-  const explanation = studyExplanationBlocks(question, labels, decision.label);
+  const stem = studyHtmlToBlocks(question.stem, tablesIn("stem"));
+  const explanation = studyExplanationBlocks(question, labels, decision.label, tablesIn("explanation"));
+  for (const [place, found] of tables) for (const note of found) flags.push({ type: "table_parse_uncertain", message: studyTableNoteMessage(note, place) });
   const assets: QuestionAsset[] = [];
   const aliases: Array<[string, string]> = [];
   let attached = 0, missing = 0, total = 0, missingExhibit = false;

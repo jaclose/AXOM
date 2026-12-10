@@ -96,13 +96,47 @@ function payload() {
   };
 }
 
+/**
+ * The invented page with three more questions whose tables merge cells: one
+ * AXOM lays out exactly, and two it cannot show exactly as the page does.
+ */
+function tabled() {
+  const data = payload();
+  const choices = (...texts: string[]) => texts.map((text, index) => ({ letter: String.fromCharCode(65 + index), text }));
+  const PATIENTS = "<tr><th>Patient</th><th>Test</th><th>Value</th></tr>";
+  const SPANNED = `<table>${PATIENTS}<tr><td rowspan="2">A</td><td>Na</td><td>130</td></tr><tr><td>K</td><td>5.8</td></tr></table>`;
+  const OVERLAPPING = "<table><tr><td>a</td><td rowspan=\"2\">b</td><td>c</td></tr><tr><td colspan=\"3\">d</td><td>e</td></tr></table>";
+  const WIDE = `<table><tr>${Array.from({ length: 60 }, (_, index) => `<td colspan="1000">v${index}</td>`).join("")}</tr></table>`;
+  const archive = "Options and key from the structured ESOFT archive correct-choice flag.";
+  (data.questions.questions as Array<Record<string, unknown>>).push(
+    {
+      id: "tab-1", bank: "t2-invented-quiz", number: 5, sourceId: "src-1", sourcePage: 8,
+      stem: `<p>Which invented patient has the higher potassium?</p>${SPANNED}`,
+      choices: choices("<table><tr><th colspan=\"2\">Patient A</th></tr><tr><td>Na 130</td><td>K 5.8</td></tr></table>", "Patient B"),
+      correct: "A", answerProvenance: archive,
+      explanation: { reasoning: `<p>Invented reasoning.</p><table><tr><th>Test</th><th colspan="2">Days 1-2</th></tr><tr><td>K</td><td>5.8</td><td>6.1</td></tr></table>` },
+      choiceExplanations: { A: `Invented reason A fits: ${SPANNED}`, B: "Invented reason B fails." },
+    },
+    {
+      id: "tab-2", bank: "t2-invented-quiz", number: 6, sourceId: "src-1", sourcePage: 9,
+      stem: `<p>Read the invented table.</p>${OVERLAPPING}`, choices: choices("One", "Two"), correct: "A", answerProvenance: archive,
+    },
+    {
+      id: "tab-3", bank: "t2-invented-quiz", number: 7, sourceId: "src-1", sourcePage: 10,
+      stem: "Which invented value is last?", choices: choices("v0", "v59"), correct: "B", answerProvenance: archive,
+      explanation: { reasoning: `<p>Invented reasoning.</p>${WIDE}` },
+    },
+  );
+  return data;
+}
+
 const page = (data: unknown = payload()) => encode(
   `<!doctype html><html><head><title>Invented</title></head><body><script>var x = "</div>";</script>`
   + `<script id="axom-study-bundle" type="application/json">${JSON.stringify(data)}</script></body></html>`,
 );
 
-function selection(options: { folder?: boolean; omit?: string[] } = {}) {
-  const files = new Map<string, Uint8Array>([["Invented Study/Invented Study.html", page()]]);
+function selection(options: { folder?: boolean; omit?: string[]; data?: unknown } = {}) {
+  const files = new Map<string, Uint8Array>([["Invented Study/Invented Study.html", page(options.data)]]);
   if (options.folder !== false) {
     files.set("Invented Study/release/brand/marker.png", png(4, 4, "marker"));
     files.set("Invented Study/release/slides/answer-1.png", png(20, 10, "answer-1"));
@@ -275,7 +309,7 @@ describe("a study page as a prepared library", () => {
     expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
     expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
     expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
-    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@1", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@2", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
 
     const missing = question(quiz, "inv-2");
     expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });
@@ -323,6 +357,44 @@ describe("a study page as a prepared library", () => {
       ["Term 2", "Invented Module", 2, 2, 3],
     ]);
     expect(plan.excluded).toEqual([expect.objectContaining({ name: "Cumulative Invented Review", reason: expect.stringMatching(/no reviewed Term 1-5/) })]);
+  });
+
+  it("lays out merged table cells in the stem, a choice and the explanation, and holds a table it cannot show exactly", async () => {
+    const { entries, read } = selection({ data: tabled() });
+    const library = await resolveStudyBundle(["Invented Study/Invented Study.html"], entries, read);
+    const { banks: byName } = await banks(library.read);
+    const quiz = byName.get("Term 2 Invented Quiz")!;
+    const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
+
+    const exact = question(quiz, "tab-1");
+    expect(exact.stem).toEqual([
+      { type: "text", text: "Which invented patient has the higher potassium?" },
+      { type: "table", headers: ["Patient", "Test", "Value"], rows: [["A", "Na", "130"], ["", "K", "5.8"]], merges: [{ row: 1, column: 0, rowSpan: 2, columnSpan: 1 }] },
+    ]);
+    expect(exact.choices[0].blocks).toEqual([
+      { type: "table", headers: ["Patient A", ""], rows: [["Na 130", "K 5.8"]], merges: [{ row: 0, column: 0, rowSpan: 1, columnSpan: 2 }] },
+    ]);
+    expect(exact.explanation).toContainEqual(
+      { type: "table", headers: ["Test", "Days 1-2", ""], rows: [["K", "5.8", "6.1"]], merges: [{ row: 0, column: 1, rowSpan: 1, columnSpan: 2 }] },
+    );
+    // A choice's reason is one line: each row still names its own patient.
+    expect(JSON.stringify(exact.explanation)).toContain("Invented reason A fits: Patient | Test | Value A | Na | 130 A | K | 5.8");
+    expect(exact.flags ?? []).toEqual([]);
+    expect(verdicts.get("tab-1")?.readiness).toBe("ready");
+
+    const overlapping = question(quiz, "tab-2");
+    expect(overlapping.flags).toEqual([{ type: "table_parse_uncertain", message: expect.stringMatching(/^Cells of a table in the stem overlap on the study page/) }]);
+    expect(verdicts.get("tab-2")?.readiness).toBe("needs-review");
+    expect(verdicts.get("tab-2")?.reasons.join(" ")).toMatch(/Compare it with the page/);
+
+    const wide = question(quiz, "tab-3");
+    expect(wide.flags).toEqual([{ type: "table_parse_uncertain", message: expect.stringMatching(/^A table in the explanation spans more rows and columns than AXOM lays out/) }]);
+    expect(wide.explanation).toContainEqual({ type: "text", text: Array.from({ length: 60 }, (_, index) => `v${index}`).join(" | ") });
+    expect(verdicts.get("tab-3")?.readiness).toBe("needs-review");
+
+    // Only the table AXOM shows exactly can reach a published course as ready.
+    const plan = planPublication(await readPublicationInventory(library.read));
+    expect(plan.courses.map(course => [course.term, course.module, course.ready, course.review])).toEqual([["Term 2", "Invented Module", 3, 5]]);
   });
 
   it("refuses several study pages at once and a page without question data", async () => {
@@ -375,5 +447,21 @@ describe("installing a study page", () => {
     await installPrivateLibrary(await resolveLibraryReader(again.entries, again.read));
     expect(useStore.getState().questions).toHaveLength(3);
     expect(reviewedBanks()).toEqual(["cum-1", "inv-1 inv-2 inv-3 inv-4", "pred-1"]);
+  });
+
+  it("saves a question with merged table cells as laid out, and keeps the tables it cannot show exactly in review", async () => {
+    const { entries, read } = selection({ data: tabled() });
+    const result = await installPrivateLibrary(await resolveLibraryReader(entries, read));
+    expect(result.status).toBe("complete");
+    const state = useStore.getState();
+    expect(state.questions.map(entry => entry.content?.id).sort()).toEqual(["cum-1", "inv-1", "pred-1", "tab-1"]);
+    const saved = state.questions.find(entry => entry.content?.id === "tab-1")!;
+    expect(saved.content?.stem[1]).toEqual(
+      { type: "table", headers: ["Patient", "Test", "Value"], rows: [["A", "Na", "130"], ["", "K", "5.8"]], merges: [{ row: 1, column: 0, rowSpan: 2, columnSpan: 1 }] },
+    );
+    const review = state.documents.filter(document => document.fileType === PRIVATE_REVIEW_DOCUMENT)
+      .flatMap(document => JSON.parse(document.rawText).pkg.questions as PackageQuestion[]);
+    expect(review.find(entry => entry.id === "tab-2")?.flags).toEqual([expect.objectContaining({ type: "table_parse_uncertain" })]);
+    expect(review.find(entry => entry.id === "tab-3")?.flags).toEqual([expect.objectContaining({ type: "table_parse_uncertain" })]);
   });
 });

@@ -5,6 +5,14 @@ authority: current-state
 ---
 # AXOM current AI state
 
+## Study page tables · 2026-12-10
+
+Same PR. Study pages lost `rowspan` and `colspan` (Maintenance STUDY-HTML-TABLE-FIDELITY).
+Tables are now laid out as a browser does, merged cells in `TableBlock.merges`; overlapping
+or oversized tables hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)).
+Converter `axom-study-bundle@2`; identity is unchanged, so earlier preview installs keep
+their reading. FORGE R592 cases added. Typecheck, lint, 6,702 unit tests (37 skipped) pass.
+
 ## Study report, plan for today and scale · 2026-12-09
 
 Same branch and PR. JD asked for Productivity and Reports rehauls, more autonomous
@@ -42,12 +50,9 @@ development and full verification of a 30k+ question study page.
   Exports and complete backups hold no plan; local safety backups can hold one an earlier
   build left in local storage (keeping it out is for JD and the save lane). The AEGIS
   privacy finding, the rollback contract (FORGE R575) and the retention policy itself
-  (FORGE R580 to R583) stay open for JD. Typecheck, lint, 6,679 unit tests (37 skipped)
-  and the 11 plan browser cases pass.
+  (FORGE R580 to R583) stay open for JD. The 11 plan browser cases pass.
 
-Validation before the main merge: typecheck, lint, 6,487 unit tests (37 skipped) before
-the retry rule, then the plan, private library and both Productivity browser specs
-(5 of 5); `test:repo` and `repo:check` pass. Next: JD runs the 30k+ page (zip upload
+Next: JD runs the 30k+ page (zip upload
 or shared folder) for a counts-only dry run; the vault lane decides the install flush.
 
 ## Study pages, visitor practice and reports · 2026-12-07
