@@ -9,6 +9,8 @@
 // items become numbered or bulleted lines, in the order the page shows them.
 // A table is laid out the way a browser lays it out: a cell that spans rows or
 // columns stays one merged cell, and every value keeps its row and column.
+// Tags are split where a browser splits them. A table AXOM cannot be sure of
+// holds its question for a person to compare with the page.
 // ===========================================================================
 import type { QuestionBlock, TableBlock, TableMerge } from "../question-content/blocks";
 
@@ -45,15 +47,70 @@ const escapeRich = (text: string): string => text.replace(/&/g, "&amp;").replace
 
 interface Token { kind: "text"; text: string }
 /** Only a table cell keeps its attributes: its spans are the only ones AXOM reads. */
-interface TagToken { kind: "tag"; name: string; closing: boolean; attributes?: string }
+interface TagToken { kind: "tag"; name: string; closing: boolean; attributes?: ReadonlyMap<string, string> }
 type Piece = Token | TagToken;
+
+/** The spaces a browser splits a tag at. */
+function isHtmlSpace(character: string | undefined): boolean {
+  return character === " " || character === "\t" || character === "\n" || character === "\f" || character === "\r";
+}
+
+/**
+ * A tag as a browser reads one. Its name runs to a space, "/" or ">". An
+ * attribute name runs to a space, "/", ">" or "=", quotes included, and a quote
+ * opens a value only right after "=": a ">" inside such a value is part of it,
+ * and a ">" anywhere else ends the tag. One difference: a "<" outside a quoted
+ * value ends the attempt, where a browser would keep it in a name or value, so
+ * a run of text that never closes a tag costs one pass, not one per "<". Such a
+ * tag is left as text and, when it is a table's, holds its question. Every part
+ * matches in one way only, so a failed attempt is never searched again.
+ */
+const SPACE = String.raw`[\t\n\f\r ]`;
+const ATTRIBUTE_NAME = String.raw`[^\t\n\f\r /<>][^\t\n\f\r /<>=]*(?=[\t\n\f\r /<>=]|$)`;
+const ATTRIBUTE_VALUE = String.raw`"[^"]*"|'[^']*'|[^\t\n\f\r <>"'][^\t\n\f\r <>]*(?=[\t\n\f\r <>]|$)|(?=>)`;
+const ATTRIBUTES = String.raw`(?:[\t\n\f\r /]|${ATTRIBUTE_NAME}(?:${SPACE}*=${SPACE}*(?:${ATTRIBUTE_VALUE})|(?!${SPACE}*=)))*`;
+const MARKUP = new RegExp(String.raw`<!--[\s\S]*?-->|<(\/?)([a-zA-Z][^\t\n\f\r /<>]*)(?=[\t\n\f\r />])(${ATTRIBUTES})>`, "g");
+
+/**
+ * The attributes of a tag as a browser reads them, from the text after its
+ * name: the first of a name wins, and character references stay as written.
+ */
+function readAttributes(rest: string): Map<string, string> {
+  const attributes = new Map<string, string>();
+  let at = 0;
+  const skipSpaces = () => { while (isHtmlSpace(rest[at])) at += 1; };
+  while (at < rest.length) {
+    if (isHtmlSpace(rest[at]) || rest[at] === "/") { at += 1; continue; }
+    const nameStart = at;
+    at += 1; // A name may start with "=".
+    while (at < rest.length && !isHtmlSpace(rest[at]) && rest[at] !== "/" && rest[at] !== ">" && rest[at] !== "=") at += 1;
+    const name = rest.slice(nameStart, at).replace(/[A-Z]/g, letter => letter.toLowerCase());
+    skipSpaces();
+    let value = "";
+    if (rest[at] === "=") {
+      at += 1;
+      skipSpaces();
+      const quote = rest[at];
+      if (quote === "\"" || quote === "'") {
+        const close = rest.indexOf(quote, at + 1);
+        value = rest.slice(at + 1, close === -1 ? rest.length : close);
+        at = close === -1 ? rest.length : close + 1;
+      } else {
+        const valueStart = at;
+        while (at < rest.length && !isHtmlSpace(rest[at]) && rest[at] !== ">") at += 1;
+        value = rest.slice(valueStart, at);
+      }
+    }
+    if (!attributes.has(name)) attributes.set(name, value);
+  }
+  return attributes;
+}
 
 /** Split markup into text and the tags AXOM knows. Unknown angle brackets are text. */
 function tokenize(html: string): Piece[] {
   const pieces: Piece[] = [];
-  const pattern = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>/g;
   let cursor = 0;
-  for (const match of html.matchAll(pattern)) {
+  for (const match of html.matchAll(MARKUP)) {
     const at = match.index ?? 0;
     const name = match[2]?.toLowerCase();
     if (match[0].startsWith("<!--")) {
@@ -63,7 +120,7 @@ function tokenize(html: string): Piece[] {
     }
     if (!name || !KNOWN.has(name)) continue;
     if (at > cursor) pieces.push({ kind: "text", text: html.slice(cursor, at) });
-    pieces.push({ kind: "tag", name, closing: match[1] === "/", ...(name === "td" || name === "th" ? { attributes: match[3] ?? "" } : {}) });
+    pieces.push({ kind: "tag", name, closing: match[1] === "/", ...(name === "td" || name === "th" ? { attributes: readAttributes(match[3] ?? "") } : {}) });
     cursor = at + match[0].length;
   }
   if (cursor < html.length) pieces.push({ kind: "text", text: html.slice(cursor) });
@@ -140,7 +197,7 @@ class BlockWriter {
  * Why a table could not be shown exactly as the page shows it. The question is
  * then held, with a reason a person can read (`studyTableNoteMessage`).
  */
-export type StudyTableNote = "overlapping-cells" | "table-too-large";
+export type StudyTableNote = "overlapping-cells" | "table-too-large" | "unread-table-tag" | "words-outside-cells";
 
 /** A browser's own ceilings for a span. */
 const MAX_COLUMN_SPAN = 1000;
@@ -148,17 +205,31 @@ const MAX_ROW_SPAN = 65534;
 /** The most places a table is laid out on. Past it, its cells are kept as lines and the question is held. */
 const MAX_TABLE_PLACES = 50_000;
 
-/** The value of one attribute as a browser reads it: the name in any letter case, the first one written wins. */
-function attributeValue(attributes: string | undefined, wanted: string): string | undefined {
-  for (const match of (attributes ?? "").matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-    if (match[1].toLowerCase() === wanted) return match[2] ?? match[3] ?? match[4] ?? "";
-  }
-  return undefined;
+/** The characters that can change a span: spaces, a sign and digits. */
+const SPAN_CHARACTER = /^[\t\n\f\r +\-0-9]$/;
+
+/**
+ * Character references in a span, decoded as a browser decodes them before it
+ * reads the number: "&#50;", "&#x32;" and "&#50" are 2, and "&#32;2" is a space,
+ * then 2. A reference to any other character stays as written, and reads as no
+ * number just as that character would. Of the named references only &Tab;,
+ * &NewLine; and &plus; stand for one of those characters.
+ */
+function decodeSpanReferences(value: string): string {
+  return value.replace(/&#[xX]([0-9a-fA-F]+);?|&#([0-9]+);?|&(Tab|NewLine|plus);/g, (match, hex?: string, decimal?: string, name?: string) => {
+    if (name) return name === "Tab" ? "\t" : name === "NewLine" ? "\n" : "+";
+    const code = hex === undefined ? Number.parseInt(decimal ?? "", 10) : Number.parseInt(hex, 16);
+    const character = code > 0 && code < 0x80 ? String.fromCharCode(code) : "";
+    return SPAN_CHARACTER.test(character) ? character : match;
+  });
 }
 
-/** A whole number as a browser reads a span: spaces, then digits; "2.5" and "3px" read 2 and 3. Anything else is none. */
+/**
+ * A whole number as a browser reads a span: references decoded, then spaces,
+ * then digits; "2.5" and "3px" read 2 and 3. Anything else is none.
+ */
 function spanNumber(value: string | undefined): number | undefined {
-  const match = value === undefined ? null : /^[\t\n\f\r ]*([-+]?)(\d+)/.exec(value);
+  const match = value === undefined ? null : /^[\t\n\f\r ]*([-+]?)(\d+)/.exec(decodeSpanReferences(value));
   if (!match) return undefined;
   const number = Number(match[2]);
   return match[1] === "-" && number !== 0 ? undefined : number;
@@ -177,11 +248,13 @@ interface TableDraft {
   caption: string;
   captionOpen: boolean;
   cell?: CellDraft;
+  /** Words written between the cells, which a browser moves to just above the table. */
+  outside: string;
 }
 
-function cellDraft(name: string, attributes: string | undefined, section: Section | undefined): CellDraft {
-  const columns = spanNumber(attributeValue(attributes, "colspan"));
-  const rows = spanNumber(attributeValue(attributes, "rowspan"));
+function cellDraft(name: string, attributes: ReadonlyMap<string, string> | undefined, section: Section | undefined): CellDraft {
+  const columns = spanNumber(attributes?.get("colspan"));
+  const rows = spanNumber(attributes?.get("rowspan"));
   return {
     text: "",
     header: name === "th" || section === "head",
@@ -312,10 +385,32 @@ function finishTable(table: TableDraft, notes?: Set<StudyTableNote>): QuestionBl
 
 /** A table note as the reason a held question gives, naming where the table is. */
 export function studyTableNoteMessage(note: StudyTableNote, place: string): string {
-  return note === "overlapping-cells"
-    ? `Cells of a table in the ${place} overlap on the study page, so AXOM cannot show that table exactly as the page does. Compare it with the page.`
-    : `A table in the ${place} spans more rows and columns than AXOM lays out, so its cells are kept as lines of text. Compare it with the page.`;
+  switch (note) {
+    case "overlapping-cells":
+      return `Cells of a table in the ${place} overlap on the study page, so AXOM cannot show that table exactly as the page does. Compare it with the page.`;
+    case "table-too-large":
+      return `A table in the ${place} spans more rows and columns than AXOM lays out, so its cells are kept as lines of text. Compare it with the page.`;
+    case "unread-table-tag":
+      return `AXOM could not read a table tag in the ${place} the way a browser does, so the table may not look as it does on the page. Compare it with the page.`;
+    case "words-outside-cells":
+      return `A table in the ${place} has words outside its cells, which a browser shows above the table. AXOM shows them there too. Compare it with the page.`;
+  }
 }
+
+/**
+ * The row and column spans a browser gives a table cell from its start tag, as
+ * `cell.rowSpan` and `cell.colSpan` read them, or nothing when the tag is not a
+ * cell's, as "<td-x>" is not.
+ */
+export function studyCellSpans(startTag: string): { rowSpan: number; columnSpan: number } | undefined {
+  const cell = tokenize(startTag).find((piece): piece is TagToken => piece.kind === "tag" && !piece.closing && (piece.name === "td" || piece.name === "th"));
+  if (!cell) return undefined;
+  const { rowSpan, columnSpan } = cellDraft(cell.name, cell.attributes, undefined);
+  return { rowSpan, columnSpan };
+}
+
+/** A table tag left in the text is one AXOM could not split as a browser does, as after an unclosed quote. */
+const STRAY_TABLE_TAG = /<\/?(?:table|thead|tbody|tfoot|tr|td|th|caption|colgroup|col)(?=[\t\n\f\r />]|$)/i;
 
 /**
  * Read study-page markup into ordered blocks. Text with no markup becomes one
@@ -338,14 +433,23 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
   };
   const finish = (draft: TableDraft) => {
     closeCell(draft);
+    const outside = cleanCell(draft.outside);
+    if (outside) {
+      // After a tag AXOM could not read, words it finds outside the cells may sit inside one on the page.
+      if (!notes?.has("unread-table-tag")) notes?.add("words-outside-cells");
+      writer.push({ type: "text", text: outside });
+    }
     for (const block of finishTable(draft, notes)) writer.push(block);
   };
   for (const piece of tokenize(html)) {
     if (piece.kind === "text") {
       if (ignoredDepth) continue;
+      const stray = STRAY_TABLE_TAG.test(piece.text);
+      if (stray) notes?.add("unread-table-tag");
       if (table) {
         if (table.cell) table.cell.text += cellText(piece.text);
         else if (table.captionOpen) table.caption += cellText(piece.text);
+        else if (!stray) table.outside += cellText(piece.text);
         continue;
       }
       writer.text(piece.text);
@@ -363,7 +467,7 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
         tableDepth += 1;
         if (tableDepth === 1) {
           writer.flush();
-          table = { rows: [], group: 0, rowOpen: false, caption: "", captionOpen: false };
+          table = { rows: [], group: 0, rowOpen: false, caption: "", captionOpen: false, outside: "" };
         }
       } else if (tableDepth > 0) {
         tableDepth -= 1;

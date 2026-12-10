@@ -162,10 +162,16 @@ export function auditedRhpsSourceRefresh(catalog: PrivateLibraryCatalog): boolea
 }
 const reviewBlobKey = (checksum: string) => `private-library:${checksum}`;
 const SHA256_ID = /^sha256:[a-f0-9]{64}$/;
+/** A table's merged cells, in an order that does not depend on how they were written. */
+const mergedCells = (table: TableBlock) => (table.merges ?? [])
+  .map(merge => [merge.row, merge.column, merge.rowSpan, merge.columnSpan].join(" ")).sort().join(",");
 function mergeReviewedTable(incoming: TableBlock, stored: TableBlock, label: string): TableBlock {
+  // Saved cells keep their places only under the same merged cells: a newer reading's merges over
+  // earlier rows would hide or move values, so that is a changed structure too.
   const sameShape = (incoming.headers?.length ?? 0) === (stored.headers?.length ?? 0)
     && incoming.rows.length === stored.rows.length
-    && incoming.rows.every((row, index) => row.length === stored.rows[index]?.length);
+    && incoming.rows.every((row, index) => row.length === stored.rows[index]?.length)
+    && mergedCells(incoming) === mergedCells(stored);
   if (!sameShape) throw new Error(`The incoming bank changed the structure of ${label}. Keep both copies and reconcile it before reinstalling.`);
   return {
     ...incoming,

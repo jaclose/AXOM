@@ -33,8 +33,12 @@ type Reader = (path: string) => Promise<Uint8Array>;
 
 /** Script ids a study page may use for its embedded question data. */
 export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payload"] as const;
-/** Bumped when the conversion below changes what a learner would see. Version 2 lays out merged table cells as the page shows them. */
-export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@2";
+/**
+ * Bumped when the conversion below changes what a learner would see. Version 2
+ * lays out merged table cells as the page shows them. Version 3 reads spans
+ * written as character references and splits tags where a browser does.
+ */
+export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@3";
 /**
  * The largest study page read in one piece. A page with 30,000 questions is
  * about 240 MiB. The page is decoded to one string and browsers cap a string

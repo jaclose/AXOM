@@ -1,7 +1,8 @@
 // @vitest-environment node
 // Invented markup only. No study page content is used here.
 import { describe, expect, it } from "vitest";
-import { decodeEntities, studyHtmlToBlocks, studyHtmlToPlainText, type StudyTableNote } from "./studyBundleHtml";
+import { decodeEntities, studyCellSpans, studyHtmlToBlocks, studyHtmlToPlainText, studyTableNoteMessage, type StudyTableNote } from "./studyBundleHtml";
+import { STUDY_CELL_SPAN_CASES } from "./studyCellSpans.testing";
 
 describe("study page markup", () => {
   it("keeps plain words as one text block, including comparisons that look like tags", () => {
@@ -225,5 +226,101 @@ describe("study page tables with merged cells", () => {
     expect(studyHtmlToBlocks("<table><tr><td rowspan=\"3\">a</td><td>b</td></tr><tr><td></td></tr><tr><td>c</td></tr></table>")).toEqual([{
       type: "table", rows: [["a", "b"], ["", "c"]], merges: [{ row: 0, column: 0, rowSpan: 2, columnSpan: 1 }],
     }]);
+  });
+});
+
+describe("study page spans written as character references, and table markup a browser reads differently", () => {
+  const PATIENTS = "<tr><th>Patient</th><th>Test</th><th>Value</th></tr>";
+  const patients = (span: string) => `<table>${PATIENTS}<tr><td rowspan=${span}>A</td><td>Na</td><td>130</td></tr><tr><td>K</td><td>5.8</td></tr></table>`;
+
+  it("reads each cell's spans as Chromium does", () => {
+    for (const { tag, spans } of STUDY_CELL_SPAN_CASES) expect(studyCellSpans(tag), tag).toEqual(spans);
+  });
+
+  it("keeps the row under patient A when the span is written as a character reference", () => {
+    const expected = [{
+      type: "table", headers: ["Patient", "Test", "Value"], rows: [["A", "Na", "130"], ["", "K", "5.8"]],
+      merges: [{ row: 1, column: 0, rowSpan: 2, columnSpan: 1 }],
+    }];
+    for (const span of ["2", "\"&#50;\"", "'&#x32;'", "'&#32;2'", "\"&#50\"", "&#50;", "\"&Tab;2\""]) {
+      const notes = new Set<StudyTableNote>();
+      expect(studyHtmlToBlocks(patients(span), notes), span).toEqual(expected);
+      expect(notes.size, span).toBe(0);
+      expect(studyHtmlToPlainText(patients(span)), span).toBe("Patient | Test | Value\nA | Na | 130\nA | K | 5.8");
+    }
+    // A reference to a character no number starts with leaves one row, as in a browser.
+    expect(studyHtmlToBlocks(patients("\"&nbsp;2\""))).toEqual([
+      { type: "table", headers: ["Patient", "Test", "Value"], rows: [["A", "Na", "130"], ["K", "5.8", ""]] },
+    ]);
+  });
+
+  it("reads references in header and body spans, and still holds cells that overlap", () => {
+    expect(studyHtmlToBlocks("<table><thead><tr><th rowspan=\"&#50;\">Patient</th><th colspan='&#x32;'>Serum</th></tr><tr><th>Na</th><th>K</th></tr></thead>"
+      + "<tbody><tr><th>A</th><td>130</td><td>5.8</td></tr></tbody></table>")).toEqual([{
+      type: "table", rows: [["Patient", "Serum", ""], ["", "Na", "K"], ["A", "130", "5.8"]],
+      merges: [{ row: 0, column: 0, rowSpan: 2, columnSpan: 1 }, { row: 0, column: 1, rowSpan: 1, columnSpan: 2 }],
+    }]);
+    expect(studyHtmlToBlocks("<table><tr><th>Group</th><th>Test</th><th>Value</th></tr><tr><th rowspan=\"&#x32;\">Serum</th><td>Na</td><td>130</td></tr><tr><td>K</td><td>5.8</td></tr></table>")).toEqual([{
+      type: "table", headers: ["Group", "Test", "Value"], rows: [["Serum", "Na", "130"], ["", "K", "5.8"]], rowHeaders: true,
+      merges: [{ row: 1, column: 0, rowSpan: 2, columnSpan: 1 }],
+    }]);
+    const notes = new Set<StudyTableNote>();
+    expect(studyHtmlToBlocks("<table><tr><td>a</td><td rowspan=\"&#50;\">b</td><td>c</td></tr><tr><td colspan='&#x33;'>d</td><td>e</td></tr></table>", notes)).toEqual([{
+      type: "table", rows: [["a", "b", "c", ""], ["d", "", "", "e"]],
+      merges: [{ row: 0, column: 1, rowSpan: 2, columnSpan: 1 }],
+    }]);
+    expect([...notes]).toEqual(["overlapping-cells"]);
+  });
+
+  it("splits a cell tag where a browser does: a quote opens a value only right after \"=\"", () => {
+    const notes = new Set<StudyTableNote>();
+    // The tag ends at the first ">", so the span is words in the cell, as Chromium shows them.
+    expect(studyHtmlToBlocks("<table><tr><td title\"x>y\" rowspan=\"2\">a</td><td>b</td></tr><tr><td>c</td></tr></table>", notes)).toEqual([
+      { type: "table", rows: [["y\" rowspan=\"2\">a", "b"], ["c", ""]] },
+    ]);
+    // A ">" inside a quoted value is part of the value.
+    expect(studyHtmlToBlocks("<table><tr><td class=\"a\" title='b>c' rowspan=\"2\">a</td><td>b</td></tr><tr><td>c</td></tr></table>", notes)).toEqual([{
+      type: "table", rows: [["a", "b"], ["", "c"]], merges: [{ row: 0, column: 0, rowSpan: 2, columnSpan: 1 }],
+    }]);
+    expect(notes.size).toBe(0);
+  });
+
+  it("holds a table with a tag AXOM cannot split as a browser does: an unclosed quote, or a \"<\" inside the tag", () => {
+    for (const html of [
+      "<table><tr><td class=\"a>a</td><td>b</td></tr></table>",
+      "<table><tr><td title=a<b rowspan=2>a</td><td>b</td></tr></table>",
+      "<table><tr><td<b>a</td></tr></table>",
+    ]) {
+      const notes = new Set<StudyTableNote>();
+      studyHtmlToBlocks(html, notes);
+      expect([...notes], html).toEqual(["unread-table-tag"]);
+    }
+    expect(studyTableNoteMessage("unread-table-tag", "stem")).toBe(
+      "AXOM could not read a table tag in the stem the way a browser does, so the table may not look as it does on the page. Compare it with the page.",
+    );
+  });
+
+  it("keeps words written outside a table's cells above the table, where a browser shows them, and holds it", () => {
+    const notes = new Set<StudyTableNote>();
+    expect(studyHtmlToBlocks("<p>Before</p><table>\n  <tr>Invented <b>note</b><td>a</td>\n  </tr>\n</table>", notes)).toEqual([
+      { type: "text", text: "Before" },
+      { type: "text", text: "Invented note" },
+      { type: "table", rows: [["a"]] },
+    ]);
+    expect([...notes]).toEqual(["words-outside-cells"]);
+    // So is another element written where a cell would be: a browser moves it, and its words, out of the table.
+    const moved = new Set<StudyTableNote>();
+    expect(studyHtmlToBlocks("<table><tr><td-x>a</td><td>b</td></tr></table>", moved)).toEqual([
+      { type: "text", text: "<td-x>a" },
+      { type: "table", rows: [["b"]] },
+    ]);
+    expect([...moved]).toEqual(["words-outside-cells"]);
+    expect(studyTableNoteMessage("words-outside-cells", "explanation")).toBe(
+      "A table in the explanation has words outside its cells, which a browser shows above the table. AXOM shows them there too. Compare it with the page.",
+    );
+    // Spaces and line breaks between a table's tags are not words.
+    const clean = new Set<StudyTableNote>();
+    studyHtmlToBlocks("<table>\n  <tr>\n    <td>a</td>\n  </tr>\n</table>", clean);
+    expect(clean.size).toBe(0);
   });
 });

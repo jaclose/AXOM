@@ -7,11 +7,12 @@ authority: current-state
 
 ## Study page tables · 2026-12-10
 
-Same PR. Study pages lost `rowspan` and `colspan` (Maintenance STUDY-HTML-TABLE-FIDELITY).
-Tables are now laid out as a browser does, merged cells in `TableBlock.merges`; overlapping
-or oversized tables hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)).
-Converter `axom-study-bundle@2`; identity is unchanged, so earlier preview installs keep
-their reading. FORGE R592 cases added. Typecheck, lint, 6,702 unit tests (37 skipped) pass.
+Same PR. Study pages lost `rowspan` and `colspan` (Maintenance STUDY-HTML-TABLE-FIDELITY)
+and read spans written as `&#50;` as 1 (FORGE R597). Tables are laid out as a browser does,
+checked in real Chromium; doubtful tables hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)).
+Converter `axom-study-bundle@3`. A repeat install that would change a saved table stops and
+changes nothing saved; correcting earlier preview installs is for JD. JD's page has no spans
+(counts unchanged). Typecheck, lint, 6,709 unit tests (37 skipped) pass.
 
 ## Study report, plan for today and scale · 2026-12-09
 
