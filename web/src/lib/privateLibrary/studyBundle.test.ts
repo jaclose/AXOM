@@ -277,6 +277,62 @@ describe("reading a study page", () => {
     expect(held({ answerProvenance: "Official key", sourceAnswerStatus: "partially-recovered" }).hold).toMatch(/answer status is "partially-recovered"/);
   });
 
+  it("holds a key whose fields the page wrote in a form AXOM cannot read, and reads absent and null as not written", () => {
+    const choices = [{ letter: "A", text: "x" }, { letter: "B", text: "y" }];
+    const quiz = { kind: "quiz" };
+    const decide = (fields: Record<string, unknown>) => {
+      const question = { choices, correct: "A", answerProvenance: "Official key", ...fields };
+      const before = structuredClone(question);
+      const decision = studyKeyDecision(question, quiz);
+      // Reading a question never changes it.
+      expect(question).toEqual(before);
+      return decision;
+    };
+    const held: Array<[Record<string, unknown>, RegExp]> = [
+      [{ manual: "true" }, /key fields could not be read: manual\./],
+      [{ manual: 0 }, /key fields could not be read: manual\./],
+      [{ scorable: "false" }, /key fields could not be read: scorable\./],
+      [{ scorable: 1 }, /key fields could not be read: scorable\./],
+      [{ scoringStatus: [] }, /key fields could not be read: scoringStatus\./],
+      [{ scoringStatus: "unscored-draft" }, /scoring status is "unscored-draft"/],
+      [{ clinicalStatus: { status: "held" } }, /key fields could not be read: clinicalStatus\./],
+      [{ clinicalStatus: false }, /key fields could not be read: clinicalStatus\./],
+      [{ sourceAnswerStatus: { status: "conflicting-official-markings" } }, /key fields could not be read: sourceAnswerStatus\./],
+      [{ sourceAnswerStatus: [] }, /key fields could not be read: sourceAnswerStatus\./],
+      [{ answerProvenance: 1, source_answer_basis: "Official key" }, /key fields could not be read: answerProvenance\./],
+      [{ source_answer_basis: { status: "conflict" } }, /key fields could not be read: source_answer_basis\./],
+      [{ originalSourceCorrect: { letter: "B" } }, /key fields could not be read: originalSourceCorrect\./],
+      [{ originalSourceCorrect: 1 }, /key fields could not be read: originalSourceCorrect\./],
+      [{ clinicalHold: 1 }, /key fields could not be read: clinicalHold\./],
+      [{ clinicalHold: 0 }, /key fields could not be read: clinicalHold\./],
+      [{ sourceKeyConflict: 1 }, /key fields could not be read: sourceKeyConflict\./],
+      [{ sourceKeyConflict: 0 }, /key fields could not be read: sourceKeyConflict\./],
+      [{ manual: "true", clinicalHold: 1 }, /key fields could not be read: manual, clinicalHold\./],
+      [{ source_marked_letters: ["A", { letter: "B" }] }, /marks could not be read/],
+      [{ source_marked_letters: ["A", ""] }, /marks could not be read/],
+      [{ source_marked_letters: ["A", null] }, /marks could not be read/],
+      [{ source_marked_letters: ["A", 1] }, /marks could not be read/],
+      [{ source_marked_letters: ["Z"] }, /original page marks Z; the study page keys A/],
+      [{ source_marked_letters: ["A", "Z"] }, /more than one choice: A, Z/],
+    ];
+    for (const [fields, reason] of held) {
+      const decision = decide(fields);
+      // The page's key stays for the person who checks it; it is not scored until then.
+      expect(decision.label, JSON.stringify(fields)).toBe("A");
+      expect(decision.hold, JSON.stringify(fields)).toMatch(reason);
+    }
+    for (const fields of [
+      {}, { manual: false, scorable: true }, { manual: null, scorable: null, scoringStatus: null },
+      { clinicalHold: false, sourceKeyConflict: false }, { clinicalHold: "false" }, { clinicalHold: "False" }, { clinicalHold: null, sourceKeyConflict: null },
+      { clinicalStatus: "source-checked", sourceAnswerStatus: "official-key-recovered" }, { clinicalStatus: null, sourceAnswerStatus: null },
+      { source_marked_letters: [] }, { source_marked_letters: ["A"] }, { source_marked_letters: [" A ", "A"] }, { source_marked_letters: null },
+      { originalSourceCorrect: "A" }, { originalSourceCorrect: null },
+      { answerProvenance: null, source_answer_basis: "Official key" }, { source_answer_basis: null },
+    ]) {
+      expect(decide(fields), JSON.stringify(fields)).toEqual({ label: "A", evidence: "printed-key", authored: false });
+    }
+  });
+
   it("keeps affirmative evidence when a negation is about something else", () => {
     const choices = [{ letter: "A", text: "x" }, { letter: "B", text: "y" }];
     const quiz = { kind: "quiz" };
@@ -334,7 +390,7 @@ describe("a study page as a prepared library", () => {
     expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
     expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
     expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
-    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@6", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@7", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
 
     const missing = question(quiz, "inv-2");
     expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });
@@ -622,6 +678,33 @@ describe("installing a study page", () => {
       .flatMap(document => JSON.parse(document.rawText).pkg.questions as PackageQuestion[]);
     expect(review.find(entry => entry.id === "repeat-1")?.flags).toEqual([
       { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture or struck-through words/) },
+    ]);
+  });
+
+  it("keeps a key whose fields the page wrote in a form AXOM cannot read in review, out of scored practice", async () => {
+    const data = payload();
+    const base = {
+      bank: "t2-invented-quiz", sourceId: "src-1", sourcePage: 9, stem: "<p>Which invented rate grows faster?</p>", correct: "A",
+      answerProvenance: "Options and key from the structured ESOFT archive correct-choice flag.",
+      choices: [{ letter: "A", text: "Rate A" }, { letter: "B", text: "Rate B" }],
+      explanation: { reasoning: "<p>Invented reasoning: rate A grows faster.</p>" },
+    };
+    (data.questions.questions as Array<Record<string, unknown>>).push(
+      { ...base, id: "typed-1", number: 10, manual: "true" },
+      { ...base, id: "typed-2", number: 11, source_marked_letters: ["A", { letter: "B" }] },
+      { ...base, id: "typed-3", number: 12, manual: false, clinicalHold: null, source_marked_letters: ["A"] },
+    );
+    const { entries, read } = selection({ data });
+    expect((await installPrivateLibrary(await resolveLibraryReader(entries, read))).status).toBe("complete");
+    const state = useStore.getState();
+    expect(state.questions.map(entry => entry.content?.id).sort()).toEqual(["cum-1", "inv-1", "pred-1", "typed-3"]);
+    const review = state.documents.filter(document => document.fileType === PRIVATE_REVIEW_DOCUMENT)
+      .flatMap(document => JSON.parse(document.rawText).pkg.questions as PackageQuestion[]);
+    expect(review.find(entry => entry.id === "typed-1")?.flags).toEqual([
+      { type: "answer_needs_review", message: "The study page's key fields could not be read: manual." },
+    ]);
+    expect(review.find(entry => entry.id === "typed-2")?.flags).toEqual([
+      { type: "answer_needs_review", message: "The study page's record of the original page's marks could not be read." },
     ]);
   });
 

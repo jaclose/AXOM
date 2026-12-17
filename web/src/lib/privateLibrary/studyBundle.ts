@@ -42,9 +42,10 @@ export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payl
  * Version 5 keeps the words of a table inside a cell apart and holds its question.
  * Version 6 keeps a cell's words apart at paragraphs, list items and rules, and
  * holds a question whose formula, drawing, picture or struck-through words AXOM
- * does not show.
+ * does not show. Version 7 holds a key whose fields the page wrote in a form
+ * AXOM cannot read, or whose scoring status it does not know.
  */
-export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@6";
+export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@7";
 /**
  * The largest study page read in one piece. A page with 30,000 questions is
  * about 240 MiB. The page is decoded to one string and browsers cap a string
@@ -209,6 +210,13 @@ const SOURCE_MARK = /\b(?:check ?marks?|checked answer|marked|marks|marking|gree
 const REWRITTEN_KEY = /\b(?:targeted authored clinical correction|clinical review answer|authored source correction)\b/;
 const KNOWN_ANSWER_STATUS = new Set(["", "official-key-recovered"]);
 const KNOWN_CLINICAL_STATUS = new Set(["", "source-checked"]);
+const KNOWN_SCORING_STATUS = new Set(["", "manual-teaching-case"]);
+/** Key fields the page writes as true or false. */
+const KEY_FLAG_FIELDS = ["manual", "scorable"] as const;
+/** Key fields the page writes as text. */
+const KEY_TEXT_FIELDS = ["scoringStatus", "clinicalStatus", "sourceAnswerStatus", "answerProvenance", "source_answer_basis", "originalSourceCorrect"] as const;
+/** Holds the page writes as true or false, text, a list or an object. */
+const KEY_HOLD_FIELDS = ["clinicalHold", "sourceKeyConflict"] as const;
 
 /** A stated hold: true, an object or text other than "false". Absent, null and false hold nothing. */
 function statedHold(value: unknown): boolean {
@@ -217,28 +225,54 @@ function statedHold(value: unknown): boolean {
   return isRecord(value) || Array.isArray(value);
 }
 
+/** A key field's text: a value that is not text reads as not written here, and `unreadableKeyFields` holds it. */
+const keyText = (value: unknown): string => typeof value === "string" ? value.trim() : "";
+
+/**
+ * The key fields the page wrote in a form AXOM cannot read. Absent and null
+ * read as not written. Any other value of the wrong kind holds the key, even
+ * 0 or 1 or the text "true", because AXOM cannot tell what it meant.
+ */
+function unreadableKeyFields(question: Record<string, unknown>): string[] {
+  const written = (value: unknown) => value !== undefined && value !== null;
+  return [
+    ...KEY_FLAG_FIELDS.filter(field => written(question[field]) && typeof question[field] !== "boolean"),
+    ...KEY_TEXT_FIELDS.filter(field => written(question[field]) && typeof question[field] !== "string"),
+    ...KEY_HOLD_FIELDS.filter(field => {
+      const value = question[field];
+      return written(value) && typeof value !== "boolean" && typeof value !== "string" && !isRecord(value) && !Array.isArray(value);
+    }),
+  ];
+}
+
 /**
  * Where the page says its key came from, mapped onto AXOM's evidence. The
  * mapping never upgrades evidence and fails closed: evidence needs an
  * affirmative statement, any doubt or negated evidence in the page's words
  * withholds it, and a basis AXOM does not recognise holds the key for a
  * person with the page's own words. A mark on a page is a source mark, and a
- * key the page's own review changed is held.
+ * key the page's own review changed is held. A key field the page wrote in a
+ * form AXOM cannot read, or a scoring status it does not know, holds the key;
+ * absent and null read as not written.
  */
 export function studyKeyDecision(question: Record<string, unknown>, bank: Pick<StudyBank, "kind">): StudyKeyDecision {
   const letters = list(question.choices).flatMap(choice => isRecord(choice) && str(choice.letter) ? [str(choice.letter)] : []);
   const correct = str(question.correct);
-  const parts = [str(question.answerProvenance), str(question.source_answer_basis)]
+  const parts = [keyText(question.answerProvenance), keyText(question.source_answer_basis)]
     .map(part => part.replace(/\s+/g, " ").trim()).filter(Boolean);
   const lowered = parts.map(part => part.toLowerCase());
   const authored = bank.kind === "prediction" || lowered.some(part => /\boriginal practice question written for this study set\b/.test(part));
-  if (question.manual === true || question.scorable === false || str(question.scoringStatus) === "manual-teaching-case") {
+  const scoring = keyText(question.scoringStatus);
+  if (question.manual === true || question.scorable === false || scoring === "manual-teaching-case") {
     return { authored, hold: "The study page marks this item as a worked teaching case without a scored answer." };
   }
   if (!correct || !letters.includes(correct)) {
     return { authored, hold: "The study page gives this item no scored answer, so it stays out of scored practice." };
   }
   const doubts: string[] = [];
+  const unreadable = unreadableKeyFields(question);
+  if (unreadable.length) doubts.push(`The study page's key fields could not be read: ${unreadable.join(", ")}.`);
+  if (!KNOWN_SCORING_STATUS.has(scoring)) doubts.push(`The study page's scoring status is "${clip(scoring, 80)}".`);
   const doubtful = parts.filter((_, index) => KEY_DOUBT.test(lowered[index]) || NEGATED_EVIDENCE.test(lowered[index]));
   if (doubtful.length) doubts.push(`The study page's answer basis does not give a clear key: "${clip(doubtful.join(" | "), 240)}"`);
   // Evidence the page states affirmatively, never upgraded and never kept beside doubt.
@@ -251,10 +285,12 @@ export function studyKeyDecision(question: Record<string, unknown>, bank: Pick<S
       ? `AXOM does not recognise where the study page says this key came from: "${clip(parts.join(" | "), 240)}"`
       : "The study page does not say where this key came from.");
   }
-  const original = str(question.originalSourceCorrect);
+  const original = keyText(question.originalSourceCorrect);
   if (original && original !== correct) doubts.push(`The original source keys ${original}; the study page changed it to ${correct}.`);
   const markedValue = question.source_marked_letters;
-  if (markedValue !== undefined && markedValue !== null && !Array.isArray(markedValue)) {
+  // Each mark is a choice's letter written as text: a blank, a number or an object is not a mark AXOM can read.
+  if (markedValue !== undefined && markedValue !== null
+    && (!Array.isArray(markedValue) || markedValue.some(mark => typeof mark !== "string" || !mark.trim()))) {
     doubts.push("The study page's record of the original page's marks could not be read.");
   } else {
     const marked = [...new Set(list(markedValue).map(str).filter(Boolean))];
@@ -263,13 +299,13 @@ export function studyKeyDecision(question: Record<string, unknown>, bank: Pick<S
   }
   if (statedHold(question.sourceKeyConflict)) doubts.push("The study page records a conflict between the original key and this key.");
   if (statedHold(question.clinicalHold)) {
-    const note = str(question.clinicalHold);
+    const note = keyText(question.clinicalHold);
     doubts.push(note ? `Clinical review note: ${clip(note, 240)}` : "The study page holds this key for clinical review.");
   }
-  const clinicalStatus = str(question.clinicalStatus);
+  const clinicalStatus = keyText(question.clinicalStatus);
   if (["source-conflict", "held"].includes(clinicalStatus)) doubts.push("The study page's clinical review left this key unresolved.");
   else if (!KNOWN_CLINICAL_STATUS.has(clinicalStatus)) doubts.push(`The study page's clinical review status is "${clip(clinicalStatus, 80)}".`);
-  const answerStatus = str(question.sourceAnswerStatus);
+  const answerStatus = keyText(question.sourceAnswerStatus);
   if (answerStatus === "conflicting-official-markings") doubts.push("The original page carries conflicting answer marks.");
   else if (!KNOWN_ANSWER_STATUS.has(answerStatus)) doubts.push(`The study page's answer status is "${clip(answerStatus, 80)}".`);
   if (lowered.some(part => REWRITTEN_KEY.test(part))) {
