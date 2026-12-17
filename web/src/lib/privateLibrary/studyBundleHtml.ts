@@ -5,7 +5,9 @@
 // Pure text work: no DOM, no network, no script. Only a known tag is a tag;
 // "<140 mg/dL" and "TSH < 0.1" stay text. Formatting AXOM keeps (bold,
 // italics, sub- and superscript) survives in a rich text block and in a table's
-// cells; anything else keeps its words and loses its markup. One line of plain
+// cells; other markup keeps its words and loses its tags, and a line break keeps
+// the words on each side apart. A formula, drawing, embedded page, picture or
+// struck-through words that AXOM cannot show hold the question. One line of plain
 // text writes a sub- or superscript so its meaning stays: 10³, never 103. Tables
 // become table blocks and list items become numbered or bulleted lines, in the
 // order the page shows them.
@@ -22,6 +24,12 @@ const BLOCK = new Set(["p", "div", "section", "article", "header", "footer", "bl
 const LIST = new Set(["ul", "ol"]);
 const TABLE_PARTS = new Set(["table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col"]);
 const IGNORED_CONTENT = new Set(["script", "style", "template", "noscript", "svg", "math", "iframe", "object"]);
+/** Left out like script, but a page shows these: a formula, a drawing or another page. */
+const SHOWN_ON_PAGE = new Set(["svg", "math", "iframe", "object"]);
+/** A picture, or words struck through: dropping the tag changes what the words say. */
+const UNSHOWN_INLINE = new Set(["img", "s", "del"]);
+/** Tags that start a new line on a page: inside a cell or caption their words stay apart. */
+const CELL_BREAK = new Set([...BLOCK, ...LIST, "li", "hr", "br"]);
 const KNOWN = new Set([...KEPT_INLINE, ...DROPPED_INLINE, ...BLOCK, ...LIST, ...TABLE_PARTS, ...IGNORED_CONTENT, "br", "hr", "li"]);
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -317,10 +325,11 @@ class BlockWriter {
 }
 
 /**
- * Why a table could not be shown exactly as the page shows it. The question is
- * then held, with a reason a person can read (`studyTableNoteMessage`).
+ * Why a table, or other markup, could not be shown exactly as the page shows
+ * it. The question is then held, with a reason a person can read
+ * (`studyTableNoteMessage`).
  */
-export type StudyTableNote = "nested-table" | "overlapping-cells" | "table-too-large" | "unread-table-tag" | "words-outside-cells";
+export type StudyTableNote = "nested-table" | "overlapping-cells" | "table-too-large" | "unread-table-tag" | "unshown-markup" | "words-outside-cells";
 
 /** A browser's own ceilings for a span. */
 const MAX_COLUMN_SPAN = 1000;
@@ -519,6 +528,8 @@ export function studyTableNoteMessage(note: StudyTableNote, place: string): stri
       return `Cells of a table in the ${place} overlap on the study page, so AXOM cannot show that table exactly as the page does. Compare it with the page.`;
     case "table-too-large":
       return `A table in the ${place} spans more rows and columns than AXOM lays out, so its cells are kept as lines of text. Compare it with the page.`;
+    case "unshown-markup":
+      return `The ${place} has a formula, drawing, embedded page, picture or struck-through words that AXOM does not show as the page does. Compare it with the page.`;
     case "unread-table-tag":
       return `AXOM could not read a table tag in the ${place} the way a browser does, so the table may not look as it does on the page. Compare it with the page.`;
     case "words-outside-cells":
@@ -596,10 +607,14 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
     }
     const { name, closing } = piece;
     if (IGNORED_CONTENT.has(name)) {
+      // Script and style stay out silently. A formula, drawing or embedded page is shown on the page,
+      // so leaving it out holds the question; its markup is never shown as words.
+      if (!closing && !ignoredDepth && SHOWN_ON_PAGE.has(name)) notes?.add("unshown-markup");
       ignoredDepth = Math.max(0, ignoredDepth + (closing ? -1 : 1));
       continue;
     }
     if (ignoredDepth) continue;
+    if (!closing && UNSHOWN_INLINE.has(name)) notes?.add("unshown-markup");
 
     if (name === "table") {
       if (!closing) {
@@ -631,7 +646,7 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
       }
       // A nested table's words join the cell they sit in, apart from each other.
       if (tableDepth > 1) {
-        if (NESTED_BOUNDARY.has(name)) keepApart(table);
+        if (NESTED_BOUNDARY.has(name) || CELL_BREAK.has(name)) keepApart(table);
         continue;
       }
       if (name === "thead" || name === "tbody" || name === "tfoot") {
@@ -655,8 +670,9 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
           }
           table.cell = { ...cellShape(name, piece.attributes, table.section), run: new RichRun() };
         }
-      } else if (name === "br" && table.cell) {
-        table.cell.run.add(" ");
+      } else if (CELL_BREAK.has(name)) {
+        // A paragraph, list item, rule or line break inside a cell keeps the words on each side apart.
+        keepApart(table);
       }
       continue;
     }

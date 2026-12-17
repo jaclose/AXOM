@@ -334,7 +334,7 @@ describe("a study page as a prepared library", () => {
     expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
     expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
     expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
-    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@5", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@6", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
 
     const missing = question(quiz, "inv-2");
     expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });
@@ -459,6 +459,77 @@ describe("a study page as a prepared library", () => {
     expect(plan.courses.map(course => [course.term, course.module, course.ready, course.review])).toEqual([["Term 2", "Invented Module", 5, 6]]);
   });
 
+  it("holds a question whose page shows a formula or struck-through words AXOM does not show, naming where", async () => {
+    const data = payload();
+    (data.questions.questions as Array<Record<string, unknown>>).push({
+      id: "math-1", bank: "t2-invented-quiz", number: 5, sourceId: "src-1", sourcePage: 8,
+      stem: "<p>Which invented rate grows faster?</p>", correct: "A",
+      answerProvenance: "Options and key from the structured ESOFT archive correct-choice flag.",
+      choices: [{ letter: "A", text: "Rate <math><msup><mi>x</mi><mn>2</mn></msup></math>" }, { letter: "B", text: "Rate x" }],
+      explanation: { reasoning: "<p>Invented reasoning: the answer is <del>B</del> A.</p>" },
+    });
+    const { entries, read } = selection({ data });
+    const library = await resolveStudyBundle(["Invented Study/Invented Study.html"], entries, read);
+    const { banks: byName } = await banks(library.read);
+    const quiz = byName.get("Term 2 Invented Quiz")!;
+    const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
+    const held = question(quiz, "math-1");
+    expect(held.flags).toEqual([
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^The choice A has a formula, drawing, embedded page, picture or struck-through words/) },
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture or struck-through words/) },
+    ]);
+    // The formula's markup is never shown as words.
+    expect(JSON.stringify(held.choices[0].blocks)).not.toMatch(/msup|<mi>|x2/);
+    expect(verdicts.get("math-1")?.readiness).toBe("needs-review");
+    expect(verdicts.get("math-1")?.reasons.join(" ")).toMatch(/Compare it with the page/);
+  });
+
+  it("keeps the hold of an explanation part that reads as no words or as words already shown", async () => {
+    const data = payload();
+    const shown = "<p>Invented reasoning: rate A grows faster.</p>";
+    const base = {
+      bank: "t2-invented-quiz", sourceId: "src-1", sourcePage: 9, stem: "<p>Which invented rate grows faster?</p>", correct: "A",
+      answerProvenance: "Options and key from the structured ESOFT archive correct-choice flag.",
+      choices: [{ letter: "A", text: "Rate A" }, { letter: "B", text: "Rate B" }],
+    };
+    (data.questions.questions as Array<Record<string, unknown>>).push(
+      // A formula alone reads as no words.
+      { ...base, id: "empty-1", number: 6, explanation: { reasoning: shown, mechanism: "<math><mi>x</mi></math>" } },
+      // A drawing beside words already shown reads as those words.
+      { ...base, id: "repeat-1", number: 7, explanation: { reasoning: shown, mechanism: "<p>Invented reasoning: rate A grows <svg><text>much</text></svg>faster.</p>" } },
+      // A table inside a cell reads as the words of a table already shown.
+      { ...base, id: "repeat-2", number: 8, explanation: {
+        reasoning: "<table><tr><td>Na</td><td>140</td></tr></table>",
+        mechanism: "<table><tr><td>Na</td><td><table><tr><td>140</td></tr></table></td></tr></table>",
+      } },
+      // Words repeated without anything AXOM leaves out hold nothing.
+      { ...base, id: "repeat-3", number: 9, explanation: { reasoning: shown, mechanism: shown } },
+    );
+    const { entries, read } = selection({ data });
+    const library = await resolveStudyBundle(["Invented Study/Invented Study.html"], entries, read);
+    const { banks: byName } = await banks(library.read);
+    const quiz = byName.get("Term 2 Invented Quiz")!;
+    const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
+    const unshown = { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture or struck-through words/) };
+    expect(question(quiz, "empty-1").flags).toEqual([unshown]);
+    expect(question(quiz, "repeat-1").flags).toEqual([unshown]);
+    expect(question(quiz, "repeat-2").flags).toEqual([
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^A table in the explanation has another table inside one of its cells/) },
+    ]);
+    expect(question(quiz, "repeat-3").flags).toBeUndefined();
+    for (const id of ["empty-1", "repeat-1", "repeat-2"]) {
+      expect(verdicts.get(id)?.readiness).toBe("needs-review");
+      expect(verdicts.get(id)?.reasons.join(" ")).toMatch(/Compare it with the page/);
+    }
+    expect(verdicts.get("repeat-3")?.readiness).toBe("ready");
+    // The part already shown is shown once, and what AXOM leaves out is never shown as words.
+    for (const id of ["empty-1", "repeat-1", "repeat-3"]) {
+      const explanation = JSON.stringify(question(quiz, id).explanation);
+      expect(explanation.split("Invented reasoning").length - 1).toBe(1);
+      expect(explanation).not.toMatch(/much|<mi>|<math/);
+    }
+  });
+
   it("refuses several study pages at once and a page without question data", async () => {
     const { entries, read, files } = selection();
     files.set("Invented Study/Copy.html", page());
@@ -529,6 +600,29 @@ describe("installing a study page", () => {
     expect(state.questions.find(entry => entry.content?.id === "tab-6")!.content?.stem[1]).toEqual(
       { type: "table", headers: ["Test", "Value"], rows: [["Platelets", "150 ×10<sup>3</sup>/µL"], ["Water", "H<sub>2</sub>O"]], rich: true },
     );
+  });
+
+  it("keeps a question whose explanation has a drawing AXOM leaves out in review, out of scored practice", async () => {
+    const data = payload();
+    const base = {
+      bank: "t2-invented-quiz", sourceId: "src-1", sourcePage: 9, stem: "<p>Which invented rate grows faster?</p>", correct: "A",
+      answerProvenance: "Options and key from the structured ESOFT archive correct-choice flag.",
+      choices: [{ letter: "A", text: "Rate A" }, { letter: "B", text: "Rate B" }],
+    };
+    const shown = "<p>Invented reasoning: rate A grows faster.</p>";
+    (data.questions.questions as Array<Record<string, unknown>>).push(
+      { ...base, id: "repeat-1", number: 7, explanation: { reasoning: shown, mechanism: "<p>Invented reasoning: rate A grows <svg><text>much</text></svg>faster.</p>" } },
+      { ...base, id: "repeat-3", number: 9, explanation: { reasoning: shown, mechanism: shown } },
+    );
+    const { entries, read } = selection({ data });
+    expect((await installPrivateLibrary(await resolveLibraryReader(entries, read))).status).toBe("complete");
+    const state = useStore.getState();
+    expect(state.questions.map(entry => entry.content?.id).sort()).toEqual(["cum-1", "inv-1", "pred-1", "repeat-3"]);
+    const review = state.documents.filter(document => document.fileType === PRIVATE_REVIEW_DOCUMENT)
+      .flatMap(document => JSON.parse(document.rawText).pkg.questions as PackageQuestion[]);
+    expect(review.find(entry => entry.id === "repeat-1")?.flags).toEqual([
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture or struck-through words/) },
+    ]);
   });
 
   /**

@@ -40,8 +40,11 @@ export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payl
  * Version 4 keeps sub- and superscripts: as formatting in a table's cells, and
  * as raised or lowered characters in one line of text, so 10³ never reads 103.
  * Version 5 keeps the words of a table inside a cell apart and holds its question.
+ * Version 6 keeps a cell's words apart at paragraphs, list items and rules, and
+ * holds a question whose formula, drawing, picture or struck-through words AXOM
+ * does not show.
  */
-export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@5";
+export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@6";
 /**
  * The largest study page read in one piece. A page with 30,000 questions is
  * about 240 MiB. The page is decoded to one string and browsers cap a string
@@ -308,7 +311,10 @@ const heading = (label: string): QuestionBlock => ({ type: "rich_text", html: `<
 
 /**
  * Reasoning, mechanism, clues and choice-by-choice teaching, in the page's
- * order. A table it cannot show exactly as the page does adds to `tables`.
+ * order. A table or other markup it cannot show exactly as the page does adds
+ * to `tables`, also from a part left out because its words are empty or were
+ * already shown: a formula alone reads as no words, and one beside words
+ * already shown reads as those words.
  */
 export function studyExplanationBlocks(question: Record<string, unknown>, labels: readonly string[], correct?: string, tables?: Set<StudyTableNote>): QuestionBlock[] {
   const blocks: QuestionBlock[] = [];
@@ -316,7 +322,7 @@ export function studyExplanationBlocks(question: Record<string, unknown>, labels
   const section = (label: string | undefined, value: unknown) => {
     const body: QuestionBlock[] = [];
     for (const part of texts(value)) {
-      const plain = studyHtmlToPlainText(part).replace(/\s+/g, " ").trim();
+      const plain = studyHtmlToPlainText(part, tables).replace(/\s+/g, " ").trim();
       if (!plain || seen.has(plain)) continue;
       seen.add(plain);
       body.push(...studyHtmlToBlocks(part, tables));

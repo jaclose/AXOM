@@ -417,6 +417,60 @@ describe("study page sub- and superscripts, in tables and in one line of text", 
     );
   });
 
+  it("keeps words apart where a paragraph, block, list item, rule or line break ends inside a cell or caption", () => {
+    for (const [inner, plain] of [
+      ["103", "103"], ["10<br>3", "10 3"], ["10<div>3</div>", "10 3"], ["<p>10</p><p>3</p>", "10 3"],
+      ["<ul><li>10</li><li>3</li></ul>", "10 3"], ["<ol><li>10</li><li>3</li></ol>", "10 3"], ["10<hr>3", "10 3"], ["<h4>10</h4>3", "10 3"],
+    ]) {
+      const notes = new Set<StudyTableNote>();
+      expect(studyHtmlToBlocks(cell(inner), notes), inner).toEqual([{ type: "table", rows: [[plain]] }]);
+      expect(studyHtmlToPlainText(cell(inner)), inner).toBe(plain);
+      expect(notes.size, inner).toBe(0);
+    }
+    expect(studyHtmlToBlocks(cell("<p>10<sup>3</sup></p><p>4</p>"))).toEqual([{ type: "table", rows: [["10<sup>3</sup> 4"]], rich: true }]);
+    expect(studyHtmlToBlocks("<table><caption>Per<br>10<sup>3</sup> cells</caption><tr><td>a</td></tr></table>"))
+      .toEqual([{ type: "table", caption: "Per 10³ cells", rows: [["a"]] }]);
+    // A block inside a nested table keeps its words apart too.
+    expect(studyHtmlToBlocks("<table><tr><td>A<table><tr><td><p>10</p><p>3</p></td></tr></table></td></tr></table>"))
+      .toEqual([{ type: "table", rows: [["A 10 3"]] }]);
+  });
+
+  it("holds a formula, drawing, embedded page, picture or struck-through words it does not show, and keeps script and style out silently", () => {
+    for (const html of [
+      "<p>Rate = <math><mi>k</mi><msup><mi>x</mi><mn>2</mn></msup></math></p>",
+      "<p>See the curve.</p><svg viewBox=\"0 0 10 10\"><text x=\"1\" y=\"5\">peak</text></svg>",
+      "<p>Exhibit:</p><iframe src=\"exhibit.html\"></iframe>",
+      "<p>Exhibit:</p><object data=\"exhibit.pdf\"></object>",
+      "<p>See <img src=\"ecg.png\" alt=\"ECG\"> below.</p>",
+      "<p>The answer is <s>B</s> C.</p>",
+      "<p>The answer is <del>B</del> C.</p>",
+      cell("10<math><msup><mn>3</mn></msup></math>"),
+    ]) {
+      const notes = new Set<StudyTableNote>();
+      studyHtmlToBlocks(html, notes);
+      expect([...notes], html).toEqual(["unshown-markup"]);
+      const inLine = new Set<StudyTableNote>();
+      studyHtmlToPlainText(html, inLine);
+      expect([...inLine], html).toEqual(["unshown-markup"]);
+    }
+    // Their markup is never shown as words.
+    expect(studyHtmlToPlainText("<p>See the curve.</p><svg><text>peak</text></svg>")).toBe("See the curve.");
+    for (const html of [
+      "<script>var shown = 1;</script><p>Text</p>",
+      "<style>td { color: red }</style><p>Text</p>",
+      "<template><math><mn>1</mn></math></template><p>Text</p>",
+      "<noscript><img src=\"x.png\"></noscript><p>Text</p>",
+      "<p><mark>Text</mark> and <span>more</span>, <ins>added</ins></p>",
+    ]) {
+      const notes = new Set<StudyTableNote>();
+      studyHtmlToBlocks(html, notes);
+      expect(notes.size, html).toBe(0);
+    }
+    expect(studyTableNoteMessage("unshown-markup", "explanation")).toBe(
+      "The explanation has a formula, drawing, embedded page, picture or struck-through words that AXOM does not show as the page does. Compare it with the page.",
+    );
+  });
+
   it("keeps notation in a table's caption and in a table too large to lay out", () => {
     expect(studyHtmlToBlocks("<table><caption>Per 10<sup>3</sup> cells</caption><tr><td>a</td></tr></table>")).toEqual([{ type: "table", caption: "Per 10³ cells", rows: [["a"]] }]);
     const notes = new Set<StudyTableNote>();
