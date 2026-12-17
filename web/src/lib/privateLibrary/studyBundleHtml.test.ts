@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { decodeEntities, studyCellSpans, studyHtmlToBlocks, studyHtmlToPlainText, studyTableNoteMessage, type StudyTableNote } from "./studyBundleHtml";
 import { inspectRichText, type TableBlock } from "../question-content/blocks";
 import { STUDY_CELL_SPAN_CASES } from "./studyCellSpans.testing";
+import { STUDY_RAW_TEXT_CASES } from "./studyRawText.testing";
 
 describe("study page markup", () => {
   it("keeps plain words as one text block, including comparisons that look like tags", () => {
@@ -25,6 +26,20 @@ describe("study page markup", () => {
     expect(studyHtmlToBlocks('<span class="x" onclick="alert(1)">Invented <a href="https://example.com">stem</a></span><script>alert("no")</script><style>p{}</style>')).toEqual([
       { type: "text", text: "Invented stem" },
     ]);
+  });
+
+  it("reads a script, style, embedded page or noscript to its own end tag, so the words after it show as Chromium shows them", () => {
+    for (const { html, shown, held } of STUDY_RAW_TEXT_CASES) {
+      const notes = new Set<StudyTableNote>();
+      expect(studyHtmlToPlainText(html, notes).replace(/\s+/g, " ").trim(), html).toBe(shown);
+      expect([...notes], html).toEqual(held ? ["unshown-markup"] : []);
+    }
+    // In a cell, the words on both sides of a style stay in that cell, and the next cell keeps its place.
+    const notes = new Set<StudyTableNote>();
+    expect(studyHtmlToBlocks("<table><tr><td>120<style>/* <style> */</style>/80</td><td>mmHg</td></tr></table>", notes)).toEqual([
+      { type: "table", rows: [["120/80", "mmHg"]] },
+    ]);
+    expect(notes.size).toBe(0);
   });
 
   it("splits paragraphs and keeps line breaks inside one", () => {

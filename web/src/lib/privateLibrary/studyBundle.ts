@@ -43,9 +43,11 @@ export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payl
  * Version 6 keeps a cell's words apart at paragraphs, list items and rules, and
  * holds a question whose formula, drawing, picture or struck-through words AXOM
  * does not show. Version 7 holds a key whose fields the page wrote in a form
- * AXOM cannot read, or whose scoring status it does not know.
+ * AXOM cannot read, or whose scoring status it does not know. Version 8 reads a
+ * script, style, embedded page or noscript to its own end tag, as a browser
+ * does, so words after one that holds tag-like text are kept.
  */
-export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@7";
+export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@8";
 /**
  * The largest study page read in one piece. A page with 30,000 questions is
  * about 240 MiB. The page is decoded to one string and browsers cap a string

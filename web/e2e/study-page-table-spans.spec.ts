@@ -1,7 +1,24 @@
-// Real Chromium judges how AXOM reads a study page's tables. Invented markup only.
+// Real Chromium judges how AXOM reads a study page's tables, and the words around
+// its scripts and styles. Invented markup only.
 import { expect, test } from "@playwright/test";
-import { studyCellSpans, studyHtmlToBlocks } from "../src/lib/privateLibrary/studyBundleHtml";
+import { studyCellSpans, studyHtmlToBlocks, studyHtmlToPlainText } from "../src/lib/privateLibrary/studyBundleHtml";
 import { STUDY_CELL_SPAN_CASES } from "../src/lib/privateLibrary/studyCellSpans.testing";
+import { STUDY_RAW_TEXT_CASES } from "../src/lib/privateLibrary/studyRawText.testing";
+
+test("AXOM shows the words Chromium shows around a script, style, embedded page or noscript", async ({ page }) => {
+  await page.setContent("<!DOCTYPE html><body></body>");
+  for (const { html, shown } of STUDY_RAW_TEXT_CASES) {
+    // Markup set this way never runs its scripts, as AXOM never does.
+    const read = await page.evaluate((markup) => {
+      const host = document.createElement("div");
+      host.innerHTML = markup;
+      document.body.replaceChildren(host);
+      return host.innerText.replace(/\s+/g, " ").trim();
+    }, html);
+    expect(read, html).toBe(shown);
+    expect(studyHtmlToPlainText(html).replace(/\s+/g, " ").trim(), html).toBe(shown);
+  }
+});
 
 test("AXOM reads each cell's spans as Chromium does, however they are written", async ({ page }) => {
   for (const { tag, spans } of STUDY_CELL_SPAN_CASES) {

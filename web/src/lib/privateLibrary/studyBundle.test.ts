@@ -157,7 +157,8 @@ function tabled() {
 
 const page = (data: unknown = payload()) => encode(
   `<!doctype html><html><head><title>Invented</title></head><body><script>var x = "</div>";</script>`
-  + `<script id="axom-study-bundle" type="application/json">${JSON.stringify(data)}</script></body></html>`,
+  // As a working page must, "</script" inside the data is written "<\/script", so it never ends the script holding it.
+  + `<script id="axom-study-bundle" type="application/json">${JSON.stringify(data).replace(/<\/script/gi, "<\\/script")}</script></body></html>`,
 );
 
 function selection(options: { folder?: boolean; omit?: string[]; data?: unknown } = {}) {
@@ -390,7 +391,7 @@ describe("a study page as a prepared library", () => {
     expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
     expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
     expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
-    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@7", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@8", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
 
     const missing = question(quiz, "inv-2");
     expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });
@@ -584,6 +585,28 @@ describe("a study page as a prepared library", () => {
       expect(explanation.split("Invented reasoning").length - 1).toBe(1);
       expect(explanation).not.toMatch(/much|<mi>|<math/);
     }
+  });
+
+  it("keeps the words after a script, style or noscript whose text looks like tags, and never shows what they hold", async () => {
+    const data = payload();
+    (data.questions.questions as Array<Record<string, unknown>>).push({
+      id: "raw-1", bank: "t2-invented-quiz", number: 6, sourceId: "src-1", sourcePage: 9, correct: "A",
+      stem: "<p>Invented case.</p><script>var tag = \"<svg>\";</script><p>Which invented pressure is higher?</p>",
+      answerProvenance: "Options and key from the structured ESOFT archive correct-choice flag.",
+      choices: [{ letter: "A", text: "120<style>/* <style> */</style>/80" }, { letter: "B", text: "110/70" }],
+      explanation: { reasoning: "<p>Invented reasoning.</p><noscript><math></noscript><p>A is higher.</p>" },
+    });
+    const { entries, read } = selection({ data });
+    const library = await resolveStudyBundle(["Invented Study/Invented Study.html"], entries, read);
+    const { banks: byName } = await banks(library.read);
+    const quiz = byName.get("Term 2 Invented Quiz")!;
+    const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
+    const kept = question(quiz, "raw-1");
+    expect(kept.flags).toBeUndefined();
+    expect(verdicts.get("raw-1")?.readiness).toBe("ready");
+    const shown = JSON.stringify([kept.stem, kept.choices, kept.explanation]);
+    for (const words of ["Invented case.", "Which invented pressure is higher?", "120/80", "Invented reasoning.", "A is higher."]) expect(shown).toContain(words);
+    expect(shown).not.toMatch(/var tag|svg|style|math|noscript/);
   });
 
   it("refuses several study pages at once and a page without question data", async () => {

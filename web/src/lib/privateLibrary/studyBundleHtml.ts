@@ -28,6 +28,8 @@ const IGNORED_CONTENT = new Set(["script", "style", "template", "noscript", "svg
 const SHOWN_ON_PAGE = new Set(["svg", "math", "iframe", "object"]);
 /** A picture, or words struck through: dropping the tag changes what the words say. */
 const UNSHOWN_INLINE = new Set(["img", "s", "del"]);
+/** Read as a page with scripts on reads them: raw text up to their own end tag, so a "<" inside starts no tag. */
+const RAW_TEXT = new Set(["script", "style", "iframe", "noscript"]);
 /** Tags that start a new line on a page: inside a cell or caption their words stay apart. */
 const CELL_BREAK = new Set([...BLOCK, ...LIST, "li", "hr", "br"]);
 const KNOWN = new Set([...KEPT_INLINE, ...DROPPED_INLINE, ...BLOCK, ...LIST, ...TABLE_PARTS, ...IGNORED_CONTENT, "br", "hr", "li"]);
@@ -245,12 +247,100 @@ function readAttributes(rest: string): Map<string, string> {
   return attributes;
 }
 
-/** Split markup into text and the tags AXOM knows. Unknown angle brackets are text. */
+/** Whether `</name` and then a space, "/" or ">" starts at `at`, in any letter case: the end tag raw text ends at. */
+function endTagAt(html: string, at: number, name: string): boolean {
+  if (html[at] !== "<" || html[at + 1] !== "/" || html.slice(at + 2, at + 2 + name.length).toLowerCase() !== name) return false;
+  const after = html[at + 2 + name.length];
+  return isHtmlSpace(after) || after === "/" || after === ">";
+}
+
+/** Where the raw text of a style, embedded page or noscript that starts at `from` ends: its first end tag, or the end of the input. */
+function rawTextEnd(html: string, from: number, name: string): number {
+  for (let at = html.indexOf("</", from); at !== -1; at = html.indexOf("</", at + 1)) if (endTagAt(html, at, name)) return at;
+  return html.length;
+}
+
+/** The letters from `at` on, and where they stop. */
+function lettersAt(html: string, at: number): { word: string; end: number } {
+  let end = at;
+  while (end < html.length && /[A-Za-z]/.test(html[end])) end += 1;
+  return { word: html.slice(at, end).toLowerCase(), end };
+}
+
+/**
+ * Where a script's raw text that starts at `from` ends, as a browser's script
+ * data states read it: at its first end tag, except that after "<!--" a
+ * "<script" opens a part only "</script" closes, and "-->" ends what "<!--"
+ * opened. Returns the index of the end tag, or the end of the input.
+ */
+function scriptEnd(html: string, from: number): number {
+  // In order: plain script text, after "<!--", after "<!--" and then "<script".
+  let state: "data" | "escaped" | "doubled" = "data";
+  let dashes = 0;
+  for (let at = from; at < html.length; at += 1) {
+    const character = html[at];
+    if (state === "data") {
+      if (character !== "<") continue;
+      if (endTagAt(html, at, "script")) return at;
+      if (html.startsWith("<!--", at)) { state = "escaped"; dashes = 2; at += 3; }
+      continue;
+    }
+    if (character === "-") { dashes += 1; continue; }
+    const closesComment = character === ">" && dashes >= 2;
+    dashes = 0;
+    if (closesComment) { state = "data"; continue; }
+    if (character !== "<") continue;
+    if (state === "escaped") {
+      if (endTagAt(html, at, "script")) return at;
+      const { word, end } = lettersAt(html, at + 1);
+      const after = html[end];
+      if (word === "script" && (isHtmlSpace(after) || after === "/" || after === ">")) { state = "doubled"; at = end; }
+      else if (word) at = end - 1;
+    } else if (html[at + 1] === "/") {
+      const { word, end } = lettersAt(html, at + 2);
+      const after = html[end];
+      if (word === "script" && (isHtmlSpace(after) || after === "/" || after === ">")) { state = "escaped"; at = end; }
+      else at = Math.max(at + 1, end - 1);
+    }
+  }
+  return html.length;
+}
+
+/** Where a tag whose attributes start at `at` ends, as a browser reads it: after its ">", or at the end of the input. */
+function tagEnd(html: string, at: number): number {
+  while (at < html.length) {
+    if (html[at] === ">") return at + 1;
+    if (isHtmlSpace(html[at]) || html[at] === "/") { at += 1; continue; }
+    at += 1; // A name may start with "=".
+    while (at < html.length && !isHtmlSpace(html[at]) && html[at] !== "/" && html[at] !== ">" && html[at] !== "=") at += 1;
+    while (isHtmlSpace(html[at])) at += 1;
+    if (html[at] !== "=") continue;
+    at += 1;
+    while (isHtmlSpace(html[at])) at += 1;
+    const quote = html[at];
+    if (quote === "\"" || quote === "'") {
+      const close = html.indexOf(quote, at + 1);
+      if (close === -1) return html.length;
+      at = close + 1;
+    } else {
+      while (at < html.length && !isHtmlSpace(html[at]) && html[at] !== ">") at += 1;
+    }
+  }
+  return html.length;
+}
+
+/**
+ * Split markup into text and the tags AXOM knows. Unknown angle brackets are
+ * text. A script, style, embedded page or noscript is read as raw text up to its
+ * own end tag, as a browser reads it, so tag-like words inside never open or
+ * close anything; one never closed runs to the end, as on the page.
+ */
 function tokenize(html: string): Piece[] {
   const pieces: Piece[] = [];
+  const markup = new RegExp(MARKUP);
   let cursor = 0;
-  for (const match of html.matchAll(MARKUP)) {
-    const at = match.index ?? 0;
+  for (let match = markup.exec(html); match; match = markup.exec(html)) {
+    const at = match.index;
     const name = match[2]?.toLowerCase();
     if (match[0].startsWith("<!--")) {
       if (at > cursor) pieces.push({ kind: "text", text: html.slice(cursor, at) });
@@ -259,8 +349,15 @@ function tokenize(html: string): Piece[] {
     }
     if (!name || !KNOWN.has(name)) continue;
     if (at > cursor) pieces.push({ kind: "text", text: html.slice(cursor, at) });
-    pieces.push({ kind: "tag", name, closing: match[1] === "/", ...(name === "td" || name === "th" ? { attributes: readAttributes(match[3] ?? "") } : {}) });
+    const closing = match[1] === "/";
+    pieces.push({ kind: "tag", name, closing, ...(name === "td" || name === "th" ? { attributes: readAttributes(match[3] ?? "") } : {}) });
     cursor = at + match[0].length;
+    if (closing || !RAW_TEXT.has(name)) continue;
+    const end = name === "script" ? scriptEnd(html, cursor) : rawTextEnd(html, cursor, name);
+    if (end === html.length) return pieces;
+    pieces.push({ kind: "tag", name, closing: true });
+    cursor = tagEnd(html, end + 2 + name.length);
+    markup.lastIndex = cursor;
   }
   if (cursor < html.length) pieces.push({ kind: "text", text: html.slice(cursor) });
   return pieces;
