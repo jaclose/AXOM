@@ -77,7 +77,9 @@ lists the released files, binds the list to the released hash, checks every byte
 installs the copy into the local workspace through the same installer as any course.
 Answers stay on the device. A download that takes longer than five seconds says so and
 leaves the page usable. It refuses to run while someone is signed in, and a file that
-fails its check leaves no record of a download.
+fails its check leaves no record of a download. Practice starts only the questions the
+launch accepts (`visitorPracticeQuestions`): a question this device holds for review is
+left out and named as held, and a section with none ready offers no start.
 
 A visitor receives the course title, module, term, academic term, cohort, the count of
 questions in the visitor copy, the source revision label and the plan text, and for a

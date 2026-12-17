@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Play } from "lucide-react";
-import { installVisitorCourse, readVisitorReference } from "../../lib/academicLibrary/visitorLibrary";
+import { installVisitorCourse, readVisitorReference, visitorPracticeQuestions } from "../../lib/academicLibrary/visitorLibrary";
 import type { PublicCoursePreview } from "../../lib/academicLibrary/publicCatalog";
 import { launchCourseQuiz, MAX_COURSE_QUIZ_QUESTIONS } from "../../lib/course-engine/quizLaunch";
 import { ICON_SIZE } from "../../lib/iconSize";
@@ -18,15 +18,20 @@ export function VisitorPractice({ course }: { course: PublicCoursePreview }) {
   const documents = useStore((state) => state.documents);
   const questions = useStore((state) => state.questions);
   const installed = useMemo(() => readVisitorReference({ documents, questions }, course), [documents, questions, course]);
+  // Read as the launch reads it, so a section offers only questions that can start.
+  const practice = useMemo(() => installed ? visitorPracticeQuestions(questions, installed) : undefined, [installed, questions]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState("");
   const [section, setSection] = useState(0);
-  const sections = installed ? Math.ceil(installed.questionIds.length / MAX_COURSE_QUIZ_QUESTIONS) : 0;
+  const sections = practice ? Math.ceil(practice.ids.length / MAX_COURSE_QUIZ_QUESTIONS) : 0;
   const selectedSection = Math.min(section, Math.max(0, sections - 1));
-  const practiceIds = installed?.questionIds.slice(selectedSection * MAX_COURSE_QUIZ_QUESTIONS,
+  const sectionIds = practice?.ids.slice(selectedSection * MAX_COURSE_QUIZ_QUESTIONS,
     (selectedSection + 1) * MAX_COURSE_QUIZ_QUESTIONS) ?? [];
+  const practiceIds = sectionIds.filter((id) => practice?.ready.has(id));
+  const held = sectionIds.length - practiceIds.length;
+  const setIds = installed ? [...new Set(installed.setIds)] : [];
 
   async function download() {
     if (busy) return;
@@ -41,12 +46,12 @@ export function VisitorPractice({ course }: { course: PublicCoursePreview }) {
     } finally { setBusy(false); setSlow(false); }
   }
   function start() {
-    if (!installed) return;
+    if (!installed || !practiceIds.length) return;
     try {
       launchCourseQuiz({ module: course.module, term: course.term, questionIds: practiceIds,
         // Explicit question IDs define the section even when its source list
         // also exceeds the launch limit.
-        setIds: installed.setIds.length <= MAX_COURSE_QUIZ_QUESTIONS ? installed.setIds : [] });
+        setIds: setIds.length <= MAX_COURSE_QUIZ_QUESTIONS ? setIds : [] });
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Practice could not be opened."); }
   }
 
@@ -55,12 +60,15 @@ export function VisitorPractice({ course }: { course: PublicCoursePreview }) {
       <select className="field" value={selectedSection} onChange={(event) => setSection(Number(event.target.value))}>
         {Array.from({ length: sections }, (_, index) => {
           const first = index * MAX_COURSE_QUIZ_QUESTIONS + 1;
-          const last = Math.min((index + 1) * MAX_COURSE_QUIZ_QUESTIONS, installed.questionIds.length);
+          const last = Math.min((index + 1) * MAX_COURSE_QUIZ_QUESTIONS, practice?.ids.length ?? 0);
           return <option key={index} value={index}>{first === last ? `Question ${first}` : `Questions ${first}–${last}`}</option>;
         })}
       </select>
     </label>}
-    <GButton variant="primary" onClick={start}><Play size={ICON_SIZE.body} aria-hidden="true" /> Practice {plural(practiceIds.length, "question", "questions")}</GButton>
+    {practiceIds.length > 0 && <GButton variant="primary" onClick={start}><Play size={ICON_SIZE.body} aria-hidden="true" /> Practice {plural(practiceIds.length, "question", "questions")}</GButton>}
+    {held > 0 && <p className="sub">{practiceIds.length
+      ? `${plural(held, "question in this section is", "questions in this section are")} held for review on this device, so practice leaves ${held === 1 ? "it" : "them"} out. Review ${held === 1 ? "it" : "them"} in Question Bank.`
+      : `${sectionIds.length === 1 ? "The question" : "Every question"} in this section is held for review on this device. Review ${sectionIds.length === 1 ? "it" : "them"} in Question Bank.`}</p>}
     <p className="sub">On this device. Your answers stay here unless you sign in.</p>
     {error && <p role="alert">{error}</p>}
   </div>;

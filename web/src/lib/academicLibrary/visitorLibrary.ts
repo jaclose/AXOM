@@ -12,6 +12,8 @@ import type { SourceDocument } from "../library";
 import { assertVaultWritesSince, flushLocalVaultWrites, getVaultWriteCheckpoint } from "../localVault";
 import { installPrivateLibrary, safeLibraryPath, type LibraryReader } from "../privateLibrary/install";
 import { sha256 } from "../question-content/assets";
+import { questionPracticeReadiness } from "../questionFilters";
+import type { QuestionRecord } from "../questions";
 import { useStore } from "../store";
 import type { NoctyriumState } from "../types";
 import type { PublicCoursePreview } from "./publicCatalog";
@@ -94,6 +96,29 @@ export function readVisitorReference(state: Pick<NoctyriumState, "documents" | "
     const present = new Set((state.questions ?? []).map((question) => question.id));
     return value.questionIds.every((id) => present.has(id)) ? value : undefined;
   } catch { return undefined; }
+}
+
+/**
+ * The receipt's questions as the course launch reads them: each once, in the
+ * receipt's order, and those that can start now. A question is held when this
+ * device has it more than once or it is not practice-ready, for example after
+ * the learner marked its answer wrong, so the visitor page never offers a
+ * question the launch would refuse. Nothing saved is changed.
+ */
+export function visitorPracticeQuestions(questions: readonly QuestionRecord[], reference: Pick<VisitorReference, "questionIds">): { ids: string[]; ready: Set<string> } {
+  const ids = [...new Set(reference.questionIds)];
+  const wanted = new Set(ids);
+  const byId = new Map<string, QuestionRecord>();
+  const repeated = new Set<string>();
+  for (const question of questions) {
+    if (!wanted.has(question.id)) continue;
+    if (byId.has(question.id)) repeated.add(question.id);
+    else byId.set(question.id, question);
+  }
+  return { ids, ready: new Set(ids.filter((id) => {
+    const question = byId.get(id);
+    return question !== undefined && !repeated.has(id) && questionPracticeReadiness(question) === "ready";
+  })) };
 }
 
 async function saveVisitorReference(value: VisitorReference): Promise<void> {

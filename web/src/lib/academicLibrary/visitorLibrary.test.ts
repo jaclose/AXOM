@@ -11,7 +11,10 @@ const backend = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("../account/supabase", () => ({ loadSupabase: async () => backend.client }));
 import { useStore } from "../store";
 import * as localVault from "../localVault";
-import { installVisitorCourse, listVisitorFiles, readVisitorReference, visitorLibraryReader, VISITOR_REFERENCE_TYPE } from "./visitorLibrary";
+import { installVisitorCourse, listVisitorFiles, readVisitorReference, visitorLibraryReader, visitorPracticeQuestions, VISITOR_REFERENCE_TYPE } from "./visitorLibrary";
+import { COURSE_QUIZ_LAUNCH_KEY } from "../course-engine/quizLaunch";
+import { inspectCourseLaunch } from "../exam/courseLaunchGuard";
+import type { QuestionRecord } from "../questions";
 
 const COLLECTION = "11111111-1111-4111-8111-111111111111";
 const REVISION = "22222222-2222-4222-8222-222222222222";
@@ -84,6 +87,46 @@ describe("the visitor's reader", () => {
     await expect(read("../catalog.json")).rejects.toThrow();
     const tampered = await visitorLibraryReader(fakeClient(rows, { corrupt: true }) as never, course);
     await expect(tampered("catalog.json")).rejects.toThrow(/integrity check/);
+  });
+});
+
+describe("a visitor copy as the launch reads it", () => {
+  const question = (id: string, patch: Partial<QuestionRecord> = {}): QuestionRecord => ({
+    id, source: "manual", stem: "An invented stem", options: [{ key: "A", text: "x" }, { key: "B", text: "y" }], correctKey: "A",
+    status: "unseen", tags: [], attempts: [], createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", ...patch,
+  });
+  const launchReads = (questions: QuestionRecord[], questionIds: string[]) => {
+    sessionStorage.setItem(COURSE_QUIZ_LAUNCH_KEY, JSON.stringify({ module: "GOER", term: "Term 5", questionIds, setIds: [] }));
+    try { return inspectCourseLaunch(questions); } finally { sessionStorage.removeItem(COURSE_QUIZ_LAUNCH_KEY); }
+  };
+
+  it("holds exactly the questions the launch would refuse, and starts the rest", () => {
+    const cases: Array<[string, QuestionRecord[], string[], string[]]> = [
+      // [case, questions on this device, receipt question IDs, held]
+      ["every question ready", [question("q1"), question("q2")], ["q1", "q2"], []],
+      ["the receipt names a question twice", [question("q1"), question("q2")], ["q1", "q1", "q2"], []],
+      ["this device has a question twice", [question("q1"), question("q1"), question("q2")], ["q1", "q2"], ["q1"]],
+      ["its answer was marked wrong", [question("q1", { needsReview: true }), question("q2")], ["q1", "q2"], ["q1"]],
+      ["its key is not a choice", [question("q1", { correctKey: "C" }), question("q2")], ["q1", "q2"], ["q1"]],
+      ["two choices share a letter", [question("q1", { options: [{ key: "A", text: "x" }, { key: "A", text: "y" }] }), question("q2")], ["q1", "q2"], ["q1"]],
+      ["its reading was never reviewed", [question("q1", { extraction: { reviewed: false } as QuestionRecord["extraction"] }), question("q2")], ["q1", "q2"], ["q1"]],
+      ["its stem picture is not on this device", [question("q1", { content: { assets: [{ id: "pic", role: "stem" }] } as unknown as QuestionRecord["content"], attachments: [] }), question("q2")], ["q1", "q2"], ["q1"]],
+      ["every question held", [question("q1", { needsReview: true }), question("q2", { correctKey: "C" })], ["q1", "q2"], ["q1", "q2"]],
+    ];
+    for (const [name, questions, questionIds, held] of cases) {
+      const before = structuredClone(questions);
+      const practice = visitorPracticeQuestions(questions, { questionIds });
+      expect(practice.ids, name).toEqual([...new Set(questionIds)]);
+      expect(practice.ids.filter((id) => !practice.ready.has(id)), name).toEqual(held);
+      // The launch reads the whole receipt exactly so: ready only when nothing is held, otherwise it names the held ones.
+      const whole = launchReads(questions, practice.ids);
+      expect(whole.state, name).toBe(held.length ? "pending" : "ready");
+      if (whole.state === "pending") expect(whole.reviewIds, name).toEqual(held);
+      // What the visitor page offers always starts.
+      const offered = practice.ids.filter((id) => practice.ready.has(id));
+      if (offered.length) expect(launchReads(questions, offered).state, name).toBe("ready");
+      expect(questions, name).toEqual(before);
+    }
   });
 });
 
