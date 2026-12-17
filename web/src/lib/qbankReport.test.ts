@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildQbankReport, lastCalendarDays, QBANK_BLOCK_SIZE, wilsonLowerBound } from "./qbankReport";
 import type { QuestionAttempt, QuestionRecord } from "./questions";
+import { buildStudyRecord, studyPeriod, summarizePeriod } from "./studyRecord";
 
 const NOW = new Date("2026-12-07T12:00:00.000Z");
 const ago = (days: number, hours = 0) => new Date(NOW.getTime() - days * 86_400_000 - hours * 3_600_000).toISOString();
@@ -42,6 +43,41 @@ describe("question bank report", () => {
     expect(report.accuracy).toBe(0);
     expect(report.missed).toBe(0);
     expect(report.answeredLast7).toBe(3);
+  });
+
+  it("reads coverage and the first try exactly as the study report on the same screen does", () => {
+    const later = new Date(NOW.getTime() + 86_400_000).toISOString();
+    const cases: Array<[string, Array<Partial<QuestionAttempt> & Pick<QuestionAttempt, "status" | "at">>, [number, number, number, number]]> = [
+      // [seen, first answered, first correct, unseen]
+      ["never answered", [], [0, 0, 0, 1]],
+      ["right the first time", [{ status: "correct", answerKey: "A", at: ago(2) }], [1, 1, 1, 0]],
+      ["wrong, then right", [{ status: "incorrect", answerKey: "B", at: ago(2) }, { status: "correct", answerKey: "A", at: ago(1) }], [1, 1, 0, 0]],
+      // A flag with no answer never met the answer, so the right answer after it is the first try.
+      ["flagged without an answer, then right", [{ status: "flagged", at: ago(2) }, { status: "correct", answerKey: "A", at: ago(1) }], [1, 1, 1, 0]],
+      // An answer that could not be scored met the question: it is covered, and there is no first try to score.
+      ["flagged with an answer only", [{ status: "flagged", answerKey: "B", at: ago(2) }], [1, 0, 0, 0]],
+      ["flagged with an answer, then right", [{ status: "flagged", answerKey: "B", at: ago(2) }, { status: "correct", answerKey: "A", at: ago(1) }], [1, 0, 0, 0]],
+      ["unfinished, then right", [{ status: "in-progress", answerKey: "B", at: ago(2) }, { status: "correct", answerKey: "A", at: ago(1) }], [1, 0, 0, 0]],
+      ["held for review, then wrong", [{ status: "needs-review", answerKey: "A", at: ago(2) }, { status: "incorrect", answerKey: "B", at: ago(1) }], [1, 0, 0, 0]],
+      ["answered only later than now", [{ status: "correct", answerKey: "A", at: later }], [0, 0, 0, 1]],
+      ["guessed right", [{ status: "guessed", answerKey: "A", at: ago(2) }], [1, 1, 1, 0]],
+    ];
+    for (const [name, attempts, expected] of cases) {
+      const questions = [question("Renal", attempts)];
+      const report = buildQbankReport(questions, NOW);
+      const summary = summarizePeriod(buildStudyRecord(questions, NOW), studyPeriod("all", NOW));
+      expect([report.seen, report.first.answered, report.first.correct, report.unseen], name).toEqual(expected);
+      expect([summary.covered, summary.firstTry.scored, summary.firstTry.correct, summary.ready - summary.covered], name).toEqual(expected);
+      expect(report.modules[0].first, name).toEqual({ answered: expected[1], correct: expected[2] });
+    }
+  });
+
+  it("keeps a question answered only without a score out of the new questions, until its review falls due", () => {
+    const flagged = question("Renal", [{ status: "flagged", answerKey: "B", at: ago(1) }], { reviewDueAt: new Date(NOW.getTime() + 3 * 86_400_000).toISOString() });
+    const fresh = question("Renal");
+    expect(buildQbankReport([flagged, fresh], NOW).next?.ids).toEqual([fresh.id]);
+    const due = { ...flagged, reviewDueAt: ago(0, 1) };
+    expect(buildQbankReport([due, fresh], NOW).next?.ids).toEqual([due.id, fresh.id]);
   });
 
   it("ranks only modules with enough answers, weakest first by a fair lower bound", () => {

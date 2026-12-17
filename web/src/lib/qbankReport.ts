@@ -39,9 +39,10 @@ export interface QbankModuleRow {
   /** Questions in this module waiting for an answer or source review. */
   held: number;
   /** Ready questions answered at least once. */
+  /** Ready questions answered at least once by now, scored or not, as the study record counts them covered. */
   seen: number;
   unseen: number;
-  /** Each ready question's first answer. */
+  /** Each ready question's first answer, when it could be scored. */
   first: QbankTally;
   /** First-answer accuracy, 0–1, when there is at least one first answer. */
   accuracy?: number;
@@ -168,20 +169,25 @@ export function buildQbankReport(
     const due = entry.dueAt !== undefined && entry.dueAt <= nowMs;
     if (due) module.due += 1;
     const answers = scoredAnswers(entry);
-    if (!answers.length) {
+    // Seen once answered at all, as the study record reads coverage: an answer that could not be scored still met the question.
+    if (!entry.answers.length) {
       module.unseen += 1;
       if (due) { module.queue.due += 1; queue(entry.module).due.push({ id: entry.id, at: entry.dueAt! }); }
       else { module.queue.unseen += 1; queue(entry.module).unseen.push({ id: entry.id, at: 0 }); }
       continue;
     }
     module.seen += 1;
-    const [first] = answers;
-    const latest = answers[answers.length - 1];
-    module.first.answered += 1;
-    if (first.correct) module.first.correct += 1;
-    if (!latest.correct) { module.missed += 1; module.queue.missed += 1; queue(entry.module).missed.push({ id: entry.id, at: latest.at }); }
+    // The first try is the first answer, as the study record and the analysis read it, and counts only when it
+    // could be scored: a later answer is a repeat, so it never stands in for an unscored first one.
+    const [first] = entry.answers;
+    const latest = answers.at(-1);
+    if (first.correct !== undefined) {
+      module.first.answered += 1;
+      if (first.correct) module.first.correct += 1;
+    }
+    if (latest && !latest.correct) { module.missed += 1; module.queue.missed += 1; queue(entry.module).missed.push({ id: entry.id, at: latest.at }); }
     else if (due) { module.queue.due += 1; queue(entry.module).due.push({ id: entry.id, at: entry.dueAt! }); }
-    const latestAt = new Date(latest.at).toISOString();
+    const latestAt = new Date(entry.answers[entry.answers.length - 1].at).toISOString();
     if (!module.lastPracticedAt || latestAt > module.lastPracticedAt) module.lastPracticedAt = latestAt;
     const firstAge = nowMs - first.at;
     if (firstAge >= 0 && firstAge < 7 * DAY) newLast7 += 1;

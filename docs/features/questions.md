@@ -162,7 +162,10 @@ Tests: `studyRecord.test.ts`, `studyPlan.test.ts`, `dayPlan.test.ts`,
 **Practice by module** and the Dashboard widget read the bank through
 `lib/qbankReport.ts`. Only
 practice-ready questions count, and a held question is counted once as waiting.
-Accuracy is each question's first answer, so drilling cannot raise it. A module is
+Accuracy is each question's first answer, so drilling cannot raise it, read as the
+Study report reads its first try: a first answer that could not be scored has no first
+try, and the answer after it is a repeat. A question is covered once answered at all,
+scored or not, and it is not offered as unseen again. A module is
 ranked, weakest first by the Wilson 95% lower bound, only after 5 first answers. Pace
 is new questions answered over the last 7 days; the suggested next block holds up to
 20 questions and counts each question once: missed (newest first), then due (longest
