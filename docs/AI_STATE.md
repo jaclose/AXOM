@@ -9,8 +9,8 @@ authority: current-state
 
 Same PR. Study page tables read as Chromium does: spans, merged cells, 10³ (Maintenance,
 FORGE R597 to R599). Doubtful tables, unshown formulas or drawings and unreadable key fields
-hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md); APEX R601,
-FORGE R602). Converter `@7`. A repeat install changes nothing saved; correcting earlier preview
+hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md); FORGE R601,
+R602). Converter `@7`. A repeat install changes nothing saved; correcting earlier preview
 installs is for JD; JD's page counts are unchanged. Practice by module reads first tries as the
 Study report does; visitor Practice starts only questions this device can start and names the
 held ones (FORGE R603). 6,732 unit tests (37 skipped) pass.
