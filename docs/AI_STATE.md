@@ -5,14 +5,15 @@ authority: current-state
 ---
 # AXOM current AI state
 
-## Study page tables · 2026-12-10
+## Study pages, reports and visitor practice · 2026-12-17
 
-Same PR. Study pages lost `rowspan` and `colspan`, read `&#50;` spans as 1 and a cell's
-`10<sup>3</sup>` as 103 (Maintenance, FORGE R597, R598). Tables are laid out as a browser does
-(checked in Chromium) with formatted cells, one-line text writes 10³, and doubtful or nested
-tables hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md)). Converter `@5`.
-A repeat install that would change a saved table changes nothing saved; correcting earlier
-preview installs is for JD. JD's page: counts unchanged. 6,719 unit tests (37 skipped) pass.
+Same PR. Study page tables read as Chromium does: spans, merged cells, 10³ (Maintenance,
+FORGE R597 to R599). Doubtful tables, unshown formulas or drawings and unreadable key fields
+hold their question ([intake](../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md); APEX R601,
+FORGE R602). Converter `@7`. A repeat install changes nothing saved; correcting earlier preview
+installs is for JD; JD's page counts are unchanged. Practice by module reads first tries as the
+Study report does; visitor Practice starts only questions this device can start and names the
+held ones (FORGE R603). 6,732 unit tests (37 skipped) pass.
 
 ## Study report, plan for today and scale · 2026-12-09
 
