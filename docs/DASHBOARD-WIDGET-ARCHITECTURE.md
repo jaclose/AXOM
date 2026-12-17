@@ -60,7 +60,7 @@ This is the product-facing catalog after adapters translate old IDs. A missing r
 | Weekly Trend | `weekly` plus accepted fields from `productivityTrend` / `schedule` | What changed over eligible days? | Focused preset |
 | Upcoming Exam | `examCountdown`, with board context where relevant | What is approaching and what pace is grounded? | Suggested when configured |
 | Course Tracker | implemented renderer, legacy `termMap` adapter | Which course/module needs attention? | Study-heavy preset |
-| Question Bank | implemented trusted-mapping renderer | What trusted practice is due or ready? | Study-heavy preset |
+| Question Bank | implemented trusted-mapping renderer; figures from `qbankReport.ts` | What trusted practice is due or ready, and which block is next? | Study-heavy preset |
 | Tasks | implemented user-task renderer | What is due, overdue, or next? | Suggested when tasks exist |
 | Energy / Readiness | implemented renderer using canonical readiness provenance | What capacity signal should shape today? | Wellbeing-balanced preset |
 | Activity / Productivity | implemented as today/recent activity, distinct from the eligible-day Weekly Trend | What have I logged today? | Suggested |
@@ -158,6 +158,7 @@ The additive layout object remains optional in the profile so schema v32 can be 
 - retain `aiActions` and other removed IDs as inert storage metadata when encountered;
 - tolerate unknown future IDs and unknown future preference fields without crashing;
 - apply defaults only when no explicit layout exists;
+- offer newly added fields once through `DASHBOARD_DEFAULTS_REVISION` (revision 3 adds Question Bank coverage and next block), keeping every field the learner switched off;
 - preserve hidden and ordered data across replace restore and deterministic merge;
 - keep all workspace payloads in IndexedDB, never localStorage;
 - never delete source records when a widget disappears.

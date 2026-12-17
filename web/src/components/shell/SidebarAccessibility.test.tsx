@@ -9,6 +9,7 @@ import { useStore } from "../../lib/store";
 import { STORAGE_KEYS } from "../../lib/brand";
 import { PROMISE_PROMPT_VERSION } from "../../lib/promisePrompt";
 import { useOperatorAccess } from "../../lib/operator/hostClient";
+import { useAccount } from "../../lib/account/accountStore";
 vi.mock("../../lib/operator/hostClient", () => ({ useOperatorAccess: vi.fn(() => null) }));
 import {
   DAILY_GAMES_FOLDER,
@@ -80,6 +81,31 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("local profile versus account session (A03)", () => {
+  it("never presents a local profile as a signed-in account", () => {
+    const before = useAccount.getState();
+    // These tests emulate a phone; collapsed: true is the open drawer.
+    const props = { active: "dashboard", onSelect: vi.fn(), onOpenSettings: vi.fn(), onClose: vi.fn(), collapsed: true };
+    try {
+      act(() => { useAccount.setState({ phase: "signed-out", user: null, protection: "local-only" }); });
+      const { container, rerender } = render(<Sidebar {...props} />);
+      const profileButton = () => container.querySelector<HTMLButtonElement>(".user-id")!;
+      expect(container.querySelector(".user-online")).toBeNull();
+      expect(profileButton().title).toMatch(/Local profile on this device, not signed in/);
+      expect(profileButton().textContent).toContain("Local profile on this device, not signed in");
+      expect(screen.getByRole("button", { name: "Account and protection: Local only" })).toBeTruthy();
+
+      act(() => { useAccount.setState({ phase: "signed-in", user: { id: "learner-1", email: "learner@example.com" } as never, protection: "protected" }); });
+      rerender(<Sidebar {...props} />);
+      expect(container.querySelector(".user-online")).not.toBeNull();
+      expect(profileButton().title).toBe("Signed in · Profile & settings");
+      expect(profileButton().textContent).not.toContain("not signed in");
+    } finally {
+      act(() => { useAccount.setState(before, true); });
+    }
+  });
 });
 
 describe("mobile sidebar accessibility", () => {

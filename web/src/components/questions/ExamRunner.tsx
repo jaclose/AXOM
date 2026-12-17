@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { BookOpenCheck, Check, ChevronLeft, Download, Flag, ListPlus, Play, WandSparkles, Sparkles, Minus, RotateCcw, Timer, X } from "lucide-react";
 import { useStore } from "../../lib/store";
 import { STORAGE_KEYS } from "../../lib/brand";
-import { quizRecoveryOwner, readUnownedQuizRecovery, readActiveQuiz, writeActiveQuiz, readActiveQuizRun, clearActiveQuiz, clearActiveQuizIfUnchanged, type ActiveQuizSnapshot } from "../../lib/quizRecovery";
+import { quizRecoveryOwner, readUnownedQuizRecovery, readActiveQuiz, writeActiveQuiz, readActiveQuizRecoveryCopies, clearActiveQuiz, clearActiveQuizIfUnchanged, type ActiveQuizRecoveryCopies, type ActiveQuizSnapshot } from "../../lib/quizRecovery";
 import { getQuestionAttachmentScope, isQuestionAttachmentScopeCurrent, subscribeQuestionAttachmentScope } from "../../lib/questionAttachmentScope";
 import { getWorkspaceReplacementVersion, subscribeWorkspaceHydrationReceipt } from "../../lib/workspaceHydrationReceipt";
 import {
@@ -337,7 +337,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   /** The final save landed after the ceiling had already given the block back. */
   const [lateSaved, setLateSaved] = useState(false);
   /** Leaving with unsaved work asks once: keep studying, download a copy, or exit anyway. */
-  const [leavePrompt, setLeavePrompt] = useState<{ durable?: Promise<void>; recoverable: boolean; copyNote?: string } | null>(null);
+  const [leavePrompt, setLeavePrompt] = useState<{ durable?: Promise<void>; recoverable: boolean; recovery?: ActiveQuizRecoveryCopies; copyNote?: string } | null>(null);
   const finalGenerationRef = useRef(0);
   const finalAttemptRunRef = useRef<string | null>(null);
   const currentRunRef = useRef(runId);
@@ -852,6 +852,10 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
     const current = () => workspaceIsCurrent() && mountedRef.current && currentRunRef.current === runId
       && finalGenerationRef.current === generation && answerRevisionRef.current === answerRevision;
     const checkpoint = getVaultWriteCheckpoint();
+    // The copies this page wrote for the state this save fixes: a late landing
+    // may retire only these exact bytes, never another tab's copy or anything
+    // written after them.
+    const recoveryAtSave = action === "exit" ? readActiveQuizRecoveryCopies(runId, recoveryOwner.current) : undefined;
     let durable: Promise<void> | undefined;
     try {
       // Both finalization actions below are one Zustand set(), so persist queues
@@ -899,7 +903,7 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
           setFinalizeError(finalSaveFailure(lateError));
         });
       }
-      if (action === "exit") setLeavePrompt({ durable, recoverable: recoveryAvailableRef.current });
+      if (action === "exit") setLeavePrompt({ durable, recoverable: recoveryAvailableRef.current, recovery: recoveryAtSave });
       return;
     }
     if (!current()) return;
@@ -931,12 +935,14 @@ export function ExamRunner({ mode: initialMode, retakeIds, presetFilters, preset
   }
 
   /** Leave without a confirmed save. The recovery copy stays so the block can
-   * be resumed after a reload; it is removed only if the save lands later. */
+   * be resumed after a reload. A save that lands later retires only this page's
+   * copies as they were when it was requested; another tab's copy and anything
+   * written since then stay. */
   function exitAnyway() {
     if (!workspaceIsCurrent()) return;
     const durable = leavePrompt?.durable;
     const id = runId;
-    const recovery = readActiveQuizRun(id, recoveryOwner.current);
+    const recovery = leavePrompt?.recovery;
     setLeavePrompt(null);
     void durable?.then(() => { if (workspaceIsCurrent()) clearActiveQuizIfUnchanged(id, recovery, recoveryOwner.current); }, () => { /* keep the recovery copy */ });
     onClose();

@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { blockShape, blocksToPlainText, countMedia, inspectRichText, sanitizeRichText, type QuestionBlock } from "./blocks";
 
 describe("rich text", () => {
+  it("reads numeric and named entities exactly once, as rendered text", () => {
+    expect(blocksToPlainText([{ type: "rich_text", html: "Owner &#34;Quoted&#x22; Name &ndash; &copy; &amp;lt;b&amp;gt;" }]))
+      .toBe('Owner "Quoted" Name – © &lt;b&gt;');
+    expect(blocksToPlainText([{ type: "table", rich: true, headers: ["&#x41;"], rows: [["Owner <b>Private</b> Name &eacute;"]] }]))
+      .toBe("A\nOwner Private Name é");
+  });
+
   it("keeps subscripts, superscripts and emphasis", () => {
     const html = "Na<sup>+</sup> and HCO<sub>3</sub><sup>−</sup>, <b>not</b> <i>K</i><br>next line";
     expect(inspectRichText(html)).toEqual({ html, escaped: false });

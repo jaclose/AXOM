@@ -333,6 +333,8 @@ across three lectures and two practice sets") and independently overridable.
 
 ## 18. Field confidence, runnable policy, and review queue
 
+> Superseded in part by [decision 004](decisions/004-owner-decisions-for-the-question-bank-release.md): no per-question owner attestation for curator teaching, weeks never block, evidence stays in the machine.
+
 Confidence is **field-specific**: document format, question boundary, question
 number, stem, options, answer, explanation, image, classification, duplicate
 reconciliation.
@@ -378,6 +380,8 @@ failure, classification doubt, …) tags every warning so recurring failure
 modes are countable across the corpus.
 
 ## 21. Semantic consistency and medical-inference guardrails
+
+> Superseded in part by [decision 004](decisions/004-owner-decisions-for-the-question-bank-release.md): the curator writes `teaching` where the source has no explanation, publishable after an independent check. No agent ever decides a key.
 
 Deterministic checks run before any AI: answer exists in options; option
 counts sane; stem non-empty; referenced assets present; explanation does not
