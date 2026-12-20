@@ -391,7 +391,7 @@ describe("a study page as a prepared library", () => {
     expect(JSON.stringify(explanation)).toContain("<b>B (answer).</b> Invented reason B fits.");
     expect(JSON.stringify(explanation)).toContain("High yield: Invented rule.");
     expect(JSON.stringify(explanation)).toContain("Invented Lecture · Invented lecture · p. 12");
-    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@8", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
+    expect(first.provenance).toMatchObject({ method: "pdf-import", tool: "axom-study-bundle@9", sourceChecksum: `sha256:${catalog.sources[0].checksum}` });
 
     const missing = question(quiz, "inv-2");
     expect(missing.correctAnswer).toEqual({ labels: ["A"], evidence: "printed-key" });
@@ -532,8 +532,8 @@ describe("a study page as a prepared library", () => {
     const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
     const held = question(quiz, "math-1");
     expect(held.flags).toEqual([
-      { type: "table_parse_uncertain", message: expect.stringMatching(/^The choice A has a formula, drawing, embedded page, picture or struck-through words/) },
-      { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture or struck-through words/) },
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^The choice A has a formula, drawing, embedded page, picture, struck-through words/) },
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture, struck-through words/) },
     ]);
     // The formula's markup is never shown as words.
     expect(JSON.stringify(held.choices[0].blocks)).not.toMatch(/msup|<mi>|x2/);
@@ -567,7 +567,7 @@ describe("a study page as a prepared library", () => {
     const { banks: byName } = await banks(library.read);
     const quiz = byName.get("Term 2 Invented Quiz")!;
     const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
-    const unshown = { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture or struck-through words/) };
+    const unshown = { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture, struck-through words/) };
     expect(question(quiz, "empty-1").flags).toEqual([unshown]);
     expect(question(quiz, "repeat-1").flags).toEqual([unshown]);
     expect(question(quiz, "repeat-2").flags).toEqual([
@@ -587,7 +587,7 @@ describe("a study page as a prepared library", () => {
     }
   });
 
-  it("keeps the words after a script, style or noscript whose text looks like tags, and never shows what they hold", async () => {
+  it("keeps the words after a script, style or noscript whose text looks like tags, never shows what they hold, and holds a noscript's words", async () => {
     const data = payload();
     (data.questions.questions as Array<Record<string, unknown>>).push({
       id: "raw-1", bank: "t2-invented-quiz", number: 6, sourceId: "src-1", sourcePage: 9, correct: "A",
@@ -602,8 +602,11 @@ describe("a study page as a prepared library", () => {
     const quiz = byName.get("Term 2 Invented Quiz")!;
     const verdicts = assessBank(quiz.pkg, quiz.issues, quiz.pkg.questions.flatMap(entry => entry.assets.map(asset => ({ name: asset.filename })))).verdicts;
     const kept = question(quiz, "raw-1");
-    expect(kept.flags).toBeUndefined();
-    expect(verdicts.get("raw-1")?.readiness).toBe("ready");
+    // A page that reads its markup with scripts off shows a noscript's words, so leaving them out holds the question.
+    expect(kept.flags).toEqual([
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture, struck-through words or words for a browser without scripts/) },
+    ]);
+    expect(verdicts.get("raw-1")?.readiness).toBe("needs-review");
     const shown = JSON.stringify([kept.stem, kept.choices, kept.explanation]);
     for (const words of ["Invented case.", "Which invented pressure is higher?", "120/80", "Invented reasoning.", "A is higher."]) expect(shown).toContain(words);
     expect(shown).not.toMatch(/var tag|svg|style|math|noscript/);
@@ -700,7 +703,7 @@ describe("installing a study page", () => {
     const review = state.documents.filter(document => document.fileType === PRIVATE_REVIEW_DOCUMENT)
       .flatMap(document => JSON.parse(document.rawText).pkg.questions as PackageQuestion[]);
     expect(review.find(entry => entry.id === "repeat-1")?.flags).toEqual([
-      { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture or struck-through words/) },
+      { type: "table_parse_uncertain", message: expect.stringMatching(/^The explanation has a formula, drawing, embedded page, picture, struck-through words/) },
     ]);
   });
 

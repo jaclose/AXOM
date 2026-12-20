@@ -7,10 +7,12 @@
 // italics, sub- and superscript) survives in a rich text block and in a table's
 // cells; other markup keeps its words and loses its tags, and a line break keeps
 // the words on each side apart. A formula, drawing, embedded page, picture or
-// struck-through words that AXOM cannot show hold the question. One line of plain
-// text writes a sub- or superscript so its meaning stays: 10³, never 103. Tables
-// become table blocks and list items become numbered or bulleted lines, in the
-// order the page shows them.
+// struck-through words that AXOM cannot show hold the question. A comment ends
+// where a browser ends it; markup that never ends, such as a comment or script,
+// hides the rest as a browser does and holds the question when words were
+// there. One line of plain text writes a sub- or superscript so its meaning
+// stays: 10³, never 103. Tables become table blocks and list items become
+// numbered or bulleted lines, in the order the page shows them.
 // A table is laid out the way a browser lays it out: a cell that spans rows or
 // columns stays one merged cell, and every value keeps its row and column.
 // Tags are split where a browser splits them. A table AXOM cannot be sure of
@@ -187,8 +189,12 @@ class RichRun {
 }
 
 interface Token { kind: "text"; text: string }
-/** Only a table cell keeps its attributes: its spans are the only ones AXOM reads. */
-interface TagToken { kind: "tag"; name: string; closing: boolean; attributes?: ReadonlyMap<string, string> }
+/**
+ * Only a table cell keeps its attributes: its spans are the only ones AXOM
+ * reads. `words` marks a script, style, embedded page or noscript whose raw
+ * text is more than spaces.
+ */
+interface TagToken { kind: "tag"; name: string; closing: boolean; attributes?: ReadonlyMap<string, string>; words?: boolean }
 type Piece = Token | TagToken;
 
 /** The spaces a browser splits a tag at. */
@@ -210,7 +216,7 @@ const SPACE = String.raw`[\t\n\f\r ]`;
 const ATTRIBUTE_NAME = String.raw`[^\t\n\f\r /<>][^\t\n\f\r /<>=]*(?=[\t\n\f\r /<>=]|$)`;
 const ATTRIBUTE_VALUE = String.raw`"[^"]*"|'[^']*'|[^\t\n\f\r <>"'][^\t\n\f\r <>]*(?=[\t\n\f\r <>]|$)|(?=>)`;
 const ATTRIBUTES = String.raw`(?:[\t\n\f\r /]|${ATTRIBUTE_NAME}(?:${SPACE}*=${SPACE}*(?:${ATTRIBUTE_VALUE})|(?!${SPACE}*=)))*`;
-const MARKUP = new RegExp(String.raw`<!--[\s\S]*?-->|<(\/?)([a-zA-Z][^\t\n\f\r /<>]*)(?=[\t\n\f\r />])(${ATTRIBUTES})>`, "g");
+const MARKUP = new RegExp(String.raw`<!--|<(\/?)([a-zA-Z][^\t\n\f\r /<>]*)(?=[\t\n\f\r />])(${ATTRIBUTES})>`, "g");
 
 /**
  * The attributes of a tag as a browser reads them, from the text after its
@@ -254,10 +260,23 @@ function endTagAt(html: string, at: number, name: string): boolean {
   return isHtmlSpace(after) || after === "/" || after === ">";
 }
 
-/** Where the raw text of a style, embedded page or noscript that starts at `from` ends: its first end tag, or the end of the input. */
+/** Where the raw text of a style, embedded page or noscript that starts at `from` ends: its first end tag, or -1 when it never ends. */
 function rawTextEnd(html: string, from: number, name: string): number {
   for (let at = html.indexOf("</", from); at !== -1; at = html.indexOf("</", at + 1)) if (endTagAt(html, at, name)) return at;
-  return html.length;
+  return -1;
+}
+
+/**
+ * Where a comment whose text starts at `from`, just after its "<!--", ends as
+ * a browser's comment states read it: at once for "<!-->" and "<!--->",
+ * otherwise just after the first "-->" or "--!>". Returns -1 when it never ends.
+ */
+function commentEnd(html: string, from: number): number {
+  if (html[from] === ">") return from + 1;
+  if (html[from] === "-" && html[from + 1] === ">") return from + 2;
+  const close = /--!?>/g;
+  close.lastIndex = from;
+  return close.exec(html) ? close.lastIndex : -1;
 }
 
 /** The letters from `at` on, and where they stop. */
@@ -271,7 +290,7 @@ function lettersAt(html: string, at: number): { word: string; end: number } {
  * Where a script's raw text that starts at `from` ends, as a browser's script
  * data states read it: at its first end tag, except that after "<!--" a
  * "<script" opens a part only "</script" closes, and "-->" ends what "<!--"
- * opened. Returns the index of the end tag, or the end of the input.
+ * opened. Returns the index of the end tag, or -1 when it never ends.
  */
 function scriptEnd(html: string, from: number): number {
   // In order: plain script text, after "<!--", after "<!--" and then "<script".
@@ -303,10 +322,10 @@ function scriptEnd(html: string, from: number): number {
       else at = Math.max(at + 1, end - 1);
     }
   }
-  return html.length;
+  return -1;
 }
 
-/** Where a tag whose attributes start at `at` ends, as a browser reads it: after its ">", or at the end of the input. */
+/** Where a tag whose attributes start at `at` ends, as a browser reads it: just after its ">", or -1 when it never ends. */
 function tagEnd(html: string, at: number): number {
   while (at < html.length) {
     if (html[at] === ">") return at + 1;
@@ -320,46 +339,62 @@ function tagEnd(html: string, at: number): number {
     const quote = html[at];
     if (quote === "\"" || quote === "'") {
       const close = html.indexOf(quote, at + 1);
-      if (close === -1) return html.length;
+      if (close === -1) return -1;
       at = close + 1;
     } else {
       while (at < html.length && !isHtmlSpace(html[at]) && html[at] !== ">") at += 1;
     }
   }
-  return html.length;
+  return -1;
 }
 
 /**
  * Split markup into text and the tags AXOM knows. Unknown angle brackets are
- * text. A script, style, embedded page or noscript is read as raw text up to its
- * own end tag, as a browser reads it, so tag-like words inside never open or
- * close anything; one never closed runs to the end, as on the page.
+ * text. A comment is left out up to where a browser ends it. A script, style,
+ * embedded page or noscript is read as raw text up to its own end tag, as a
+ * browser reads it, so tag-like words inside never open or close anything.
+ * Markup that never ends, a comment, raw text or raw text's end tag, hides the
+ * rest of the input, as a browser reads it; when more than spaces is hidden,
+ * `notes` gets "unclosed-markup".
  */
-function tokenize(html: string): Piece[] {
+function tokenize(html: string, notes?: Set<StudyTableNote>): Piece[] {
   const pieces: Piece[] = [];
   const markup = new RegExp(MARKUP);
   let cursor = 0;
+  const textTo = (end: number) => { if (end > cursor) pieces.push({ kind: "text", text: html.slice(cursor, end) }); };
+  const hideFrom = (from: number) => {
+    if (/\S/.test(html.slice(from))) notes?.add("unclosed-markup");
+    return pieces;
+  };
   for (let match = markup.exec(html); match; match = markup.exec(html)) {
     const at = match.index;
-    const name = match[2]?.toLowerCase();
-    if (match[0].startsWith("<!--")) {
-      if (at > cursor) pieces.push({ kind: "text", text: html.slice(cursor, at) });
-      cursor = at + match[0].length;
+    if (match[0] === "<!--") {
+      textTo(at);
+      const end = commentEnd(html, at + 4);
+      if (end === -1) return hideFrom(at + 4);
+      cursor = end;
+      markup.lastIndex = end;
       continue;
     }
-    if (!name || !KNOWN.has(name)) continue;
-    if (at > cursor) pieces.push({ kind: "text", text: html.slice(cursor, at) });
+    const name = match[2].toLowerCase();
+    if (!KNOWN.has(name)) continue;
+    textTo(at);
     const closing = match[1] === "/";
-    pieces.push({ kind: "tag", name, closing, ...(name === "td" || name === "th" ? { attributes: readAttributes(match[3] ?? "") } : {}) });
+    const tag: TagToken = { kind: "tag", name, closing, ...(name === "td" || name === "th" ? { attributes: readAttributes(match[3] ?? "") } : {}) };
+    pieces.push(tag);
     cursor = at + match[0].length;
     if (closing || !RAW_TEXT.has(name)) continue;
     const end = name === "script" ? scriptEnd(html, cursor) : rawTextEnd(html, cursor, name);
-    if (end === html.length) return pieces;
+    if (end === -1) return hideFrom(cursor);
+    if (/\S/.test(html.slice(cursor, end))) tag.words = true;
     pieces.push({ kind: "tag", name, closing: true });
-    cursor = tagEnd(html, end + 2 + name.length);
+    const attributes = end + 2 + name.length;
+    const after = tagEnd(html, attributes);
+    if (after === -1) return hideFrom(attributes);
+    cursor = after;
     markup.lastIndex = cursor;
   }
-  if (cursor < html.length) pieces.push({ kind: "text", text: html.slice(cursor) });
+  textTo(html.length);
   return pieces;
 }
 
@@ -426,7 +461,7 @@ class BlockWriter {
  * it. The question is then held, with a reason a person can read
  * (`studyTableNoteMessage`).
  */
-export type StudyTableNote = "nested-table" | "overlapping-cells" | "table-too-large" | "unread-table-tag" | "unshown-markup" | "words-outside-cells";
+export type StudyTableNote = "nested-table" | "overlapping-cells" | "table-too-large" | "unclosed-markup" | "unread-table-tag" | "unshown-markup" | "words-outside-cells";
 
 /** A browser's own ceilings for a span. */
 const MAX_COLUMN_SPAN = 1000;
@@ -625,8 +660,10 @@ export function studyTableNoteMessage(note: StudyTableNote, place: string): stri
       return `Cells of a table in the ${place} overlap on the study page, so AXOM cannot show that table exactly as the page does. Compare it with the page.`;
     case "table-too-large":
       return `A table in the ${place} spans more rows and columns than AXOM lays out, so its cells are kept as lines of text. Compare it with the page.`;
+    case "unclosed-markup":
+      return `The ${place} has a comment, script or other markup that never ends, so a browser hides everything after it, and AXOM does too. Check the question against its source.`;
     case "unshown-markup":
-      return `The ${place} has a formula, drawing, embedded page, picture or struck-through words that AXOM does not show as the page does. Compare it with the page.`;
+      return `The ${place} has a formula, drawing, embedded page, picture, struck-through words or words for a browser without scripts that AXOM does not show as the page does. Compare it with the page.`;
     case "unread-table-tag":
       return `AXOM could not read a table tag in the ${place} the way a browser does, so the table may not look as it does on the page. Compare it with the page.`;
     case "words-outside-cells":
@@ -688,7 +725,7 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
     }
     for (const block of finishTable(draft, notes)) writer.push(block);
   };
-  for (const piece of tokenize(html)) {
+  for (const piece of tokenize(html, notes)) {
     if (piece.kind === "text") {
       if (ignoredDepth) continue;
       const stray = STRAY_TABLE_TAG.test(piece.text);
@@ -705,8 +742,9 @@ export function studyHtmlToBlocks(html: unknown, notes?: Set<StudyTableNote>): Q
     const { name, closing } = piece;
     if (IGNORED_CONTENT.has(name)) {
       // Script and style stay out silently. A formula, drawing or embedded page is shown on the page,
-      // so leaving it out holds the question; its markup is never shown as words.
-      if (!closing && !ignoredDepth && SHOWN_ON_PAGE.has(name)) notes?.add("unshown-markup");
+      // and so are a noscript's words on a page that reads its markup with scripts off, as the study
+      // page AXOM was built for does: leaving one out holds the question. Its markup is never shown as words.
+      if (!closing && !ignoredDepth && (SHOWN_ON_PAGE.has(name) || (name === "noscript" && piece.words))) notes?.add("unshown-markup");
       ignoredDepth = Math.max(0, ignoredDepth + (closing ? -1 : 1));
       continue;
     }

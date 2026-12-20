@@ -3,19 +3,24 @@
 import { expect, test } from "@playwright/test";
 import { studyCellSpans, studyHtmlToBlocks, studyHtmlToPlainText } from "../src/lib/privateLibrary/studyBundleHtml";
 import { STUDY_CELL_SPAN_CASES } from "../src/lib/privateLibrary/studyCellSpans.testing";
-import { STUDY_RAW_TEXT_CASES } from "../src/lib/privateLibrary/studyRawText.testing";
+import { STUDY_AS_WRITTEN_CASES, STUDY_RAW_TEXT_CASES } from "../src/lib/privateLibrary/studyRawText.testing";
 
-test("AXOM shows the words Chromium shows around a script, style, embedded page or noscript", async ({ page }) => {
+test("AXOM shows the words Chromium shows around a script, style, embedded page, noscript or comment, malformed or never ended", async ({ page }) => {
   await page.setContent("<!DOCTYPE html><body></body>");
+  // Markup set this way never runs its scripts, as AXOM never does.
+  const chromiumShows = (markup: string) => page.evaluate((html) => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    document.body.replaceChildren(host);
+    return host.innerText.replace(/\s+/g, " ").trim();
+  }, markup);
   for (const { html, shown } of STUDY_RAW_TEXT_CASES) {
-    // Markup set this way never runs its scripts, as AXOM never does.
-    const read = await page.evaluate((markup) => {
-      const host = document.createElement("div");
-      host.innerHTML = markup;
-      document.body.replaceChildren(host);
-      return host.innerText.replace(/\s+/g, " ").trim();
-    }, html);
-    expect(read, html).toBe(shown);
+    expect(await chromiumShows(html), html).toBe(shown);
+    expect(studyHtmlToPlainText(html).replace(/\s+/g, " ").trim(), html).toBe(shown);
+  }
+  // Where AXOM keeps markup as written, Chromium hides words: AXOM's reading is the one that keeps them.
+  for (const { html, shown, chromium } of STUDY_AS_WRITTEN_CASES) {
+    expect(await chromiumShows(html), html).toBe(chromium);
     expect(studyHtmlToPlainText(html).replace(/\s+/g, " ").trim(), html).toBe(shown);
   }
 });

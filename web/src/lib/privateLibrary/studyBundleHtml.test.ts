@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { decodeEntities, studyCellSpans, studyHtmlToBlocks, studyHtmlToPlainText, studyTableNoteMessage, type StudyTableNote } from "./studyBundleHtml";
 import { inspectRichText, type TableBlock } from "../question-content/blocks";
 import { STUDY_CELL_SPAN_CASES } from "./studyCellSpans.testing";
-import { STUDY_RAW_TEXT_CASES } from "./studyRawText.testing";
+import { STUDY_AS_WRITTEN_CASES, STUDY_RAW_TEXT_CASES } from "./studyRawText.testing";
 
 describe("study page markup", () => {
   it("keeps plain words as one text block, including comparisons that look like tags", () => {
@@ -28,18 +28,37 @@ describe("study page markup", () => {
     ]);
   });
 
-  it("reads a script, style, embedded page or noscript to its own end tag, so the words after it show as Chromium shows them", () => {
+  it("reads a script, style, embedded page, noscript or comment as Chromium does, malformed or never ended, and holds what it hides", () => {
     for (const { html, shown, held } of STUDY_RAW_TEXT_CASES) {
       const notes = new Set<StudyTableNote>();
       expect(studyHtmlToPlainText(html, notes).replace(/\s+/g, " ").trim(), html).toBe(shown);
-      expect([...notes], html).toEqual(held ? ["unshown-markup"] : []);
+      expect([...notes].sort(), html).toEqual([...(held ?? [])].sort());
     }
-    // In a cell, the words on both sides of a style stay in that cell, and the next cell keeps its place.
+    expect(studyTableNoteMessage("unclosed-markup", "choice B")).toBe(
+      "The choice B has a comment, script or other markup that never ends, so a browser hides everything after it, and AXOM does too. Check the question against its source.",
+    );
+    // In a cell, the words on both sides of a style or comment stay in that cell, and the next cell keeps its place.
+    for (const part of ["<style>/* <style> */</style>", "<!-- x -->", "<!-->"]) {
+      const notes = new Set<StudyTableNote>();
+      expect(studyHtmlToBlocks(`<table><tr><td>120${part}/80</td><td>mmHg</td></tr></table>`, notes), part).toEqual([
+        { type: "table", rows: [["120/80", "mmHg"]] },
+      ]);
+      expect(notes.size, part).toBe(0);
+    }
+    // A comment that never ends in a cell hides the rest of the table, as a browser does, and holds it.
     const notes = new Set<StudyTableNote>();
-    expect(studyHtmlToBlocks("<table><tr><td>120<style>/* <style> */</style>/80</td><td>mmHg</td></tr></table>", notes)).toEqual([
-      { type: "table", rows: [["120/80", "mmHg"]] },
+    expect(studyHtmlToBlocks("<table><tr><td>120<!-- x /80</td><td>mmHg</td></tr></table>", notes)).toEqual([
+      { type: "table", rows: [["120"]] },
     ]);
-    expect(notes.size).toBe(0);
+    expect([...notes]).toEqual(["unclosed-markup"]);
+  });
+
+  it("keeps as written a \"<\" that starts no comment and no tag it knows that ends, where Chromium would hide words", () => {
+    for (const { html, shown } of STUDY_AS_WRITTEN_CASES) {
+      const notes = new Set<StudyTableNote>();
+      expect(studyHtmlToPlainText(html, notes).replace(/\s+/g, " ").trim(), html).toBe(shown);
+      expect(notes.size, html).toBe(0);
+    }
   });
 
   it("splits paragraphs and keeps line breaks inside one", () => {
@@ -450,9 +469,10 @@ describe("study page sub- and superscripts, in tables and in one line of text", 
       .toEqual([{ type: "table", rows: [["A 10 3"]] }]);
   });
 
-  it("holds a formula, drawing, embedded page, picture or struck-through words it does not show, and keeps script and style out silently", () => {
+  it("holds a formula, drawing, embedded page, picture, struck-through words or a noscript's words it does not show, and keeps script and style out silently", () => {
     for (const html of [
       "<p>Rate = <math><mi>k</mi><msup><mi>x</mi><mn>2</mn></msup></math></p>",
+      "<noscript><img src=\"x.png\"></noscript><p>Text</p>",
       "<p>See the curve.</p><svg viewBox=\"0 0 10 10\"><text x=\"1\" y=\"5\">peak</text></svg>",
       "<p>Exhibit:</p><iframe src=\"exhibit.html\"></iframe>",
       "<p>Exhibit:</p><object data=\"exhibit.pdf\"></object>",
@@ -474,7 +494,8 @@ describe("study page sub- and superscripts, in tables and in one line of text", 
       "<script>var shown = 1;</script><p>Text</p>",
       "<style>td { color: red }</style><p>Text</p>",
       "<template><math><mn>1</mn></math></template><p>Text</p>",
-      "<noscript><img src=\"x.png\"></noscript><p>Text</p>",
+      "<template><noscript>Words</noscript></template><p>Text</p>",
+      "<noscript>  </noscript><p>Text</p>",
       "<p><mark>Text</mark> and <span>more</span>, <ins>added</ins></p>",
     ]) {
       const notes = new Set<StudyTableNote>();
@@ -482,7 +503,7 @@ describe("study page sub- and superscripts, in tables and in one line of text", 
       expect(notes.size, html).toBe(0);
     }
     expect(studyTableNoteMessage("unshown-markup", "explanation")).toBe(
-      "The explanation has a formula, drawing, embedded page, picture or struck-through words that AXOM does not show as the page does. Compare it with the page.",
+      "The explanation has a formula, drawing, embedded page, picture, struck-through words or words for a browser without scripts that AXOM does not show as the page does. Compare it with the page.",
     );
   });
 

@@ -45,9 +45,11 @@ export const STUDY_BUNDLE_PAYLOAD_IDS = ["axom-study-bundle", "bsce-offline-payl
  * does not show. Version 7 holds a key whose fields the page wrote in a form
  * AXOM cannot read, or whose scoring status it does not know. Version 8 reads a
  * script, style, embedded page or noscript to its own end tag, as a browser
- * does, so words after one that holds tag-like text are kept.
+ * does, so words after one that holds tag-like text are kept. Version 9 ends a
+ * comment where a browser ends it, and holds a question whose comment, script
+ * or style never ends, or whose noscript has words.
  */
-export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@8";
+export const STUDY_BUNDLE_CONVERTER = "axom-study-bundle@9";
 /**
  * The largest study page read in one piece. A page with 30,000 questions is
  * about 240 MiB. The page is decoded to one string and browsers cap a string
