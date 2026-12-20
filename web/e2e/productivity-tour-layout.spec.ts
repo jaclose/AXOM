@@ -169,8 +169,12 @@ test("Productivity primary panels stay usable across themes and narrow screens",
         expect(field.right).toBeLessThanOrEqual(1);
       }
       if (width <= 560) {
-        const next = await page.locator(".productivity-next").evaluate((section) => {
-          const copy = section.querySelector("p")!.getBoundingClientRect();
+        // A priority insight uses ActivityIntelligence; an ordinary study
+        // suggestion uses UpNext. Both must keep the action below the copy.
+        const suggestion = page.locator(".productivity-next, .up-next");
+        await expect(suggestion).toHaveCount(1);
+        const next = await suggestion.evaluate((section) => {
+          const copy = section.querySelector(section.classList.contains("up-next") ? ".up-next-copy" : "p")!.getBoundingClientRect();
           const action = section.querySelector(".gbtn")!.getBoundingClientRect();
           return { copyWidth: copy.width, copyBottom: copy.bottom, actionTop: action.top };
         });

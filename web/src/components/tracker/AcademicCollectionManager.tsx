@@ -11,6 +11,7 @@ import {
 } from "../../lib/academicLibrary/ownedCourses";
 import { ICON_SIZE } from "../../lib/iconSize";
 import { GButton, GhostButton, Tag } from "../ui/primitives";
+import { VisitorReleaseBatch } from "./VisitorReleaseBatch";
 import "../../styles/academic-collection-manager.css";
 
 const STATUS: Record<OwnedCourseStatus, { label: string; tone: "neutral" | "orange" | "green" | "red" | "cyan" }> = {
@@ -243,6 +244,9 @@ export function AcademicCollectionManager({ onChanged }: { onChanged: () => void
           <BadgeCheck size={ICON_SIZE.emphasis} /> {busy === "approving" ? "Approving…" : `Approve ${plural(awaiting.length, "course")}`}
         </GButton>
       </fieldset> : <p>{plural(awaiting.length, "course")} {awaiting.length === 1 ? "is" : "are"} waiting for an academic reviewer. Other accounts can find {awaiting.length === 1 ? "it" : "them"} once approved.</p>)}
+
+      {reviewer && <VisitorReleaseBatch courses={courses.filter(course => !communityIds.has(course.id))} accountId={accountId}
+        onReleased={() => { onChanged(); void load(); }} />}
 
       {failed.length > 0 && <div className="academic-manager-failures" role="alert">
         <p>{plural(failed.length, "course")} need{failed.length === 1 ? "s" : ""} another try:</p>

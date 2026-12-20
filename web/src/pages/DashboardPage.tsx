@@ -7,7 +7,7 @@ import {
   CalendarClock,
   BookOpenCheck, ListTodo, BatteryMedium, Activity, Flame, Gamepad2,
   ChevronUp, ChevronDown, GraduationCap, Target, Gauge, Timer, BarChart3, Sparkles, AudioWaveform,
-  CalendarDays, Map as MapIcon, TrendingUp, Stethoscope, Link2, LayoutGrid, Star } from "lucide-react";
+  CalendarDays, Map as MapIcon, TrendingUp, Stethoscope, Link2, LayoutGrid, Star, Play } from "lucide-react";
 import { ICON_SIZE } from "../lib/iconSize";
 import { useLuster } from "../lib/useLuster";
 import { useStore } from "../lib/store";
@@ -56,7 +56,9 @@ import {
   DashboardWidgetFrame,
   type DashboardWidgetFrameSettings,
 } from "../components/dashboard/DashboardWidgetFrame";
-import { dueQuestions, questionMappingStatus, summarizeQuestionMappings } from "../lib/questions";
+import { summarizeQuestionMappings } from "../lib/questions";
+import { buildQbankReport } from "../lib/qbankReport";
+import { capturePracticeLaunchContext, launchRecommendedPractice } from "../lib/exam/practiceLaunch";
 import { deriveDailyWordStatsFromNormalizedHistory } from "../lib/dailyWordStats";
 import { resolveTimeZone, useClockNow } from "../lib/clock";
 import { dailyWordProtectedStreak, dateKeyInTimeZone } from "../lib/studyStreaks";
@@ -676,12 +678,23 @@ function QuestionBankWidget({
   enabledFields: Set<string>;
 }) {
   const questions = useStore((s) => s.questions);
+  const sets = useStore((s) => s.questionSets);
   const mapping = summarizeQuestionMappings(questions);
-  const ready = questions.filter((question) => questionMappingStatus(question) === "ready");
-  const due = dueQuestions(ready);
-  const attempts = ready.flatMap((question) => question.attempts);
-  const scored = attempts.filter((attempt) => attempt.status === "correct" || attempt.status === "incorrect");
-  const accuracy = scored.length ? Math.round((scored.filter((attempt) => attempt.status === "correct").length / scored.length) * 100) : null;
+  const now = useClockNow("minute");
+  // First answers only, so drilling a question again cannot raise accuracy.
+  // The shared study record also drops blank or shared IDs, so "ready" here
+  // matches Reports and every block this widget offers can start.
+  const report = useMemo(() => buildQbankReport(questions, now, sets ?? []), [questions, now, sets]);
+  const accuracy = report.accuracy === undefined ? null : Math.round(report.accuracy * 100);
+  const coverage = report.ready ? Math.round((report.seen / report.ready) * 100) : 0;
+  const [launchError, setLaunchError] = useState("");
+  const context = capturePracticeLaunchContext(questions);
+  function startNext() {
+    if (!report.next) return;
+    setLaunchError("");
+    try { launchRecommendedPractice(report.next.ids, context, useStore.getState().questions); }
+    catch (cause) { setLaunchError(cause instanceof Error ? cause.message : "This block could not be started. Your saved work is unchanged."); }
+  }
   return (
     <GlassCard pad className="dashboard-core-widget question-bank-widget">
       <PanelHeader title="Question Bank" sub="Only trusted mappings can enter a scored block"
@@ -690,12 +703,25 @@ function QuestionBankWidget({
         <div className="dashboard-widget-empty"><BookOpenCheck size={ICON_SIZE.control} /><b>No practice questions yet</b><span>Import a source or save the document first. AXOM will not invent an answer key.</span></div>
       ) : (
         <>
-          <div className="dashboard-widget-focal"><b>{mapping.ready}</b><span>ready to practice</span></div>
+          <div className="dashboard-widget-focal"><b>{report.ready.toLocaleString()}</b><span>ready to practice</span></div>
           <div className="dashboard-widget-metrics">
-            {enabledFields.has("due") && <span><b>{due.length}</b> due</span>}
+            {enabledFields.has("due") && <span><b>{report.due}</b> due</span>}
             {enabledFields.has("needsReview") && <span><b>{mapping.issueCount}</b> mapping review</span>}
-            {enabledFields.has("accuracy") && <span><b>{accuracy === null ? "—" : `${accuracy}%`}</b> attempt accuracy</span>}
+            {enabledFields.has("accuracy") && <span><b>{accuracy === null ? "None yet" : `${accuracy}%`}</b> first-try accuracy</span>}
+            {enabledFields.has("coverage") && report.ready > 0 && <span><b>{coverage}%</b> answered at least once</span>}
+            {enabledFields.has("recent") && <span><b>{report.answeredLast7}</b> answered this week</span>}
           </div>
+          {size !== "small" && enabledFields.has("nextBlock") && report.next && (
+            <div className="dashboard-widget-next">
+              <p className="dashboard-widget-note">
+                <b>Next block: {report.next.module}, {report.next.size} question{report.next.size === 1 ? "" : "s"}.</b> {report.next.reason}
+              </p>
+              <button type="button" className="gbtn sm" onClick={startNext} aria-label={`Start the next block: ${report.next.size} question${report.next.size === 1 ? "" : "s"} in ${report.next.module}`}>
+                <Play size={ICON_SIZE.microInline} aria-hidden="true" /> Start block
+              </button>
+            </div>
+          )}
+          {launchError && <p className="dashboard-widget-note" role="alert">{launchError}</p>}
           {size !== "small" && mapping.issueCount > 0 && <p className="dashboard-widget-note">Review uncertain answer evidence before those questions become runnable.</p>}
         </>
       )}

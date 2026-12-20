@@ -477,7 +477,8 @@ LFS pointers are missing source bytes, not damaged PDFs. Unsupported sources, un
 rows, uncertain keys and missing images remain explicit gaps or review items.
 
 `PreparedLibrary` installs this collection through one browser-authorized folder selection
-or a bounded ZIP bundle. A configured local development server can expose the same reader
+or a bounded ZIP bundle. It also accepts an offline study page, alone or with its folder,
+under the [intake rules](../../web/src/lib/privateLibrary/INPUT_COMPATIBILITY.md). A configured local development server can expose the same reader
 on a loopback-only, same-origin route; that route is absent from production builds.
 No browser reads arbitrary Mac paths. No private content ships in Git or public assets.
 Large collections use the folder reader so each file is read independently of the archive.
